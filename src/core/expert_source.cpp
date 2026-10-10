@@ -4620,7 +4620,11 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
         files.push_back(path);
     }
     std::string why;
-    const bool unbuffered = experts_unbuffered(files, want + (uint64_t) blob, why);
+    // DACAN: a scaled (NVFP4) pack's per-matrix scales are read by the buffered loader only (load_experts_gguf fails
+    // on them unbuffered), so such a pack is read buffered even where the probe would pick unbuffered (Windows, a
+    // 96 GB PC with a 68 GB experts file)
+    const bool scaled = from_gguf && !lay.gguf_scale_off.empty();
+    const bool unbuffered = !scaled && experts_unbuffered(files, want + (uint64_t) blob, why);
     const int readers = unbuffered ? std::max(threads, 16) : threads;   // 16 keep a PCIe 5 drive's queue full
     LoadStats st;
     std::atomic<int> ready{0};
