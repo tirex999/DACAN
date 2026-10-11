@@ -1,7 +1,7 @@
-# Installing Strata for a user (instructions for AI agents)
+# Installing DACAN for a user (instructions for AI agents)
 
 This page is written for an AI coding assistant (Claude Code, Cursor, Codex, GitHub Copilot, ...) that a user asked to
-set up Strata on their PC. Strata runs the Qwen3.8-Flash-Next model locally on one NVIDIA or AMD graphics card plus
+set up DACAN on their PC. DACAN runs the Qwen3.8-Flash-Next model locally on one NVIDIA or AMD graphics card plus
 system RAM, and serves an OpenAI- and Anthropic-compatible API on `http://127.0.0.1:8080`. The human-oriented
 version of everything below is [INSTALL.md](INSTALL.md).
 
@@ -13,7 +13,7 @@ Work through the steps in order. Tell the user what you are doing in plain words
   access from other devices, use `--host 0.0.0.0` **together with** `--api-key <a long random secret>`, and give the
   user the key. Never put a tunnel or port forward in front of a server without a key.
 - Do not change the user's system beyond what setup does (setup installs Python for the user account if needed,
-  and everything else inside the Strata folder and its `Strata-data` folder). Ask before installing drivers.
+  and everything else inside the DACAN folder and its `DACAN-data` folder). Ask before installing drivers.
 - The model download is ~70 GB (94 GB for Unsloth's UD-IQ4_XS, 111 GB for UD-Q4_K_XL). Confirm the user is fine with that before you
   start, especially on a metered connection.
 - Setup is long-running (an hour or more on a slow connection). Run it in the background or with a long timeout and
@@ -23,7 +23,7 @@ Work through the steps in order. Tell the user what you are doing in plain words
 ## 1. Check the PC
 
 The quickest way is setup's own check, which prints the GPU(s), driver, RAM, CPU, free disk and whether this PC can run
-Strata, and installs nothing except Python and the `.venv` it needs to run (step 2 gets the repository first):
+DACAN, and installs nothing except Python and the `.venv` it needs to run (step 2 gets the repository first):
 
 ```
 Windows:  START-HERE.bat --check
@@ -54,14 +54,14 @@ Requirements (details: [INSTALL.md](INSTALL.md#what-you-need)):
 
 If the PC does not meet them, say which part is missing and stop.
 
-## 2. Get Strata
+## 2. Get DACAN
 
 ```
 git clone https://github.com/Niko1221/Strata.git
 ```
 
 Without git: download https://github.com/Niko1221/Strata/archive/refs/heads/main.zip and unzip it. Pick a drive with
-enough free space: the model files go to a `Strata-data` folder **next to** the Strata folder (or `--data-dir <path>`
+enough free space: the model files go to a `DACAN-data` folder **next to** the DACAN folder (or `--data-dir <path>`
 on another drive).
 
 ## 3. Pick the model
@@ -80,7 +80,7 @@ By the PC's RAM (ask the user whether they mainly want it for code - then the Co
 
 ## 4. Run setup without questions
 
-From the Strata folder (Windows: in `cmd`, or `cmd /c START-HERE.bat ...` from PowerShell):
+From the DACAN folder (Windows: in `cmd`, or `cmd /c START-HERE.bat ...` from PowerShell):
 
 ```
 Windows:  START-HERE.bat --yes --family qwen --model IQ2_XS --no-start
@@ -115,7 +115,7 @@ Notes:
 - **AMD on Linux:** setup installs ROCm into `.venv` (~10 GB, no sudo) unless a system ROCm 7 exists, and compiles the
   engine for the card (10-20 minutes, once).
 - **AMD on Windows (new in 0.1.34):** setup downloads the ready-made AMD engine (~550 MB, ROCm included) - nothing
-  is compiled and only the AMD driver is needed. Before the model download it runs `engine\strata-device.exe
+  is compiled and only the AMD driver is needed. Before the model download it runs `engine\dacan-device.exe
   --list-devices`; if that does not list the card, the driver is the problem (tell the user to update AMD Software).
   One card per model and no images on Windows for now. It is new: ask the user to report how it runs (docs/AMD_HIP.md).
 - **NVIDIA with no ready-made engine for the card:** setup offers to install build tools and compile (20-40 minutes);
@@ -126,7 +126,7 @@ Notes:
 - It downloads about 70 GB from Hugging Face; how long depends on their connection (at 100 Mbit/s roughly 1.5-2
   hours). It can be stopped and continues where it left off.
 - Then it prepares the model for their PC (a few minutes) and, on AMD on Linux, compiles the engine.
-- **When the model starts, the PC can be slow or stop responding for 1-3 minutes** (longest the first time): Strata
+- **When the model starts, the PC can be slow or stop responding for 1-3 minutes** (longest the first time): DACAN
   loads 35-55 GB into RAM and locks part of it for the graphics card. That is normal; they should not close the window.
 - Nothing leaves their PC: the model runs locally.
 
@@ -137,7 +137,7 @@ lower case: `run-iq2_xs`, `run-swift-iq2_xs`, `run-coder-iq1_m`, `run-unsloth-ud
 
 ```
 Windows (PowerShell):  Start-Process -FilePath ".\run-iq2_xs.bat"            (opens its own window)
-Linux:                 nohup ./run-iq2_xs.sh > strata-server.out 2>&1 &
+Linux:                 nohup ./run-iq2_xs.sh > dacan-server.out 2>&1 &
 ```
 
 Or `START-HERE.bat` / `./setup.sh` without flags, which starts the installed model (it asks which one when several are
@@ -157,11 +157,11 @@ Then:
 
 ```
 curl http://127.0.0.1:8080/v1/models
-curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\": \"strata\", \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in five words.\"}], \"max_tokens\": 64, \"reasoning_effort\": \"none\"}"
+curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\": \"dacan\", \"messages\": [{\"role\": \"user\", \"content\": \"Say hello in five words.\"}], \"max_tokens\": 64, \"reasoning_effort\": \"none\"}"
 ```
 
 With an API key, add `-H "Authorization: Bearer <key>"`. The server window prints a `ready: http://127.0.0.1:8080/v1`
-line when it is ready; the engine log is `strata-<model>.log` in the Strata folder.
+line when it is ready; the engine log is `dacan-<model>.log` in the DACAN folder.
 
 ## 8. Connect the user's apps
 
@@ -172,9 +172,9 @@ line when it is ready; the engine log is `strata-<model>.log` in the Strata fold
 - **Codex CLI and other Responses API apps:** `http://127.0.0.1:8080/v1/responses` (stateless; Codex's
   `config.toml`: [DETAILS.md](DETAILS.md#the-responses-api-and-codex-cli)).
 - **Claude Code:** `ANTHROPIC_BASE_URL=http://127.0.0.1:8080`, `ANTHROPIC_MODEL` set to a Claude model name it knows
-  (Strata ignores the name), and any `ANTHROPIC_AUTH_TOKEN` (or the configured key).
+  (DACAN ignores the name), and any `ANTHROPIC_AUTH_TOKEN` (or the configured key).
 - **Thinking level:** `"reasoning_effort": "none" | "low" | "medium" | "high"` (default high).
-- Strata answers one request at a time; `"parallel": N` in the model's config (or setup `--parallel N`) decodes up to
+- DACAN answers one request at a time; `"parallel": N` in the model's config (or setup `--parallel N`) decodes up to
   N together ([BATCHING.md](BATCHING.md)). API details: [DETAILS.md](DETAILS.md#using-it).
 
 ## 9. When something fails
@@ -183,7 +183,7 @@ line when it is ready; the engine log is `strata-<model>.log` in the Strata fold
 | --- | --- |
 | `the NVIDIA driver is too old` | The user updates the driver (NVIDIA App or nvidia.com/drivers) and restarts; rerun setup. |
 | Download or install stopped | Rerun the same setup command; it continues. |
-| `port 8080 is already in use` | Strata is already running (check `/health`), or use `--port 8081`. |
+| `port 8080 is already in use` | DACAN is already running (check `/health`), or use `--port 8081`. |
 | Very slow, disk busy, or "the engine stopped unexpectedly" | Not enough free RAM: close programs, or set up a smaller size (`--setup --model Q2_0` or IQ2_XS). |
 | `ExpertCache: cudaMalloc(...) failed: out of memory` with free VRAM (Windows) | The page file is off or tiny: set a fixed size (Custom size, the same initial and maximum size, e.g. 65536 MB) and restart; a page file Windows grows on demand ("System managed") may not grow in time (#60). |
 | `prompt ... exceeds the context` | Rerun setup with `--setup --context <bigger>`. |
@@ -191,10 +191,10 @@ line when it is ready; the engine log is `strata-<model>.log` in the Strata fold
 | Python or build tools could not be installed | Install what the message names (links are printed), then rerun. |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) and the [full table](DETAILS.md#troubleshooting). If it still fails,
-collect `strata-<model>.log` and the setup output, and suggest an issue at https://github.com/Niko1221/Strata/issues.
+collect `dacan-<model>.log` and the setup output, and suggest an issue at https://github.com/Niko1221/Strata/issues.
 
 ## Alternative: the MCP server
 
-Strata also has an MCP server, so an AI tool can check, install, start and stop Strata through tool calls
-(`strata_status`, `strata_models`, `strata_install`, `strata_start`, `strata_stop`, `strata_logs`) instead of the
+DACAN also has an MCP server, so an AI tool can check, install, start and stop DACAN through tool calls
+(`dacan_status`, `dacan_models`, `dacan_install`, `dacan_start`, `dacan_stop`, `dacan_logs`) instead of the
 shell commands above. See [MCP_SERVER.md](MCP_SERVER.md).

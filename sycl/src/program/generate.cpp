@@ -1,5 +1,5 @@
 #define DPCT_COMPAT_RT_VERSION 12080
-// src/program/generate.cpp - P2.S6: `strata generate`.
+// src/program/generate.cpp - P2.S6: `dacan generate`.
 //
 // THE DRIVER, and the first program in this project that answers a question.
 // Everything below it is a component; this is the thing that composes them into
@@ -10,7 +10,7 @@
 //     embed_row(next)  ->  ...
 //
 // WHAT IT IS NOT.  There is no tokenizer here.  `pack/full/tokenizer/` and
-// `tools/strata_tokenizer.py` exist, and a C++ BPE is Phase 1's deliverable
+// `tools/dacan_tokenizer.py` exist, and a C++ BPE is Phase 1's deliverable
 // rather than this program's, so the prompt arrives as IDS via
 // `--tokens`.  That is not a placeholder: it is exactly what Gate C1 needs,
 // because C1 compares logits against llama.cpp on the SAME ids, and a tokenizer
@@ -24,67 +24,67 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/sycl_doorbell.hpp"
-#include "strata/core/arch_defaults.hpp"
-#include "strata/core/dma_batch.hpp"
-#include "strata/core/device.hpp"
-#include "strata/core/remote_expert_opt.hpp"
-#include "strata/core/expert_cache.hpp"
-#include "strata/core/conversation_snapshot.hpp"
-#include "strata/core/conversation_file.hpp"
-#include "strata/core/conversation_memory.hpp"
-#include "strata/core/coupled_draft.hpp"
-#include "strata/core/expert_source.hpp"
-#include "strata/core/gguf_expert_source.hpp"
-namespace strata::prefill { void set_nonresident_share(double share); }   // SYCL port: prefill.cpp
-#include "strata/kernels/resident_plan_mirror.hpp"
-#include "strata/core/pinned.hpp"
-#include "strata/core/remote_experts.hpp"
-#include "strata/core/on_device.hpp"
-#include "strata/core/peer_experts.hpp"
-#include "strata/core/layer.hpp"
-#include "strata/core/layout.hpp"
-#include "strata/core/session.hpp"
-#include "strata/core/weights.hpp"
-#include "strata/kernels/cpu/expert.hpp"
-#include "strata/kernels/cpu/pool.hpp"
-#include "strata/kernels/cpu/expert_layout.hpp"
-#include "strata/kernels/ngram.hpp"
-#include "strata/kernels/iq_kernels.hpp"
-#include "strata/kernels/s2_expert_grouped.hpp"
-#include "strata/kernels/sampler.hpp"
-#include "strata/kernels/verify_kernels.hpp"
-#include "strata/kernels/elementwise.hpp"
-#include "strata/kernels/shared_expert.hpp"
-#include "strata/kernels/native_moe.hpp"
-#include "strata/kernels/native_gdn.hpp"
-#include "strata/kernels/native_router.hpp"
-#include "strata/kernels/native_qsa.hpp"
-#include "strata/kernels/native_qsa_indexer.hpp"
-#include "strata/kernels/native_rope.hpp"
-#include "strata/kernels/mrope.hpp"
-#include "strata/kernels/kv_q4.hpp"
-#include "strata/kernels/qsa.hpp"
-#include "strata/core/native_head.hpp"
-#include "strata/core/verify.hpp"
-#include "strata/core/mtp.hpp"
-#include "strata/prefill/prefill.hpp"
-#include "strata/core/native_dense.hpp"
-#include "strata/program/logits_selection.hpp"
-#include "strata/program/conv_cache.hpp"
-#include "strata/program/message_boundary.hpp"
-#include "strata/spec/draft_policy.hpp"
-#include "strata/spec/draft_source.hpp"
-#include "strata/spec/suffix_drafter.hpp"
-#include "strata/kernels/cvec.hpp"
-#include "strata/core/progress.hpp"
-#include "strata/core/device.hpp"
-#include "strata/core/emulate.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/sycl_doorbell.hpp"
+#include "dacan/core/arch_defaults.hpp"
+#include "dacan/core/dma_batch.hpp"
+#include "dacan/core/device.hpp"
+#include "dacan/core/remote_expert_opt.hpp"
+#include "dacan/core/expert_cache.hpp"
+#include "dacan/core/conversation_snapshot.hpp"
+#include "dacan/core/conversation_file.hpp"
+#include "dacan/core/conversation_memory.hpp"
+#include "dacan/core/coupled_draft.hpp"
+#include "dacan/core/expert_source.hpp"
+#include "dacan/core/gguf_expert_source.hpp"
+namespace dacan::prefill { void set_nonresident_share(double share); }   // SYCL port: prefill.cpp
+#include "dacan/kernels/resident_plan_mirror.hpp"
+#include "dacan/core/pinned.hpp"
+#include "dacan/core/remote_experts.hpp"
+#include "dacan/core/on_device.hpp"
+#include "dacan/core/peer_experts.hpp"
+#include "dacan/core/layer.hpp"
+#include "dacan/core/layout.hpp"
+#include "dacan/core/session.hpp"
+#include "dacan/core/weights.hpp"
+#include "dacan/kernels/cpu/expert.hpp"
+#include "dacan/kernels/cpu/pool.hpp"
+#include "dacan/kernels/cpu/expert_layout.hpp"
+#include "dacan/kernels/ngram.hpp"
+#include "dacan/kernels/iq_kernels.hpp"
+#include "dacan/kernels/s2_expert_grouped.hpp"
+#include "dacan/kernels/sampler.hpp"
+#include "dacan/kernels/verify_kernels.hpp"
+#include "dacan/kernels/elementwise.hpp"
+#include "dacan/kernels/shared_expert.hpp"
+#include "dacan/kernels/native_moe.hpp"
+#include "dacan/kernels/native_gdn.hpp"
+#include "dacan/kernels/native_router.hpp"
+#include "dacan/kernels/native_qsa.hpp"
+#include "dacan/kernels/native_qsa_indexer.hpp"
+#include "dacan/kernels/native_rope.hpp"
+#include "dacan/kernels/mrope.hpp"
+#include "dacan/kernels/kv_q4.hpp"
+#include "dacan/kernels/qsa.hpp"
+#include "dacan/core/native_head.hpp"
+#include "dacan/core/verify.hpp"
+#include "dacan/core/mtp.hpp"
+#include "dacan/prefill/prefill.hpp"
+#include "dacan/core/native_dense.hpp"
+#include "dacan/program/logits_selection.hpp"
+#include "dacan/program/conv_cache.hpp"
+#include "dacan/program/message_boundary.hpp"
+#include "dacan/spec/draft_policy.hpp"
+#include "dacan/spec/draft_source.hpp"
+#include "dacan/spec/suffix_drafter.hpp"
+#include "dacan/kernels/cvec.hpp"
+#include "dacan/core/progress.hpp"
+#include "dacan/core/device.hpp"
+#include "dacan/core/emulate.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX   // gguf_reader.hpp includes windows.h
 #endif
-#include "strata/artifact/gguf_reader.hpp"
+#include "dacan/artifact/gguf_reader.hpp"
 #if defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
@@ -172,42 +172,42 @@ catch (sycl::exception const &exc) {
   std::exit(1);
 }
 
-// perf-review D-4: the lent slots are refilled with queued copies and one wait; STRATA_REFILL_BLOCKING=1 waits on each
-// A file-backed arena on AMD (STRATA_ARENA_MMAP; the engine raises ROCclr's pin-in-place threshold, see main): an
+// perf-review D-4: the lent slots are refilled with queued copies and one wait; DACAN_REFILL_BLOCKING=1 waits on each
+// A file-backed arena on AMD (DACAN_ARENA_MMAP; the engine raises ROCclr's pin-in-place threshold, see main): an
 // adaptive swap copies one expert straight from the mapped file.  Through ROCclr's staging that copy blocks the host
 // (decode windows of 150+ ms); instead the batch's pages are locked here for the async copies and unlocked when they
 // have landed (unpin_blobs), so the release that follows can hand them back.  Neighbouring experts share a page and
 // a copy from a range only PART of which is registered fails ("invalid argument"), so the page ranges are merged
 // first and each merged span is registered once.  A span that does not register is copied through the staging
 // path.  Portable: a layer split copies to either card.
-// Whether pin_blobs locks anything (AMD on Linux with STRATA_ARENA_MMAP=1): the callers only gather the swaps' spans
+// Whether pin_blobs locks anything (AMD on Linux with DACAN_ARENA_MMAP=1): the callers only gather the swaps' spans
 // then - `blob()` is not free (it counts reads, and the file tier may assemble the blob), so the default runs skip it.
 bool pin_blobs_on() {
-#if (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)) && !defined(_WIN32)
-    static const bool on = std::getenv("STRATA_ARENA_MMAP") && std::getenv("STRATA_ARENA_MMAP")[0] == '1';
+#if (defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)) && !defined(_WIN32)
+    static const bool on = std::getenv("DACAN_ARENA_MMAP") && std::getenv("DACAN_ARENA_MMAP")[0] == '1';
     return on;
 #else
     return false;
 #endif
 }
-// #884 (HIP, opt-in STRATA_HIP_ADAPT_KERNEL_COPY=1): an adaptive swap's host-to-device copy as a kernel on the refill stream
+// #884 (HIP, opt-in DACAN_HIP_ADAPT_KERNEL_COPY=1): an adaptive swap's host-to-device copy as a kernel on the refill stream
 // instead of a copy-engine (SDMA) memcpy.  2x RX 6900 XT hung after a long prompt only with the MMQ prompt path, adaptive swaps
 // AND SDMA together (any one off avoids it; the barrier packet that never passes is a ROCm-side problem, #884).  This keeps
 // the swaps off SDMA without turning SDMA off for the prompt read (HSA_ENABLE_SDMA=0 costs 10-24% of it).  Needs the source to
 // be mapped, 16-byte aligned memory (the registered arena); anything else takes the normal cudaMemcpyAsync.
 dpct::err0 adapt_copy_h2d(void *dst, const void *src, size_t bytes,
                           dpct::queue_ptr st) try {
-#if defined(STRATA_USE_HIP)
+#if defined(DACAN_USE_HIP)
     static const bool kernel = [] {
-        const char* e = std::getenv("STRATA_HIP_ADAPT_KERNEL_COPY");
+        const char* e = std::getenv("DACAN_HIP_ADAPT_KERNEL_COPY");
         const bool on = e != nullptr && e[0] == '1';
-        if (on) std::fprintf(stderr, "strata: STRATA_HIP_ADAPT_KERNEL_COPY=1: adaptive swaps copy with a kernel, not SDMA (#884)\n");
+        if (on) std::fprintf(stderr, "dacan: DACAN_HIP_ADAPT_KERNEL_COPY=1: adaptive swaps copy with a kernel, not SDMA (#884)\n");
         return on;
     }();
     if (kernel && bytes % 16 == 0 && ((uintptr_t) src & 15) == 0 && ((uintptr_t) dst & 15) == 0) {
         void* dsrc = nullptr;
         if (cudaHostGetDevicePointer(&dsrc, const_cast<void*>(src), 0) == cudaSuccess && dsrc != nullptr) {
-            strata::kernels::copy_from_mapped((float*) dst, (const float*) dsrc, (int64_t) (bytes / 4), (void*) st);
+            dacan::kernels::copy_from_mapped((float*) dst, (const float*) dsrc, (int64_t) (bytes / 4), (void*) st);
             return cudaGetLastError();
         }
         (void) cudaGetLastError();   // not registered / not mapped: the ordinary copy
@@ -228,7 +228,7 @@ catch (sycl::exception const &exc) {
 }
 int pin_blobs(std::vector<std::pair<uintptr_t, uintptr_t>> r, std::vector<void*>& live) {
     int failed = 0;   // ranges left pageable (a copy from them still works, through the driver's staging)
-#if (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)) && !defined(_WIN32)
+#if (defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)) && !defined(_WIN32)
     if (!pin_blobs_on() || r.empty()) return 0;
     for (auto& [a, e] : r) { a &= ~(uintptr_t) 4095; e = (e + 4095) & ~(uintptr_t) 4095; }
     std::sort(r.begin(), r.end());
@@ -268,9 +268,9 @@ void unpin_blobs(std::vector<void*>& v) {
     v.clear();
 }
 
-// STRATA_RSS_TRACE=1: the process's mapped file pages (the arena) at a startup step - who reads the arena back
+// DACAN_RSS_TRACE=1: the process's mapped file pages (the arena) at a startup step - who reads the arena back
 void rss_probe(const char* where) {
-    static const bool on = std::getenv("STRATA_RSS_TRACE") != nullptr;
+    static const bool on = std::getenv("DACAN_RSS_TRACE") != nullptr;
     if (!on) return;
     FILE* f = std::fopen("/proc/self/status", "r");
     if (!f) return;
@@ -279,21 +279,21 @@ void rss_probe(const char* where) {
     while (std::fgets(line, sizeof line, f))
         if (std::strncmp(line, "RssFile:", 8) == 0) { kb = std::atoll(line + 8); break; }
     std::fclose(f);
-    std::fprintf(stderr, "strata rss: %s: RssFile %.2f GiB\n", where, (double) kb / (1024.0 * 1024.0));
+    std::fprintf(stderr, "dacan rss: %s: RssFile %.2f GiB\n", where, (double) kb / (1024.0 * 1024.0));
     std::fflush(stderr);
 }
 
 bool refill_blocking() {
-    static const bool v = std::getenv("STRATA_REFILL_BLOCKING") != nullptr;
+    static const bool v = std::getenv("DACAN_REFILL_BLOCKING") != nullptr;
     return v;
 }
 
 using Clock = std::chrono::steady_clock;
 
-// --pipeline-windows: every STRATA_PIPELINE_* test and tuning variable (THETA, FORCE_MISS, SWITCH, LOG, TRACE, DOOM_SKIP,
-// LOOKUP_PON, PRESTAGE, AGREE, SNAP_OVERLAP) is read only with STRATA_PIPELINE_DEBUG=1; without it the defaults apply.
+// --pipeline-windows: every DACAN_PIPELINE_* test and tuning variable (THETA, FORCE_MISS, SWITCH, LOG, TRACE, DOOM_SKIP,
+// LOOKUP_PON, PRESTAGE, AGREE, SNAP_OVERLAP) is read only with DACAN_PIPELINE_DEBUG=1; without it the defaults apply.
 static const char* pipe_dbg_env(const char* name) {
-    static const bool on = [] { const char* v = std::getenv("STRATA_PIPELINE_DEBUG"); return v != nullptr && v[0] != 0 && v[0] != '0'; }();
+    static const bool on = [] { const char* v = std::getenv("DACAN_PIPELINE_DEBUG"); return v != nullptr && v[0] != 0 && v[0] != '0'; }();
     return on ? std::getenv(name) : nullptr;
 }
 
@@ -310,12 +310,12 @@ static const char* pipe_dbg_env(const char* name) {
 // a later stage's slot number out of CUDA0's cache copied another expert's bytes into RAM - the resident mode with a
 // split then computed some experts from the wrong weights after the first adaptive swaps (garbage output).
 struct SwapHome {
-    strata::core::ExpertCache* cache;
+    dacan::core::ExpertCache* cache;
     dpct::queue_ptr stream;
     int dev;
 };
 template <class Swap, class Locate>
-bool resident_stage_swaps(strata::core::FileExpertSource &src,
+bool resident_stage_swaps(dacan::core::FileExpertSource &src,
                           const std::vector<int32_t> &host_res,
                           int64_t n_expert, std::vector<Swap> &swaps,
                           Locate locate) try {
@@ -332,7 +332,7 @@ bool resident_stage_swaps(strata::core::FileExpertSource &src,
         const int32_t slot = host_res[(size_t) s.layer * (size_t) n_expert + (size_t) s.out];
         if (slot < 0) continue;
         const SwapHome home = locate(s.layer);
-        const strata::core::OnDevice on(home.dev);
+        const dacan::core::OnDevice on(home.dev);
         /*
         DPCT1124: cudaMemcpyAsync is migrated to asynchronous memcpy API.
         While the origin API might be synchronous, it depends on the type of
@@ -348,11 +348,11 @@ bool resident_stage_swaps(strata::core::FileExpertSource &src,
     }
     if (!staged.empty()) {
         for (const SwapHome& u : used) {
-            const strata::core::OnDevice on(u.dev);
+            const dacan::core::OnDevice on(u.dev);
         }
         for (const Staged& x : staged)
             if (!src.stage_exchange(x.layer, x.in, x.out, x.q)) {
-                std::fprintf(stderr, "strata: stage_exchange refused layer %d in %d out %d\n", (int) x.layer,
+                std::fprintf(stderr, "dacan: stage_exchange refused layer %d in %d out %d\n", (int) x.layer,
                              (int) x.in, (int) x.out);
                 return false;
             }
@@ -418,7 +418,7 @@ struct Options {
     bool cpu_oracle_q8_0 = false;      // pinned x86 activation scales/codes at both expert stages
     std::string native_head_gguf;      // native output.weight experiment; same model shard as the pack
     std::vector<std::string> native_dense_gguf; // repeat for native GDN/QSA projection shards
-    /// Every shard of --native's model (strata::gguf_split_paths: the metadata shard first; a missing shard is an
+    /// Every shard of --native's model (dacan::gguf_split_paths: the metadata shard first; a missing shard is an
     /// error) and of --native-head-gguf's (the same list unless that names another model).
     std::vector<std::string> native_shards, native_head_shards;
     /// Plan v0.3 P1: the whole native arithmetic set as ONE switch (model shard 1). It enables exactly the
@@ -436,7 +436,7 @@ struct Options {
     bool ple_sync_submit = false;      ///< A/B arm: submit reads on the token thread, no I/O worker
     std::string kv = "fp16";           ///< plan v0.3 P7: KV storage, fp16 (default) or int8 (half the VRAM)
     int64_t kv_resident = 0;           ///< KV streaming: resident cells per QSA layer (0: all in VRAM)
-    bool kv_grow = false;              ///< the elastic K/V (--kv-grow, STRATA_KV_GROW=1; kvg_ensure)
+    bool kv_grow = false;              ///< the elastic K/V (--kv-grow, DACAN_KV_GROW=1; kvg_ensure)
     std::string dump_residual;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the 794 MB GEMV does not.
@@ -468,14 +468,14 @@ struct Options {
     bool gpu_only_full = false;   ///< R0.3: pre + post + head, the true per-token GPU floor
     int pool_workers = 0;         ///< R2.2: 0 = "all physical cores minus the host's"; >0 overrides
     /// #272: the pool's core layout; `all` (the default) is the layout it always had, auto / p-cores are opt-in
-    strata::kernels::cpu::PoolAffinity pool_affinity = strata::kernels::cpu::PoolAffinity::All;
-    /// --host-core first|last (STRATA_HOST_CORE): the host thread's core (see HostCore in pool.hpp)
+    dacan::kernels::cpu::PoolAffinity pool_affinity = dacan::kernels::cpu::PoolAffinity::All;
+    /// --host-core first|last (DACAN_HOST_CORE): the host thread's core (see HostCore in pool.hpp)
     std::string host_core;
     /// R2.2's first half, as an A/B arm.  **ON by default**, because the measurement that justifies it is the
     /// pool's own drain: 33.7 GB/s against 5/6 x 44.14 = 36.8 for five workers, on a machine whose sixth core
     /// is reserved for a host thread that has nothing to do while the drain runs.
     bool no_host_worker = false;
-    bool coupled_draft = strata::core::coupled_draft_env(); ///< Coupled draft sampling for MTP drafter under sampling
+    bool coupled_draft = dacan::core::coupled_draft_env(); ///< Coupled draft sampling for MTP drafter under sampling
     bool mmap_experts = false;    ///< R2.1: opt OUT of the resident arena, back to MapViewOfFile
     std::string shared_expert_arena; ///< Linux: optional file backing for the resident arena shared by processes
     bool resident_cpu_experts = false; ///< mmap-backed static-cache misses copied into ordinary RAM
@@ -567,7 +567,7 @@ struct Options {
     /// routes to is streamed once per chunk, so a bigger chunk streams fewer bytes per token (the "ubatch" effect).
     bool prefill_auto = false;
     /// #282, opt-in: the largest chunk `--prefill auto` may take - 8192 by default; `--prefill auto:16384` or
-    /// `auto:32768` (or STRATA_PREFILL_AUTO_MAX) lets it go further, never past the context
+    /// `auto:32768` (or DACAN_PREFILL_AUTO_MAX) lets it go further, never past the context
     int64_t prefill_auto_max = 8192;
     bool no_split_rows = false;        ///< plan v0.3 P4 A/B: one whole expert per pool thread
     /// Plan v0.3 P5: the prompt path borrows the top expert-cache slots for its buffers and refills them after
@@ -594,7 +594,7 @@ struct Options {
     /// The --batch slots in this many groups pipelined through the stages of a layer split (stage k
     /// runs one group while stage k+1 runs another).  1 = every slot in one window, stage after stage.
     int batch_groups = 1;
-    bool batch_mtp = false;      ///< --batch-mtp / STRATA_BATCH_MTP=1 (opt-in): one MTP proposal per batch slot
+    bool batch_mtp = false;      ///< --batch-mtp / DACAN_BATCH_MTP=1 (opt-in): one MTP proposal per batch slot
     std::string spec_oracle;
     int spec_corrupt = 0;
     /// Benchmarks and A/B checks (eddoursul's fork, F19): the run emits this continuation (token ids) instead of
@@ -675,7 +675,7 @@ struct Options {
     /// The suffix drafter (prompt lookup): when the text being written repeats an earlier stretch of the context (code
     /// edits, quoted input, tool-call JSON) by at least this many tokens, the window may be filled with what followed
     /// it there instead of the MTP's drafts, where the MTP's own first guess agrees and the draft policy expects it to
-    /// pay (strata/spec/draft_policy.hpp).  On by default; 0 = MTP only.
+    /// pay (dacan/spec/draft_policy.hpp).  On by default; 0 = MTP only.
     int suffix_draft = 3;
     /// The MTP's own window cap (0 = --spec): with --spec 6 --mtp-max-t 4 the long windows come from suffix matches.
     int mtp_max_t = 0;
@@ -691,7 +691,7 @@ struct Options {
     std::string mtp_q4;   ///< "" (off), all, proj (the projections only) or head (the draft head only)
     /// --mtp-draft-vocab FILE (opt-in): the draft head's token subset from FILE instead of <mtp>/draft_vocab.bin
     std::string mtp_draft_vocab;
-    /// A control vector on the residual stream (strata/kernels/cvec.hpp), with llama.cpp's flags: the
+    /// A control vector on the residual stream (dacan/kernels/cvec.hpp), with llama.cpp's flags: the
     /// `experimental-speed-projection` profile passes `--control-vector-scaled FILE:1.0 --control-vector-layer-range
     /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.
     std::vector<std::pair<std::string, float>> cvec_files;
@@ -702,7 +702,7 @@ struct Options {
 
 void usage() {
     std::fprintf(stderr,
-                 "strata generate --pack DIR --tokens \"1,2,3\" [options]\n"
+                 "dacan generate --pack DIR --tokens \"1,2,3\" [options]\n"
                  "\n"
                  "  --pack DIR           the pack directory (default pack/full)\n"
                  "  --tokens LIST        the prompt as comma-separated token IDS (required)\n"
@@ -728,7 +728,7 @@ void usage() {
                  "                       all of it in VRAM. A context of N cells or fewer is not streamed\n"
                  "  --kv-grow            the K/V takes VRAM only for the cells the requests reach and the expert\n"
                  "                       cache holds the rest, giving slots back as the context grows (one GPU, with\n"
-                 "                       --expert-profile; STRATA_KV_GROW=1/0 also). Default: the whole --max-context\n"
+                 "                       --expert-profile; DACAN_KV_GROW=1/0 also). Default: the whole --max-context\n"
                  "                       allocated at start\n"
                  "  --stream-token       enqueue token work on the session stream (experimental)\n"
                  "  --check-logits       copy and check all logits in the stream-token path\n"
@@ -780,7 +780,7 @@ void usage() {
                  "  --no-capture         run the layers directly instead of replaying graphs\n"
                  "  --shared-late        A/B: shared expert after the CPU pool (default: overlapped with it)\n"
                  "  --keep-canonical     A/B: also load canonical copies of natively served tensors (more VRAM)\n"
-                 "  --vision             --serve takes images too (GENI requests; embeddings from strata-vision)\n"
+                 "  --vision             --serve takes images too (GENI requests; embeddings from dacan-vision)\n"
                  "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
                  "  --conversation-cache-mib N  --serve: RAM budget for parked conversations (default 0 = off)\n"
@@ -795,7 +795,7 @@ void usage() {
                  "                       normally; --batch-mtp waves more through eight-row windows),\n"
                  "                       each slot with its own session (VRAM like the main one); docs/BATCHING.md\n"
                  "  --batch-mtp          --batch (opt-in, one GPU, needs --mtp and --spec): each slot also verifies one MTP\n"
-                 "                       proposal per window (STRATA_BATCH_MTP=1 does the same); needs VRAM per slot\n"
+                 "                       proposal per window (DACAN_BATCH_MTP=1 does the same); needs VRAM per slot\n"
                  "  --batch-groups G     --batch with a layer split: the slots in G groups pipelined through the GPUs\n"
                  "  --pipeline-windows N --serve with a layer split on two GPUs (opt-in): one conversation's verify windows\n"
                  "                       with the GPUs overlapped - 1 = the prompt's short reads, 2 = decode as well\n"
@@ -828,7 +828,7 @@ void usage() {
                  "  --no-fused-gr        A/B: the six-kernel hyper-connection read and a separate write (native)\n"
                  "  --prefill CHUNK      batched prompt processing in chunks of CHUNK tokens (needs --native); auto =\n"
                  "                       the largest chunk up to 8192 whose buffers the expert cache can lend;\n"
-                 "                       auto:16384 / auto:32768 (or STRATA_PREFILL_AUTO_MAX) allow bigger ones\n"
+                 "                       auto:16384 / auto:32768 (or DACAN_PREFILL_AUTO_MAX) allow bigger ones\n"
                  "  --no-pool            skip the CPU expert pool (the GPU-only floor)\n"
                  "  --sync-every-layer   debug: synchronise after every layer\n"
                  "  --ple-gguf PATH      the n-gram/PLE shard.  WITHOUT IT LAYER 1's PLE IS SILENTLY SKIPPED,\n"
@@ -896,11 +896,11 @@ void usage() {
                  "                       last (the last physical core, the workers on the others).  Windows sends a GPU's\n"
                  "                       interrupts to one logical processor, usually the first, and every copy that lands\n"
                  "                       raises one: a spinning host there waits for them.  Moves threads only, never a\n"
-                 "                       result.  Not on hybrid CPUs (STRATA_HOST_CORE sets it too).\n"
+                 "                       result.  Not on hybrid CPUs (DACAN_HOST_CORE sets it too).\n"
                  "  --pool-affinity MODE Worker CPU affinity: all (default: one worker per physical core, as\n"
                  "                       always), auto (hybrid CPUs: P-cores first, then their SMT siblings,\n"
                  "                       then E-cores) or p-cores (P-cores and their siblings only).\n"
-                 "  --coupled-draft      enable coupled draft sampling for MTP drafter under sampling (STRATA_SPEC_COUPLED)\n"
+                 "  --coupled-draft      enable coupled draft sampling for MTP drafter under sampling (DACAN_SPEC_COUPLED)\n"
                  "  --no-coupled-draft   disable coupled draft sampling (propose argmax drafts)\n"
                  "  --mmap-experts       R2.1: opt OUT of the resident expert arena, back to MapViewOfFile.\n"
                  "  --stream-experts     no host arena: experts read from the GGUF on demand (needs a native pack and\n"
@@ -922,7 +922,7 @@ void usage() {
 }
 
 // --lookup-chain: the context's last tokens for the draft sources (at most 64), the MTP's pending drafts last
-int chain_tail(const strata::spec::SuffixDrafter& sfx, const int32_t* pending, int n_pending, std::vector<int32_t>& tail) {
+int chain_tail(const dacan::spec::SuffixDrafter& sfx, const int32_t* pending, int n_pending, std::vector<int32_t>& tail) {
     const std::vector<int32_t>& h = sfx.history();
     const int keep = std::max(0, std::min((int) h.size(), 64 - n_pending));
     tail.assign(h.end() - keep, h.end());
@@ -930,12 +930,12 @@ int chain_tail(const strata::spec::SuffixDrafter& sfx, const int32_t* pending, i
     return (int) tail.size();
 }
 
-// --lookup-chain: the registered extra draft sources (strata/spec/draft_source.hpp) see the committed context too
+// --lookup-chain: the registered extra draft sources (dacan/spec/draft_source.hpp) see the committed context too
 void extra_sources_reset() {
-    for (auto& src : strata::spec::extra_draft_sources()) src->reset();
+    for (auto& src : dacan::spec::extra_draft_sources()) src->reset();
 }
 void extra_sources_append(const int32_t* t, size_t n) {
-    for (auto& src : strata::spec::extra_draft_sources()) src->append(t, n);
+    for (auto& src : dacan::spec::extra_draft_sources()) src->append(t, n);
 }
 
 bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) {
@@ -960,7 +960,7 @@ bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) 
 
 /// The pool's adapter plus the wall-clock it spent, so the report can say how much of the token was the CPU.
 struct Drive {
-    strata::core::ExpertDispatch d;
+    dacan::core::ExpertDispatch d;
     double cpu_ms = 0;
     int64_t calls = 0;
     /// THE ROUTING TRACE, which is P0.S8 and a stated prerequisite of Phase 3.  `drive_pool` is called once
@@ -974,7 +974,7 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
                 float* out) {
     Drive* t = (Drive*) user;
     const Clock::time_point a = Clock::now();
-    strata::core::expert_pool_dispatch(&t->d, x_f, ids, weights, n_embd, k, out);
+    dacan::core::expert_pool_dispatch(&t->d, x_f, ids, weights, n_embd, k, out);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
     // THE ROUTING TRACE.  Written AFTER the dispatch so the layer index is still this layer's: `d.layers` is
@@ -989,7 +989,7 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
         // anything keyed on the layer index, which is exactly what a cache profile is, would have been wrong.
         const int32_t layer_idx = (int32_t) (t->d.layers - 1);
         if (layer_idx < 0 || layer_idx >= 48) {
-            std::fprintf(stderr, "strata generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
+            std::fprintf(stderr, "dacan generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
             return;
         }
         const int32_t rec[2] = {layer_idx, (int32_t) k};
@@ -1005,7 +1005,7 @@ void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, int64_t 
     Drive* t = (Drive*) user;
     t->d.layers = layer;
     const Clock::time_point a = Clock::now();
-    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out);
+    dacan::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
@@ -1030,7 +1030,7 @@ struct SplitDrive {
     Drive* base = nullptr;
     int n = 0;                                    ///< stages
     int64_t end[kMax] = {};                       ///< stage i runs the layers from end[i - 1] (0) below end[i]
-    strata::core::GpuPlanSink* plan[kMax] = {};
+    dacan::core::GpuPlanSink* plan[kMax] = {};
     const uint8_t* cache_base[kMax] = {};
     const uint64_t* cache_slot_off[kMax] = {};
     int pcie_num[kMax] = {};
@@ -1055,17 +1055,17 @@ struct GpuStage {
     int dev = 0;
     int64_t lb = 0, le = 0;
     double pcie_frac = 0.0;
-    strata::core::WeightTable wt;
-    strata::core::NativeDense dense;
-    strata::core::NativeHead head;
-    strata::core::SessionState ss;
+    dacan::core::WeightTable wt;
+    dacan::core::NativeDense dense;
+    dacan::core::NativeHead head;
+    dacan::core::SessionState ss;
     dpct::queue_ptr stream = &dpct::get_in_order_queue();
-    strata::core::ExpertCache cache;
+    dacan::core::ExpertCache cache;
     std::vector<std::pair<int32_t, int32_t>> profile;   ///< its layers' share of the profile, hottest first
     int32_t* d_res = nullptr;                            ///< the residency table on its device
-    strata::core::Verifier ver;
-    strata::core::Verifier ver_b;                        ///< --pipeline-windows: the odd windows' verifier
-    strata::prefill::Prefill sp;
+    dacan::core::Verifier ver;
+    dacan::core::Verifier ver_b;                        ///< --pipeline-windows: the odd windows' verifier
+    dacan::prefill::Prefill sp;
     dpct::queue_ptr adapt_stream = &dpct::get_in_order_queue();
     dpct::event_ptr adapt_ev = nullptr;
     bool adapt_live = false;                             ///< swaps of this request are in flight on it
@@ -1118,7 +1118,7 @@ MemSample mem_sample() {
 
 // the stage the watchdog names: "<where> <detail>", and the prompt chunk a batched read is in (#251)
 std::string stage_text() {
-    const strata::core::Progress& p = strata::core::progress();
+    const dacan::core::Progress& p = dacan::core::progress();
     std::string s = std::string(p.where.load()) + " " + std::to_string((long long) p.detail.load());
     if (const int64_t c = p.chunk.load(); c >= 0) s += " of the prompt chunk from token " + std::to_string((long long) c);
     return s;
@@ -1175,7 +1175,7 @@ void disk_wait_threads(std::FILE* f) {
 
 // --pipeline-windows: what the watchdog prints about the pipelined decode loop (set while it runs)
 struct PlDiag {
-    strata::core::Verifier* v[2][2] = {};
+    dacan::core::Verifier* v[2][2] = {};
     std::atomic<int> a_seq{0}, a_bits{0}, b_bits{0}, d_bits{0}, chain_kind{0}, doomed{0}, ending{0}, chain_live{0};
     std::atomic<long long> iters{0};
 };
@@ -1199,19 +1199,19 @@ void pl_diag_print(std::FILE* f) {
 }
 
 void stall_report(std::FILE* f, uint64_t layers_during) {
-    strata::core::Progress& p = strata::core::progress();
-    std::fprintf(f, "strata serve: stall report (engine %s): stage \"%s\" for %lld s; %llu layers served since the "
-                    "last finished step (0 = stopped, more = slow)\n", STRATA_VERSION, stage_text().c_str(),
-                 (long long) ((strata::core::progress_now_ms() - p.since_ms.load()) / 1000),
+    dacan::core::Progress& p = dacan::core::progress();
+    std::fprintf(f, "dacan serve: stall report (engine %s): stage \"%s\" for %lld s; %llu layers served since the "
+                    "last finished step (0 = stopped, more = slow)\n", DACAN_VERSION, stage_text().c_str(),
+                 (long long) ((dacan::core::progress_now_ms() - p.since_ms.load()) / 1000),
                  (unsigned long long) layers_during);
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1) {
             std::this_thread::sleep_for(std::chrono::seconds(2));
             std::fprintf(f, "  2 s later:\n");
         }
-        if (auto fn = strata::core::diag_pool_fn().load()) fn(f);
-        if (auto fn = strata::core::diag_verify_fn().load()) fn(f);
-        if (auto fn = strata::core::diag_pipeline_fn().load()) fn(f);
+        if (auto fn = dacan::core::diag_pool_fn().load()) fn(f);
+        if (auto fn = dacan::core::diag_verify_fn().load()) fn(f);
+        if (auto fn = dacan::core::diag_pipeline_fn().load()) fn(f);
 #if !defined(_WIN32)
         disk_wait_threads(f);
 #endif
@@ -1232,7 +1232,7 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
         using Fn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, int, void*, void*, void*);
         if (auto write = (Fn) GetProcAddress(dbg, "MiniDumpWriteDump")) {
             char path[64];
-            std::snprintf(path, sizeof path, "strata-stall-%lu.dmp", (unsigned long) GetCurrentProcessId());
+            std::snprintf(path, sizeof path, "dacan-stall-%lu.dmp", (unsigned long) GetCurrentProcessId());
             HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (h != INVALID_HANDLE_VALUE) {
                 const int kThreadInfo = 0x1000;   // MiniDumpWithThreadInfo; MiniDumpNormal = 0
@@ -1248,9 +1248,9 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
 #endif
 }
 
-/// STRATA_TRACE=1: the VRAM left at a step of the startup (finds what fills the card after the cache is sized)
+/// DACAN_TRACE=1: the VRAM left at a step of the startup (finds what fills the card after the cache is sized)
 void mem_mark(const char* where) {
-    static const bool on = std::getenv("STRATA_TRACE") != nullptr;
+    static const bool on = std::getenv("DACAN_TRACE") != nullptr;
     if (!on) return;
     size_t free_b = 0, total_b = 0;
     /*
@@ -1259,12 +1259,12 @@ void mem_mark(const char* where) {
     You may need to adjust the code.
     */
     dpct::get_current_device().get_memory_info(free_b, total_b);
-    std::fprintf(stderr, "strata trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
+    std::fprintf(stderr, "dacan trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
 }
 
-/// #463's A/B: STRATA_ADAPT_NOWAIT=1 lets a verify window start before the adaptive tier's copies have landed (0.1.37)
+/// #463's A/B: DACAN_ADAPT_NOWAIT=1 lets a verify window start before the adaptive tier's copies have landed (0.1.37)
 bool adapt_nowait() {
-    static const bool v = [] { const char* e = std::getenv("STRATA_ADAPT_NOWAIT"); return e && e[0] == '1'; }();
+    static const bool v = [] { const char* e = std::getenv("DACAN_ADAPT_NOWAIT"); return e && e[0] == '1'; }();
     return v;
 }
 
@@ -1272,9 +1272,9 @@ bool adapt_nowait() {
 /// old, and then waits for their copies (which have landed by then).  The window that first computes a swapped-in expert on
 /// the GPU depends only on the window count, as with #463's wait, so the answers are as reproducible.  Default 1 = #463 and
 /// 0.1.39 (the very next window waits for the copies: ~4.6 ms per window on an RTX 2060 SUPER over PCIe 3.0 x8); lag 2 is
-/// opt-in (STRATA_ADAPT_LAG=2).  The batch paths, --pipeline-windows and the peer tier are not lagged.  (#764)
+/// opt-in (DACAN_ADAPT_LAG=2).  The batch paths, --pipeline-windows and the peer tier are not lagged.  (#764)
 int adapt_lag() {
-    static const int v = [] { const char* e = std::getenv("STRATA_ADAPT_LAG"); return e ? std::max(1, std::atoi(e)) : 1; }();
+    static const int v = [] { const char* e = std::getenv("DACAN_ADAPT_LAG"); return e ? std::max(1, std::atoi(e)) : 1; }();
     return v;
 }
 
@@ -1329,10 +1329,10 @@ private:
     }
     void loop() {
         // the job's memcpys stay off the host's core and the pool's: by default the spare SMT sibling of the last
-        // two-thread core (Windows); STRATA_ADAPT_JOB_CPU=<logical cpu>, or -1 for no pinning
-        const char* c = std::getenv("STRATA_ADAPT_JOB_CPU");
+        // two-thread core (Windows); DACAN_ADAPT_JOB_CPU=<logical cpu>, or -1 for no pinning
+        const char* c = std::getenv("DACAN_ADAPT_JOB_CPU");
         const int cpu = c != nullptr ? std::atoi(c) : smt_spare_cpu();
-        if (cpu >= 0) (void) strata::kernels::cpu::pin_current_thread(cpu);
+        if (cpu >= 0) (void) dacan::kernels::cpu::pin_current_thread(cpu);
         for (;;) {
             std::function<void()> f;
             {
@@ -1366,8 +1366,8 @@ private:
 //     back rejected drafts.
 // A checkpoint is only valid while the positional cells below it still hold ITS tokens, so the serve loop keeps
 // just the checkpoints that are prefixes of the tokens the session holds now.
-using ImgKey = strata::core::ConversationImageKey;
-using ConvCheckpoint = strata::core::ConversationCheckpoint;
+using ImgKey = dacan::core::ConversationImageKey;
+using ConvCheckpoint = dacan::core::ConversationCheckpoint;
 
 uint64_t fnv1a(const void* data, size_t n, uint64_t h = 1469598103934665603ull) {
     const uint8_t* p = (const uint8_t*) data;
@@ -1375,30 +1375,30 @@ uint64_t fnv1a(const void* data, size_t n, uint64_t h = 1469598103934665603ull) 
     return h;
 }
 
-using ConvStateSizes = strata::core::ConversationStateSizes;
+using ConvStateSizes = dacan::core::ConversationStateSizes;
 
-ConvStateSizes conv_state_sizes(const strata::core::ModelGeometry& g, const strata::core::SessionState& ss) {
+ConvStateSizes conv_state_sizes(const dacan::core::ModelGeometry& g, const dacan::core::SessionState& ss) {
     ConvStateSizes z;
     std::string error;
     // a split stage's session owns only its layer range's state (see SessionState's carve note); the geometry
     // and the carve have already passed engine validation
-    strata::core::conversation_session_sizes(g, ss, z, error);
+    dacan::core::conversation_session_sizes(g, ss, z, error);
     return z;
 }
 
 /// Copies the running state out (this session's carve only).  The caller has synchronized the device.
-bool checkpoint_save(ConvCheckpoint& c, const strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
+bool checkpoint_save(ConvCheckpoint& c, const dacan::core::SessionState& ss, const dacan::core::ModelGeometry& g) {
     std::string error;
-    if (strata::core::conversation_checkpoint_save(c, ss, g, error)) return true;
-    std::fprintf(stderr, "strata serve: checkpoint save: %s\n", error.c_str());   // the caller's ERR has no reason
+    if (dacan::core::conversation_checkpoint_save(c, ss, g, error)) return true;
+    std::fprintf(stderr, "dacan serve: checkpoint save: %s\n", error.c_str());   // the caller's ERR has no reason
     return false;
 }
 
 /// Puts a checkpoint's running state back; the positional cells below it are the caller's to guarantee.
-bool checkpoint_restore(const ConvCheckpoint& c, strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
+bool checkpoint_restore(const ConvCheckpoint& c, dacan::core::SessionState& ss, const dacan::core::ModelGeometry& g) {
     std::string error;
-    if (strata::core::conversation_checkpoint_restore(c, ss, g, error)) return true;
-    std::fprintf(stderr, "strata serve: checkpoint restore: %s\n", error.c_str());
+    if (dacan::core::conversation_checkpoint_restore(c, ss, g, error)) return true;
+    std::fprintf(stderr, "dacan serve: checkpoint restore: %s\n", error.c_str());
     return false;
 }
 
@@ -1406,24 +1406,24 @@ bool checkpoint_restore(const ConvCheckpoint& c, strata::core::SessionState& ss,
 // summed; layer 0 has none) and `llama_adapter_cvec::apply` with the projection-mode patch (project: the unit
 // direction and its norm as the scale), into the tables `cvec_upload` takes.  `summary` is what INFO reports;
 // `digest` identifies the uploaded tables, mode and range exactly (a session file is bound to it).
-bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g, std::string& summary,
+bool load_control_vectors(const Options& o, const dacan::core::ModelGeometry& g, std::string& summary,
                           uint64_t& digest, std::string& err) {
     const int64_t L = g.n_layers, N = g.n_embd;
     std::vector<float> data((size_t) (L * N), 0.0f);
     std::vector<bool> have((size_t) L, false);
     for (const auto& [path, scale] : o.cvec_files) {
         try {
-            strata::GgufFile f(path);
-            const strata::MetaValue* arch = f.get("general.architecture");
+            dacan::GgufFile f(path);
+            const dacan::MetaValue* arch = f.get("general.architecture");
             if (arch == nullptr || arch->s != "controlvector") {
                 err = path + ": not a control vector GGUF (general.architecture is not 'controlvector')";
                 return false;
             }
-            const strata::MetaValue* hint = f.get("controlvector.model_hint");
+            const dacan::MetaValue* hint = f.get("controlvector.model_hint");
             if (hint != nullptr && hint->s != "qwen4exp")
-                std::fprintf(stderr, "strata generate: %s was made for '%s', not qwen4exp\n", path.c_str(), hint->s.c_str());
+                std::fprintf(stderr, "dacan generate: %s was made for '%s', not qwen4exp\n", path.c_str(), hint->s.c_str());
             int found = 0;
-            for (const strata::TensorInfo& t : f.tensors()) {
+            for (const dacan::TensorInfo& t : f.tensors()) {
                 if (t.name.rfind("direction.", 0) != 0) continue;
                 const long l = std::strtol(t.name.c_str() + 10, nullptr, 10);
                 if (l < 1 || l >= L) continue;   // layer 0 has no vector; past the model is ignored, as in llama.cpp
@@ -1469,9 +1469,9 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
         ++steered;
     }
     if (steered == 0) { err = "the control vector has no direction in layers " + std::to_string(first) + ".." + std::to_string(last); return false; }
-    if (!strata::kernels::cvec_upload(dir, s, o.cvec_mode, first, last, N, g.hc, err)) return false;
+    if (!dacan::kernels::cvec_upload(dir, s, o.cvec_mode, first, last, N, g.hc, err)) return false;
     {
-        strata::core::SessionIdentityBuilder b(0x43564543ull);   // "CVEC"
+        dacan::core::SessionIdentityBuilder b(0x43564543ull);   // "CVEC"
         b.i64("mode", o.cvec_mode);
         b.i64("first", first);
         b.i64("last", last);
@@ -1484,7 +1484,7 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
     summary = std::string(o.cvec_mode == 0 ? "project" : "add") + ":" + std::to_string(first) + "-" + std::to_string(last) +
               (single >= 0 ? ":single" + std::to_string(single) : "");
     // the line llama.cpp's patched build prints, so a log shows the same thing
-    std::fprintf(stderr, "strata generate: control vector mode = %s, dir = %s, layers %d..%d (%d steered)\n",
+    std::fprintf(stderr, "dacan generate: control vector mode = %s, dir = %s, layers %d..%d (%d steered)\n",
                  o.cvec_mode == 0 ? "project" : "add", single >= 0 ? "single" : "per-layer", first, last, steered);
     return true;
 }
@@ -1517,7 +1517,7 @@ double probe_pcie_h2d_gbps(std::string *samples = nullptr, bool pin_source = fal
     dpct::get_in_order_queue().memcpy(
         d, h, kBytes).wait(); // warmup: context up, copy engine primed
     float ms[kBursts] = {};
-#if defined(STRATA_USE_HIP) && defined(_WIN32)
+#if defined(DACAN_USE_HIP) && defined(_WIN32)
     // Windows HIP: the events do not bracket the copies there (an RX 6800 read 3,300-26,000 GB/s, so every link kept
     // the x16 share), so each burst is timed on the host between two synchronizes: 256 MiB takes ~10 ms, so the
     // synchronize around it hardly matters
@@ -1603,7 +1603,7 @@ double pcie_frac_for_gbps(double gbps, double base) {
 // (DRAM-less NVMe, Windows unbuffered I/O) they run at 34 MB/s or 4-8 tok/s and a prompt reads layer 1 for minutes.
 // Rows per second of a short cold probe: a few batches of random rows through the same batched reader a prompt chunk
 // uses, stopped after ~0.6 s. Returns <= 0 when nothing could be measured.
-static double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
+static double ple_direct_rows_per_s(dacan::kernels::PleTable& t) {
     const uint64_t n = t.rows();
     if (n < 4096) return -1.0;
     constexpr size_t kTok = 4;   // 64 rows a batch
@@ -1629,13 +1629,13 @@ int main(int argc, char **argv) try {
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-#if (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)) && !defined(_WIN32)
-    // AMD, a file-backed arena (STRATA_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
+#if (defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)) && !defined(_WIN32)
+    // AMD, a file-backed arena (DACAN_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
     // pages in place (a GPU userptr), and keeps them - so every expert the VRAM fill copied from the mapped
     // experts.bin stayed resident, the release of the VRAM-held ones was undone by the driver at once, and a
     // 32 GB PC ran with ~0.3 GB free: the kernel swapped, and a turn's checkpoint took 25-80 s.  Above this size
     // ROCclr stages through its own pinned buffers instead; decode is unchanged (49.06 vs 49.16 ms/window).
-    if (std::getenv("STRATA_ARENA_MMAP") && std::getenv("STRATA_ARENA_MMAP")[0] == '1')
+    if (std::getenv("DACAN_ARENA_MMAP") && std::getenv("DACAN_ARENA_MMAP")[0] == '1')
         setenv("GPU_PINNED_MIN_XFER_SIZE", "1000000", 0);   // MiB; an explicit setting wins
 #endif
     // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM.  With the
@@ -1698,7 +1698,7 @@ int main(int argc, char **argv) try {
         else if (a == "--dump-logits") o.dump_logits = next("--dump-logits");
         else if (a == "--logits-stride") {
             if (have_logits_stride) { std::fprintf(stderr, "--logits-stride must be supplied only once\n"); return 2; }
-            if (!strata::program::logits_selection::parse_stride(next("--logits-stride"), o.logits_stride)) {
+            if (!dacan::program::logits_selection::parse_stride(next("--logits-stride"), o.logits_stride)) {
                 std::fprintf(stderr, "--logits-stride requires a positive decimal int64\n"); return 2;
             }
             have_logits_stride = true;
@@ -1749,17 +1749,17 @@ int main(int argc, char **argv) try {
         else if (a == "--host-core") {
             o.host_core = next("--host-core");
             if (o.host_core != "first" && o.host_core != "last") {
-                std::fprintf(stderr, "strata generate: unknown --host-core value '%s' (expected first or last)\n", o.host_core.c_str());
+                std::fprintf(stderr, "dacan generate: unknown --host-core value '%s' (expected first or last)\n", o.host_core.c_str());
                 return 2;
             }
         }
         else if (a == "--pool-affinity") {
             const std::string v = next("--pool-affinity");
-            if (v == "auto") o.pool_affinity = strata::kernels::cpu::PoolAffinity::Auto;
-            else if (v == "p-cores" || v == "pcores") o.pool_affinity = strata::kernels::cpu::PoolAffinity::PCores;
-            else if (v == "all") o.pool_affinity = strata::kernels::cpu::PoolAffinity::All;
+            if (v == "auto") o.pool_affinity = dacan::kernels::cpu::PoolAffinity::Auto;
+            else if (v == "p-cores" || v == "pcores") o.pool_affinity = dacan::kernels::cpu::PoolAffinity::PCores;
+            else if (v == "all") o.pool_affinity = dacan::kernels::cpu::PoolAffinity::All;
             else {
-                std::fprintf(stderr, "strata generate: unknown --pool-affinity value '%s' (expected auto, p-cores, or all)\n", v.c_str());
+                std::fprintf(stderr, "dacan generate: unknown --pool-affinity value '%s' (expected auto, p-cores, or all)\n", v.c_str());
                 return 2;
             }
         }
@@ -1790,8 +1790,8 @@ int main(int argc, char **argv) try {
         else if (a == "--prefill") {
             const std::string v = next("--prefill");
             o.prefill_auto = v == "auto" || v.rfind("auto:", 0) == 0;
-            // #282: auto:N (N = 16384 or 32768) or STRATA_PREFILL_AUTO_MAX lets auto take chunks above 8192
-            const char* env_max = std::getenv("STRATA_PREFILL_AUTO_MAX");
+            // #282: auto:N (N = 16384 or 32768) or DACAN_PREFILL_AUTO_MAX lets auto take chunks above 8192
+            const char* env_max = std::getenv("DACAN_PREFILL_AUTO_MAX");
             const long long want_max = v.rfind("auto:", 0) == 0 ? std::atoll(v.c_str() + 5)
                                      : (o.prefill_auto && env_max != nullptr ? std::atoll(env_max) : 8192);
             o.prefill_auto_max = want_max >= 32768 ? 32768 : want_max >= 16384 ? 16384 : 8192;
@@ -1859,7 +1859,7 @@ int main(int argc, char **argv) try {
         else if (a == "--mtp-hnorm") {
             const std::string v = next("--mtp-hnorm");
             if (v != "pooled" && v != "stream") {
-                std::fprintf(stderr, "strata generate: --mtp-hnorm takes pooled or stream\n");
+                std::fprintf(stderr, "dacan generate: --mtp-hnorm takes pooled or stream\n");
                 return 2;
             }
             o.mtp_hnorm_stream = v == "stream";
@@ -1867,7 +1867,7 @@ int main(int argc, char **argv) try {
         else if (a == "--mtp-q4") {
             o.mtp_q4 = next("--mtp-q4");
             if (o.mtp_q4 != "all" && o.mtp_q4 != "proj" && o.mtp_q4 != "head") {
-                std::fprintf(stderr, "strata generate: --mtp-q4 takes all, proj or head\n");
+                std::fprintf(stderr, "dacan generate: --mtp-q4 takes all, proj or head\n");
                 return 2;
             }
         }
@@ -1931,22 +1931,22 @@ int main(int argc, char **argv) try {
         else if (a == "--resident-experts") {
             o.mmap_experts = o.resident_cpu_experts = o.resident_pin = o.resident_soft = true;
             o.resident_headroom = 4ull << 30;
-            // A/B arms: STRATA_RESIDENT_PIN=0 keeps the copy pageable (the --resident-cpu-experts form);
-            // STRATA_RESIDENT_HEADROOM_GIB=N leaves N GiB of the available RAM free instead of 4
-            if (const char* v = std::getenv("STRATA_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
+            // A/B arms: DACAN_RESIDENT_PIN=0 keeps the copy pageable (the --resident-cpu-experts form);
+            // DACAN_RESIDENT_HEADROOM_GIB=N leaves N GiB of the available RAM free instead of 4
+            if (const char* v = std::getenv("DACAN_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
                 o.resident_pin = false;
-            if (const char* v = std::getenv("STRATA_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
+            if (const char* v = std::getenv("DACAN_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
                 o.resident_headroom = (uint64_t) (std::atof(v) * 1073741824.0);
         }
         else if (a == "--resident-budget-gib") {
             const double gib = std::atof(next("--resident-budget-gib"));
-            if (!(gib > 0.0)) { std::fprintf(stderr, "strata generate: --resident-budget-gib needs N > 0\n"); return 2; }
+            if (!(gib > 0.0)) { std::fprintf(stderr, "dacan generate: --resident-budget-gib needs N > 0\n"); return 2; }
             o.resident_budget = (uint64_t) (gib * 1073741824.0);
             o.mmap_experts = o.resident_cpu_experts = o.resident_pin = true;
             o.resident_headroom = 4ull << 30;
-            if (const char* v = std::getenv("STRATA_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
+            if (const char* v = std::getenv("DACAN_RESIDENT_PIN"); v != nullptr && std::string(v) == "0")
                 o.resident_pin = false;
-            if (const char* v = std::getenv("STRATA_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
+            if (const char* v = std::getenv("DACAN_RESIDENT_HEADROOM_GIB"); v != nullptr && std::atof(v) >= 0.0)
                 o.resident_headroom = (uint64_t) (std::atof(v) * 1073741824.0);
         }
         else if (a == "--stats") o.stats = true;
@@ -1967,24 +1967,24 @@ int main(int argc, char **argv) try {
         }
         }
     }
-#if defined(STRATA_USE_HIP)
-    {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (strata/core/arch_defaults.hpp); before
+#if defined(DACAN_USE_HIP)
+    {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (dacan/core/arch_defaults.hpp); before
         // any engine code reads its switches (they are read at first use), and the user's own settings are kept
         cudaDeviceProp ad{};
-        if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) strata::core::apply_arch_defaults(ad.gcnArchName);
+        if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) dacan::core::apply_arch_defaults(ad.gcnArchName);
         else (void) cudaGetLastError();
     }
 #endif
-    strata::core::set_coupled_draft(o.coupled_draft);
-    {   // --host-core / STRATA_HOST_CORE, before the pool and the session pin any thread
+    dacan::core::set_coupled_draft(o.coupled_draft);
+    {   // --host-core / DACAN_HOST_CORE, before the pool and the session pin any thread
         std::string hc = o.host_core;
         if (hc.empty())
-            if (const char* e = std::getenv("STRATA_HOST_CORE")) hc = e;
-        if (hc == "last") strata::kernels::cpu::set_host_core(strata::kernels::cpu::HostCore::Last);
+            if (const char* e = std::getenv("DACAN_HOST_CORE")) hc = e;
+        if (hc == "last") dacan::kernels::cpu::set_host_core(dacan::kernels::cpu::HostCore::Last);
     }
-    strata::core::set_peer_portable(o.peer_device >= 1);   // multi-GPU: the Portable flag on mapped host buffers only with a peer device (before any allocation)
+    dacan::core::set_peer_portable(o.peer_device >= 1);   // multi-GPU: the Portable flag on mapped host buffers only with a peer device (before any allocation)
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
-        std::fprintf(stderr, "strata serve: warning: conversation caching is disabled by %s\n",
+        std::fprintf(stderr, "dacan serve: warning: conversation caching is disabled by %s\n",
                      o.prompt_cache == 0 ? "--prompt-cache 0" : "--conversation-cache-slots 0");
     // parking with --layer-split saves every stage (SavedConversation::stage_images)
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
@@ -2027,12 +2027,12 @@ int main(int argc, char **argv) try {
         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
         if (split_same && o.conversation_cache_mib > 0 && o.conversation_cache_slots > 0 && o.prompt_cache > 0) {
-            std::fprintf(stderr, "strata serve: conversation parking does not support a layer split on one GPU "
+            std::fprintf(stderr, "dacan serve: conversation parking does not support a layer split on one GPU "
                                  "(--split-device 0); disable parking with --conversation-cache-mib 0\n");
             return 2;
         }
         if (ok && split_auto && split_devs.empty()) {
-            std::fprintf(stderr, "strata generate: --layer-split auto: one GPU visible, so no split\n");
+            std::fprintf(stderr, "dacan generate: --layer-split auto: one GPU visible, so no split\n");
             o.layer_split.clear();
             split_auto = false;
         } else if (ok) {
@@ -2044,7 +2044,7 @@ int main(int argc, char **argv) try {
             }
         }
         if (!ok) {
-            std::fprintf(stderr, "strata generate: --layer-split K[,K2..]|auto needs --serve, rising K from 2, and one "
+            std::fprintf(stderr, "dacan generate: --layer-split K[,K2..]|auto needs --serve, rising K from 2, and one "
                                  "distinct GPU per K in --split-device (1..%d; or 0 with one K: the same GPU). K is the "
                                  "FIRST LAYER of each later GPU, not a count of layers per card: \"24,36,42\" for 4 "
                                  "GPUs, not \"24,12,6,6\" (got \"%s\")\n", n_dev - 1, o.layer_split.c_str());
@@ -2054,11 +2054,11 @@ int main(int argc, char **argv) try {
     bool multi_gpu = !split_devs.empty() && !split_same;   // cleared by --split-skip-if-fits before any stage loads
     bool split_own_auto = false;   // #340: the split keeps own prompt buffers by its rule (not --no-prefill-borrow)
     if (o.mmap_experts && !o.shared_expert_arena.empty()) {
-        std::fprintf(stderr, "strata generate: --shared-expert-arena backs the resident arena and cannot be used with --mmap-experts\n");
+        std::fprintf(stderr, "dacan generate: --shared-expert-arena backs the resident arena and cannot be used with --mmap-experts\n");
         return 2;
     }
     if (o.resident_cpu_experts && (!o.mmap_experts || o.expert_profile.empty())) {
-        std::fprintf(stderr, "strata generate: --resident-cpu-experts requires --mmap-experts and a static --expert-profile\n");
+        std::fprintf(stderr, "dacan generate: --resident-cpu-experts requires --mmap-experts and a static --expert-profile\n");
         return 2;
     }
     const bool remote_caches = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 ||
@@ -2066,7 +2066,7 @@ int main(int argc, char **argv) try {
     // A layer split keeps the resident RAM mode: every stage's GPU cache is left out of the RAM copy, and an adaptive
     // swap copies an evicted expert back from the card that owns its layer (resident_stage_swaps).
     if (o.resident_cpu_experts && remote_caches) {
-        std::fprintf(stderr, "strata generate: --resident-cpu-experts does not support remote expert caches\n");
+        std::fprintf(stderr, "dacan generate: --resident-cpu-experts does not support remote expert caches\n");
         return 2;
     }
     // the helper-GPU expert caches (--expert-cache-remote, docs/SECOND_GPU.md): CUDA1..3 on one GPU; with a layer
@@ -2074,7 +2074,7 @@ int main(int argc, char **argv) try {
     int remote_dev[3] = {1, 2, 3};
     if (multi_gpu) {
         if (o.expert_profile.empty()) {
-            std::fprintf(stderr, "strata generate: a layer split across GPUs needs --expert-profile\n");
+            std::fprintf(stderr, "dacan generate: a layer split across GPUs needs --expert-profile\n");
             return 2;
         }
         // A STAGE'S PROMPT PATH BORROWS FROM THAT STAGE'S OWN EXPERT CACHE.  This used to set
@@ -2096,9 +2096,9 @@ int main(int argc, char **argv) try {
         // OPT-IN (the owner's choice for 0.1.32): own buffers change which experts a full card keeps resident, so the
         // split's output differs from 0.1.31's; the default borrows as 0.1.31 did - with the concurrent refill and the
         // 96-blob split ring that alone gave 2K +27%, 16K +5% over 0.1.31, decode unchanged, output identical.
-        // STRATA_SPLIT_OWN=auto: the 12% rule above; 1: own buffers on any cards; unset/0: borrow.
+        // DACAN_SPLIT_OWN=auto: the 12% rule above; 1: own buffers on any cards; unset/0: borrow.
         // --split-skip-if-fits keeps the loans (it can fall back to one GPU, which must stay as it is).
-        const char* own_env = std::getenv("STRATA_SPLIT_OWN");
+        const char* own_env = std::getenv("DACAN_SPLIT_OWN");
         if (!o.no_prefill_borrow && !o.split_skip_if_fits && own_env != nullptr && own_env[0] != '0') {
             const char* v = std::string(own_env) == "auto" ? nullptr : own_env;
             bool own = v ? v[0] == '1' : true;
@@ -2131,11 +2131,11 @@ int main(int argc, char **argv) try {
             if (own) {
                 o.no_prefill_borrow = true;
                 split_own_auto = true;
-                std::fprintf(stderr, "strata generate: layer split: every stage keeps its own prompt buffers (~%lld MiB "
+                std::fprintf(stderr, "dacan generate: layer split: every stage keeps its own prompt buffers (~%lld MiB "
                                      "each, %lld-token chunks)%s\n", (long long) reserve_mib, (long long) own_chunk,
-                             v ? " (STRATA_SPLIT_OWN=1)" : "");
+                             v ? " (DACAN_SPLIT_OWN=1)" : "");
             } else if (!why.empty()) {
-                std::fprintf(stderr, "strata generate: layer split: the prompt paths borrow from the caches (%s)\n",
+                std::fprintf(stderr, "dacan generate: layer split: the prompt paths borrow from the caches (%s)\n",
                              why.c_str());
             }
         }
@@ -2152,7 +2152,7 @@ int main(int argc, char **argv) try {
             while (next_free < n_vis &&
                    std::find(split_devs.begin(), split_devs.end(), next_free) != split_devs.end()) ++next_free;
             if (next_free >= n_vis) {
-                std::fprintf(stderr, "strata generate: --expert-cache-remote with a layer split needs a GPU that runs no "
+                std::fprintf(stderr, "dacan generate: --expert-cache-remote with a layer split needs a GPU that runs no "
                                      "stage (%d visible, %zu used by the split)\n", n_vis, split_devs.size() + 1);
                 return 2;
             }
@@ -2160,7 +2160,7 @@ int main(int argc, char **argv) try {
         }
         std::string devs;
         for (const int d : split_devs) devs += (devs.empty() ? "" : ",") + std::to_string(d);
-        std::fprintf(stderr, "strata generate: layer split across %zu GPUs: CUDA0, then CUDA%s (split %s)\n",
+        std::fprintf(stderr, "dacan generate: layer split across %zu GPUs: CUDA0, then CUDA%s (split %s)\n",
                      split_devs.size() + 1, devs.c_str(), o.layer_split.c_str());
     }
     // SYCL port (the B70, 2026-09-30): lending cache slots to the prompt path costs ~1 s per prompt (2,184 tokens:
@@ -2202,7 +2202,7 @@ int main(int argc, char **argv) try {
             o.no_prefill_borrow = o.max_context <= 32768;
         }
     }
-#if defined(STRATA_USE_HIP)
+#if defined(DACAN_USE_HIP)
     {
         // every GPU this run uses must be an architecture the binary has code for (a gfx1100 build on a gfx1201
         // card would otherwise fail later with "invalid device function")
@@ -2211,8 +2211,8 @@ int main(int argc, char **argv) try {
         for (int r = 0; r < 3; ++r)
             if (o.expert_cache_remote[(size_t) r] > 0) used.push_back(remote_dev[r]);
         for (const int d : used) {
-            if (const std::string why = strata::core::gpu_arch_problem(d); !why.empty()) {
-                std::fprintf(stderr, "strata generate: %s\n", why.c_str());
+            if (const std::string why = dacan::core::gpu_arch_problem(d); !why.empty()) {
+                std::fprintf(stderr, "dacan generate: %s\n", why.c_str());
                 return 1;
             }
         }
@@ -2229,7 +2229,7 @@ int main(int argc, char **argv) try {
         o.stop_eos = true;
     }
     if (!have_tokens) {
-        std::fprintf(stderr, "strata generate: --tokens is required (this build has no tokenizer; see the "
+        std::fprintf(stderr, "dacan generate: --tokens is required (this build has no tokenizer; see the "
                              "header of src/program/generate.cpp)\n");
         usage();
         return 2;
@@ -2237,36 +2237,36 @@ int main(int argc, char **argv) try {
 
     if ((o.ple_io != "direct" && o.ple_io != "mmap" && o.ple_io != "ram") || o.ple_row_cache < 0 || o.ple_inflight < 1 ||
         o.ple_inflight > 1024 || !(o.ple_delay_us >= 0)) {
-        std::fprintf(stderr, "strata generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
+        std::fprintf(stderr, "dacan generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
         return 2;
     }
 #if defined(_WIN32)
     if (o.ple_io == "ram") {
-        std::fprintf(stderr, "strata generate: --ple-io ram is not available on Windows (no mlock); use --ple-io mmap\n");
+        std::fprintf(stderr, "dacan generate: --ple-io ram is not available on Windows (no mlock); use --ple-io mmap\n");
         return 2;
     }
 #endif
     if (o.kv == "q4") o.kv = "q4_0";
     if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, int8, q4_0 or k8v4\n");
+        std::fprintf(stderr, "dacan generate: --kv must be fp16, int8, q4_0 or k8v4\n");
         return 2;
     }
-    strata::core::qsa_set_kv_int8(o.kv == "int8");
-    strata::core::qsa_set_kv_q4(o.kv == "q4_0");   // PR #21: 4-bit codes after a Hadamard rotation (kv_q4.hpp)
-    // STRATA_KV_ROT=1: INT8 K/V through the Hadamard rotation --kv q4_0 already uses. Opt-in: first-token KL to
+    dacan::core::qsa_set_kv_int8(o.kv == "int8");
+    dacan::core::qsa_set_kv_q4(o.kv == "q4_0");   // PR #21: 4-bit codes after a Hadamard rotation (kv_q4.hpp)
+    // DACAN_KV_ROT=1: INT8 K/V through the Hadamard rotation --kv q4_0 already uses. Opt-in: first-token KL to
     // fp16 K/V improved on an NVFP4 pack (0.0066 -> 0.0051) but not on IQ2_XS (0.0022 -> 0.0054)
-    const char* kv_rot = std::getenv("STRATA_KV_ROT");
-    strata::core::qsa_set_kv_int8_rotate(kv_rot != nullptr && kv_rot[0] == '1');
+    const char* kv_rot = std::getenv("DACAN_KV_ROT");
+    dacan::core::qsa_set_kv_int8_rotate(kv_rot != nullptr && kv_rot[0] == '1');
     if (kv_rot != nullptr && kv_rot[0] == '1' && o.kv == "int8")
-        std::fprintf(stderr, "strata generate: STRATA_KV_ROT=1: INT8 K/V through the Hadamard rotation (opt-in)\n");
-    strata::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
+        std::fprintf(stderr, "dacan generate: DACAN_KV_ROT=1: INT8 K/V through the Hadamard rotation (opt-in)\n");
+    dacan::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
     if (o.kv_resident < 0) {
-        std::fprintf(stderr, "strata generate: --kv-resident must be >= 0\n");
+        std::fprintf(stderr, "dacan generate: --kv-resident must be >= 0\n");
         return 2;
     }
-    strata::core::qsa_set_kv_resident(o.kv_resident);
+    dacan::core::qsa_set_kv_resident(o.kv_resident);
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
-    // up to 2 tokens longer; the draft policy (strata/spec/draft_policy.hpp) takes one only where it pays. Code
+    // up to 2 tokens longer; the draft policy (dacan/spec/draft_policy.hpp) takes one only where it pays. Code
     // edits +6-11%, ordinary text unchanged (bench/results/2026-09-27-spec). --suffix-draft 0 turns it off.
     if (o.suffix_draft > 0 && o.spec >= 2 && o.mtp_max_t == 0) {
         o.mtp_max_t = o.spec;
@@ -2277,26 +2277,26 @@ int main(int argc, char **argv) try {
         if (o.mtp_max_t == 0) o.mtp_max_t = o.spec;
         o.spec = std::max(o.spec, std::min(o.mtp_max_t + o.lookup_chain, 8));   // kVerifyMaxT
     }
-    strata::spin_drafts_need_long_bound(o.spec >= 2 && o.mtp.empty());   // spin_max: drafting without MTP waits long
-    strata::core::layer_set_shared_early(!o.shared_late);
+    dacan::spin_drafts_need_long_bound(o.spec >= 2 && o.mtp.empty());   // spin_max: drafting without MTP waits long
+    dacan::core::layer_set_shared_early(!o.shared_late);
     if (!o.native_preset.empty()) {
         try {
             // every shard of the model (<name>-0000N-of-0000M.gguf beside --native).  A missing shard is an error
             // here: it used to be skipped, leaving a model with some tensors absent and a later error, or none.
-            o.native_shards = strata::gguf_split_paths(o.native_preset);
+            o.native_shards = dacan::gguf_split_paths(o.native_preset);
             // --ple-gguf defaults to the shard that holds the PLE table, found by name: shard 2 of the ISTA files
             // and of Unsloth's UD-Q4_K_XL, shard 1 of Swift's
             if (o.ple_gguf.empty() && !o.no_ple) {
-                const strata::GgufModel model(o.native_shards);
+                const dacan::GgufModel model(o.native_shards);
                 size_t at = 0;
                 if (model.find("per_layer_token_embd.weight", &at) != nullptr) o.ple_gguf = o.native_shards[at];
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata generate: --native %s: %s\n", o.native_preset.c_str(), e.what());
+            std::fprintf(stderr, "dacan generate: --native %s: %s\n", o.native_preset.c_str(), e.what());
             return 2;
         }
         if (o.no_ple || o.ple_gguf.empty()) {
-            std::fprintf(stderr, "strata generate: --native requires --ple-gguf (the PLE key is native too), and no "
+            std::fprintf(stderr, "dacan generate: --native requires --ple-gguf (the PLE key is native too), and no "
                                  "shard of the model holds per_layer_token_embd.weight\n");
             return 2;
         }
@@ -2313,8 +2313,8 @@ int main(int argc, char **argv) try {
             // a PLE-only table (tools/ple_fp8_pack.py: architecture strata-ple) holds no projections
             bool ple_only = false;
             try {
-                strata::GgufFile pg(o.ple_gguf);
-                if (const strata::MetaValue* v = pg.get("general.architecture")) ple_only = v->s == "strata-ple";
+                dacan::GgufFile pg(o.ple_gguf);
+                if (const dacan::MetaValue* v = pg.get("general.architecture")) ple_only = v->s == "strata-ple";
             } catch (const std::exception&) {}
             if (!ple_only &&
                 std::find(o.native_dense_gguf.begin(), o.native_dense_gguf.end(), o.ple_gguf) == o.native_dense_gguf.end())
@@ -2324,44 +2324,44 @@ int main(int argc, char **argv) try {
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }
     if (o.logits_stride > 1 && (o.max_new != 1 || o.dump_logits.empty())) {
-        std::fprintf(stderr, "strata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
+        std::fprintf(stderr, "dacan generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
         return 2;
     }
     if (o.no_ple && !o.ple_gguf.empty()) {
-        std::fprintf(stderr, "strata generate: --no-ple and --ple-gguf are mutually exclusive\n");
+        std::fprintf(stderr, "dacan generate: --no-ple and --ple-gguf are mutually exclusive\n");
         return 2;
     }
     if (o.native_ple_postops && o.no_ple) {
-        std::fprintf(stderr, "strata generate: --native-ple-postops requires PLE enabled\n");
+        std::fprintf(stderr, "dacan generate: --native-ple-postops requires PLE enabled\n");
         return 2;
     }
     if (!o.no_ple && o.ple_gguf.empty()) {
-        std::fprintf(stderr, "strata generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
+        std::fprintf(stderr, "dacan generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
         return 2;
     }
     // P7 audit: positions, cells and pooled-block indices are cast to int32 on the device path.
     if (o.max_context > 2147483647LL - 8) {
-        std::fprintf(stderr, "strata generate: --max-context must be below 2^31\n");
+        std::fprintf(stderr, "dacan generate: --max-context must be below 2^31\n");
         return 2;
     }
     if (o.max_new <= 0 || o.max_context <= 0 || o.max_new > o.max_context ||
         o.tokens.size() > (size_t) (o.max_context - o.max_new)) {
-        std::fprintf(stderr, "strata generate: positive --max-new and --max-context must fit the prompt and generation\n");
+        std::fprintf(stderr, "dacan generate: positive --max-new and --max-context must fit the prompt and generation\n");
         return 2;
     }
     // THE ROPE KNOBS (rope_scaling.hpp).  Anything invalid dies here, at second zero, rather than becoming a
     // NaN angle inside one of the twelve QSA layers.  Only the RANGES are checked - the config itself is
     // resolved after the model file has had its say, right before session_init.
-    strata::kernels::RopeScaling rope_cfg;   // type filled here; the rest at the resolution below
+    dacan::kernels::RopeScaling rope_cfg;   // type filled here; the rest at the resolution below
     {
-        using RST = strata::kernels::RopeScalingType;
+        using RST = dacan::kernels::RopeScalingType;
         // an absent --rope-scaling (the empty default) leaves the type to the model file's rope keys,
         // resolved below; anything present must be one of the three names
         if (o.rope_scaling == "none") rope_cfg.type = RST::None;
         else if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
         else if (o.rope_scaling == "yarn") rope_cfg.type = RST::YaRN;
         else if (!o.rope_scaling.empty()) {
-            std::fprintf(stderr, "strata generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
+            std::fprintf(stderr, "dacan generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
                          o.rope_scaling.c_str());
             return 2;
         }
@@ -2369,22 +2369,22 @@ int main(int argc, char **argv) try {
         for (const double v : {o.rope_scale, o.rope_freq_base, o.rope_freq_scale, o.yarn_orig_ctx, o.yarn_ext_factor,
                                o.yarn_attn_factor, o.yarn_beta_fast, o.yarn_beta_slow})
             if (!std::isfinite(v)) {
-                std::fprintf(stderr, "strata generate: a rope scaling knob is not a finite number (%g)\n", v);
+                std::fprintf(stderr, "dacan generate: a rope scaling knob is not a finite number (%g)\n", v);
                 return 2;
             }
         // 0 is the absent default; an explicit factor must extend, not shrink
         if (o.rope_scale != 0 && o.rope_scale < 1.0) {
-            std::fprintf(stderr, "strata generate: --rope-scale %g must be >= 1 (it extends the context, not shrinks it)\n",
+            std::fprintf(stderr, "dacan generate: --rope-scale %g must be >= 1 (it extends the context, not shrinks it)\n",
                          o.rope_scale);
             return 2;
         }
         if (o.rope_freq_base != 0 && o.rope_freq_base <= 1.0) {
-            std::fprintf(stderr, "strata generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
+            std::fprintf(stderr, "dacan generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
             return 2;
         }
         if (o.rope_freq_scale < 0 || o.yarn_orig_ctx < 0 || o.yarn_ext_factor < -1.0 || o.yarn_attn_factor <= 0 ||
             o.yarn_beta_fast <= 0 || o.yarn_beta_slow <= 0) {
-            std::fprintf(stderr, "strata generate: invalid rope scaling knob (see usage: --yarn-ext-factor <0 = auto, "
+            std::fprintf(stderr, "dacan generate: invalid rope scaling knob (see usage: --yarn-ext-factor <0 = auto, "
                                  "--yarn-orig-ctx 0 = default, the rest positive)\n");
             return 2;
         }
@@ -2395,92 +2395,92 @@ int main(int argc, char **argv) try {
                                            [](int slots) { return slots < 0; }) ||
         (o.expert_cache_remote[1] > 0 && o.expert_cache_remote[0] == 0) ||
         (o.expert_cache_remote[2] > 0 && o.expert_cache_remote[1] == 0)) {
-        std::fprintf(stderr, "strata generate: invalid sampling or resource parameter\n");
+        std::fprintf(stderr, "dacan generate: invalid sampling or resource parameter\n");
         return 2;
     }
     if (o.expert_cache_remote_placement != "stripe" && o.expert_cache_remote_placement != "layer") {
-        std::fprintf(stderr, "strata generate: --expert-cache-remote-placement must be stripe or layer\n");
+        std::fprintf(stderr, "dacan generate: --expert-cache-remote-placement must be stripe or layer\n");
         return 2;
     }
     if (o.remote_expert_opt && !o.serve) {
-        std::fprintf(stderr, "strata generate: --remote-expert-opt requires --serve\n");
+        std::fprintf(stderr, "dacan generate: --remote-expert-opt requires --serve\n");
         return 2;
     }
     // the peer tier is the second card's only user: a layer split or a remote expert cache would put a second engine
     // part (and a second copy of the same experts) on it
     if (o.peer_device >= 1 && (!o.layer_split.empty() || o.expert_cache_remote[0] > 0)) {
-        std::fprintf(stderr, "strata generate: --peer-device cannot be combined with %s\n",
+        std::fprintf(stderr, "dacan generate: --peer-device cannot be combined with %s\n",
                      !o.layer_split.empty() ? "--layer-split (use one or the other)"
                                             : "--expert-cache-device1..3 (the peer tier already caches experts there)");
         return 2;
     }
 
     if (o.native_flash_attn_short && o.max_context > 256) {
-        std::fprintf(stderr, "strata generate: --native-flash-attn-short requires --max-context <=256\n");
+        std::fprintf(stderr, "dacan generate: --native-flash-attn-short requires --max-context <=256\n");
         return 2;
     }
     if (o.native_flash_attn_short && (o.gpu_only_full || o.graph_only || o.gpu_stages)) {
-        std::fprintf(stderr, "strata generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
+        std::fprintf(stderr, "dacan generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
         return 2;
     }
     // The whole-model graph measurements replay every layer through CUDA0's session, which a layer split carves to
     // CUDA0's own range - the answer would read another stage's state.  Refused here rather than at the call, so
     // the reason is visible before 55 GB is loaded.
     if (multi_gpu && (o.gpu_only_full || o.gpu_stages)) {
-        std::fprintf(stderr, "strata generate: --gpu-only-full and --gpu-stages replay the whole model through one "
+        std::fprintf(stderr, "dacan generate: --gpu-only-full and --gpu-stages replay the whole model through one "
                              "session, which a layer split does not have; run them without --layer-split\n");
         return 2;
     }
     if (!o.native_head_gguf.empty()) {
         try {
             o.native_head_shards = o.native_head_gguf == o.native_preset ? o.native_shards
-                                                                         : strata::gguf_split_paths(o.native_head_gguf);
+                                                                         : dacan::gguf_split_paths(o.native_head_gguf);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata generate: --native-head-gguf %s: %s\n", o.native_head_gguf.c_str(), e.what());
+            std::fprintf(stderr, "dacan generate: --native-head-gguf %s: %s\n", o.native_head_gguf.c_str(), e.what());
             return 2;
         }
     }
     if (o.native_ple_key && (o.native_dense_gguf.empty() || o.no_ple)) {
-        std::fprintf(stderr, "strata generate: --native-ple-key requires PLE and --native-dense-gguf\n");
+        std::fprintf(stderr, "dacan generate: --native-ple-key requires PLE and --native-dense-gguf\n");
         return 2;
     }
     if (o.cpu_oracle_q8_0 && (o.expert_cache != 0 || !o.expert_profile.empty())) {
-        std::fprintf(stderr, "strata generate: --cpu-oracle-q8-0 cannot be combined with --expert-cache or --expert-profile until the GPU expert contract matches\n");
+        std::fprintf(stderr, "dacan generate: --cpu-oracle-q8-0 cannot be combined with --expert-cache or --expert-profile until the GPU expert contract matches\n");
         return 2;
     }
 
     // **BEFORE ANYTHING ELSE.**  The CPU expert kernel is AVX-512 (VNNI + VBMI) and its translation unit is
     // compiled `/arch:AVX512`, so on a CPU without those features it does not fail - it executes an illegal
     // instruction at some unpredictable token.  Refusing at second zero is the whole point of P2.S3's check.
-    strata::kernels::cpu::expert_set_oracle_q8_0(o.cpu_oracle_q8_0);
+    dacan::kernels::cpu::expert_set_oracle_q8_0(o.cpu_oracle_q8_0);
     // ... and nothing runs on a CPU without AVX2: every CPU expert kernel is AVX2 at least (the AVX-512 ones are
     // chosen above it), and so is ggml-cpu in the release build, which the native pack's layout load initializes
     // next.  Refused here, by name, rather than an illegal instruction in the first expert.
-    // The experimental older-CPU build (STRATA_ISA_FLOOR=avx|none, compiled on that PC; #394 #595 #623) has ggml-cpu
+    // The experimental older-CPU build (DACAN_ISA_FLOOR=avx|none, compiled on that PC; #394 #595 #623) has ggml-cpu
     // for that floor, so a native pack's experts run there on ggml-cpu (every AVX2 kernel is behind cpu_avx2_ok).
-    const char* isa_floor = strata::kernels::cpu::isa_floor_build();
-    if (!strata::kernels::cpu::cpu_avx2_ok() && isa_floor[0] == '\0') {
-        std::fprintf(stderr, "strata generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
-                             "CPU expert kernels need; Strata runs on Intel Haswell (2013), AMD Zen (2017) or newer. "
+    const char* isa_floor = dacan::kernels::cpu::isa_floor_build();
+    if (!dacan::kernels::cpu::cpu_avx2_ok() && isa_floor[0] == '\0') {
+        std::fprintf(stderr, "dacan generate: this CPU (%s) does not support AVX2 with FMA and F16C, which this engine's "
+                             "CPU expert kernels need; DACAN runs on Intel Haswell (2013), AMD Zen (2017) or newer. "
                              "Older CPUs are EXPERIMENTAL and slow: setup compiles an engine for them on this PC "
-                             "(STRATA_ISA_FLOOR, see \"Older CPUs\" in docs/INSTALL.md)\n",
-                     strata::kernels::cpu::cpu_name().c_str());
+                             "(DACAN_ISA_FLOOR, see \"Older CPUs\" in docs/INSTALL.md)\n",
+                     dacan::kernels::cpu::cpu_name().c_str());
         return 2;
     }
     if (isa_floor[0] != '\0') {
         const bool avx_floor = std::strcmp(isa_floor, "avx") == 0;
-        if (avx_floor ? !strata::kernels::cpu::cpu_avx1_ok() : !strata::kernels::cpu::cpu_sse42_ok()) {
-            std::fprintf(stderr, "strata generate: this engine is the older-CPU build for %s, which this CPU (%s) does "
+        if (avx_floor ? !dacan::kernels::cpu::cpu_avx1_ok() : !dacan::kernels::cpu::cpu_sse42_ok()) {
+            std::fprintf(stderr, "dacan generate: this engine is the older-CPU build for %s, which this CPU (%s) does "
                                  "not have%s\n", avx_floor ? "AVX" : "SSE4.2 with POPCNT",
-                         strata::kernels::cpu::cpu_name().c_str(),
-                         avx_floor ? "; compile it with STRATA_ISA_FLOOR=none" : "");
+                         dacan::kernels::cpu::cpu_name().c_str(),
+                         avx_floor ? "; compile it with DACAN_ISA_FLOOR=none" : "");
             return 2;
         }
-        if (!strata::kernels::cpu::cpu_avx2_ok())
-            std::fprintf(stderr, "strata generate: EXPERIMENTAL older-CPU build (ggml-cpu for %s): this CPU has no AVX2, "
+        if (!dacan::kernels::cpu::cpu_avx2_ok())
+            std::fprintf(stderr, "dacan generate: EXPERIMENTAL older-CPU build (ggml-cpu for %s): this CPU has no AVX2, "
                                  "so the CPU's experts run on ggml-cpu's kernels - expect it to be slow\n", isa_floor);
         else
-            std::fprintf(stderr, "strata generate: this is the older-CPU build (ggml-cpu for %s); this CPU has AVX2, "
+            std::fprintf(stderr, "dacan generate: this is the older-CPU build (ggml-cpu for %s); this CPU has AVX2, "
                                  "and the normal build is faster on it\n", isa_floor);
     }
 
@@ -2493,41 +2493,41 @@ int main(int argc, char **argv) try {
     // every quantized tensor in its GGUF form, so it needs --native (the dense projections, head and embedding
     // come from the model file) and runs its experts in verify windows only (--spec).
     {
-        const strata::core::ModelGeometry g0;
-        if (!strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        const dacan::core::ModelGeometry g0;
+        if (!dacan::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         // Every layer's formats must have GPU expert kernels and a prompt-path dequantizer, checked here, before
         // anything is allocated: an unsupported down type used to exit from inside the first verify window, and
         // an unsupported dequant type left the prompt path's fp16 buffer unwritten.
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
             const auto& f = lay.fmt[(size_t) l];
-            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
-                std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
+            if (!dacan::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
+                std::fprintf(stderr, "dacan generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
                                      "engine has no GPU kernels for\n", (long long) l,
-                             strata::ggml_type_name((uint32_t) f.gu_type), strata::ggml_type_name((uint32_t) f.d_type),
+                             dacan::ggml_type_name((uint32_t) f.gu_type), dacan::ggml_type_name((uint32_t) f.d_type),
                              f.gu_type, f.d_type);
                 return 1;
             }
         }
     }
-    const bool native_pack = strata::kernels::cpu::expert_layout().native;
-    // STRATA_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
+    const bool native_pack = dacan::kernels::cpu::expert_layout().native;
+    // DACAN_EARLY_REMOTE_CONTEXTS=1: create EVERY secondary context here, like CUDA1's.  Under WSL2 the driver's
     // pinned/mapped host budget (dxg gpadl, ~1 GiB) is spent by CUDA0's weights and MTP before the later loop runs,
     // and a new context then fails with cudaErrorMemoryAllocation (CUDA2: "cudaSetDevice(2) failed: out of memory").
-    const char* early_env = std::getenv("STRATA_EARLY_REMOTE_CONTEXTS");
+    const char* early_env = std::getenv("DACAN_EARLY_REMOTE_CONTEXTS");
     const bool early_remote = early_env && early_env[0] == '1';
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote)) {
         // Keep CUDA1's proven startup order: initialise its context before
         // allocating GPU0 weights or mapping the large host expert arena.
         double free_gib = 0;
-        if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (!dacan::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+        std::fprintf(stderr, "dacan generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
                      remote_dev[r], free_gib);
     }
     // plan v0.3 P6: the PCIe share of the missed experts, measured per kind of pack (the paper, finding on PCIe).
@@ -2544,11 +2544,11 @@ int main(int argc, char **argv) try {
             o.pcie_frac = base;
         } else if (bw > 0.0) {
             o.pcie_frac = pcie_frac_for_gbps(bw, base);
-            std::fprintf(stderr, "strata generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
+            std::fprintf(stderr, "dacan generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
                                  "(default %.2f)\n", bw, bursts.c_str(), o.pcie_frac, base);
         } else {
             o.pcie_frac = base;
-            std::fprintf(stderr, "strata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
+            std::fprintf(stderr, "dacan generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
         }
     }
     // SYCL port, Arc on the xe driver (Arc Pro B60/B65/B70, B580): the GPU page-faults when a kernel reads ordinary
@@ -2556,27 +2556,27 @@ int main(int argc, char **argv) try {
     // faulted address in the CPU's mmap range). Without --stream-experts the experts outside the VRAM cache stay in a
     // pageable arena that the PCIe share (--pcie-frac) hands to the GPU. Recommend, never force: the default share
     // becomes 0 (the CPU computes those misses) and an explicit --pcie-frac is kept with a warning.
-    if (strata::intel_gpu_driver() == "xe" && !o.stream_experts) {
+    if (dacan::intel_gpu_driver() == "xe" && !o.stream_experts) {
         if (!pcie_explicit) {
             o.pcie_frac = 0.0;
-            std::fprintf(stderr, "strata generate: xe driver without --stream-experts: the GPU faults on pageable host "
+            std::fprintf(stderr, "dacan generate: xe driver without --stream-experts: the GPU faults on pageable host "
                                  "memory, so --pcie-frac defaults to 0 here (the CPU computes the experts outside VRAM). "
                                  "Use --stream-experts, as setup configures it, to let the GPU read a pinned mirror\n");
         } else if (o.pcie_frac > 0.0) {
-            std::fprintf(stderr, "strata generate: WARNING: --pcie-frac %.2f on the xe driver without --stream-experts "
+            std::fprintf(stderr, "dacan generate: WARNING: --pcie-frac %.2f on the xe driver without --stream-experts "
                                  "makes the GPU read pageable host memory; that page-faulted and hung an Arc Pro B70 "
                                  "(Timedout job, device lost). Use --stream-experts, as setup configures it, or "
                                  "--pcie-frac 0\n", o.pcie_frac);
         }
     }
     // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
-    if (!native_pack) strata::kernels::cpu::cpu_require_expert_support();
-    else if (!strata::kernels::cpu::cpu_avx512_ok())
-        std::fprintf(stderr, "strata generate: this CPU has no AVX-512: the expert kernels run on %s "
+    if (!native_pack) dacan::kernels::cpu::cpu_require_expert_support();
+    else if (!dacan::kernels::cpu::cpu_avx512_ok())
+        std::fprintf(stderr, "dacan generate: this CPU has no AVX-512: the expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)\n",
-                     !strata::kernels::cpu::cpu_avx2_ok() ? "ggml-cpu vec_dot (no AVX2: the older-CPU build)"
-                     : std::getenv("STRATA_NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu vec_dot (STRATA_NO_IQ256 set)");
-    strata::core::ModelGeometry g;   // canonical defaults; the model file overrides the MoE shape below
+                     !dacan::kernels::cpu::cpu_avx2_ok() ? "ggml-cpu vec_dot (no AVX2: the older-CPU build)"
+                     : std::getenv("DACAN_NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu vec_dot (DACAN_NO_IQ256 set)");
+    dacan::core::ModelGeometry g;   // canonical defaults; the model file overrides the MoE shape below
     int64_t K = 10;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
     // and `session_init` below builds the rope table from it and captures the kernels reading its constants
@@ -2593,21 +2593,21 @@ int main(int argc, char **argv) try {
             // a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10; the model file
             // is the authority on its own MoE shape - everything else in the geometry is unchanged
             try {
-                strata::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.expert_count")) g.n_expert = (int64_t) v->u;
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.expert_used_count")) K = (int64_t) v->u;
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.rope.freq_base")) gguf_rope_base = v->num();
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.type")) gguf_rope_type = v->s;
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.factor")) gguf_rope_factor = v->num();
-                if (const strata::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.original_context_length"))
+                dacan::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.expert_count")) g.n_expert = (int64_t) v->u;
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.expert_used_count")) K = (int64_t) v->u;
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.rope.freq_base")) gguf_rope_base = v->num();
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.type")) gguf_rope_type = v->s;
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.factor")) gguf_rope_factor = v->num();
+                if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.rope.scaling.original_context_length"))
                     gguf_rope_orig_ctx = v->num();
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "strata generate: reading the model's expert shape from %s: %s\n",
+                std::fprintf(stderr, "dacan generate: reading the model's expert shape from %s: %s\n",
                              o.native_preset.c_str(), e.what());
                 return 1;
             }
         }
-        using RST = strata::kernels::RopeScalingType;
+        using RST = dacan::kernels::RopeScalingType;
         if (!o.rope_scaling.empty()) {
             // the early validation pinned the spelling; `none` here is the CLI opting OUT of the model file's keys
             if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
@@ -2617,7 +2617,7 @@ int main(int argc, char **argv) try {
             if (gguf_rope_type == "linear") rope_cfg.type = RST::Linear;
             else if (gguf_rope_type == "yarn") rope_cfg.type = RST::YaRN;
             else if (gguf_rope_type != "none") {
-                std::fprintf(stderr, "strata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
+                std::fprintf(stderr, "dacan generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
                              o.native_preset.c_str(), gguf_rope_type.c_str());
                 return 2;
             }
@@ -2641,64 +2641,64 @@ int main(int argc, char **argv) try {
             const bool knobs = o.rope_scale > 1.0 || o.rope_freq_scale > 0 || o.yarn_ext_factor > 0 ||
                                o.yarn_attn_factor != 1.0;
             const double base = rope_cfg.freq_base;
-            rope_cfg = strata::kernels::RopeScaling{};
+            rope_cfg = dacan::kernels::RopeScaling{};
             rope_cfg.freq_base = base;
             if (knobs)
-                std::fprintf(stderr, "strata generate: note: no rope scaling is active (none), so --rope-scale, "
+                std::fprintf(stderr, "dacan generate: note: no rope scaling is active (none), so --rope-scale, "
                                      "--rope-freq-scale and the --yarn-* knobs have no effect\n");
         }
         // THE RESOLVED CONFIG IS VALIDATED AS A WHOLE, with the one rule every rotation site also applies
         // (rope_scaling.hpp): the CLI ranges above cannot see a model-file value, nor a combination such as a
         // --rope-freq-scale that turns the resolved factor non-finite.
-        if (const char* why = strata::kernels::rope_scaling_invalid(rope_cfg)) {
-            std::fprintf(stderr, "strata generate: invalid rope scaling configuration: %s (type %s, factor %g, "
+        if (const char* why = dacan::kernels::rope_scaling_invalid(rope_cfg)) {
+            std::fprintf(stderr, "dacan generate: invalid rope scaling configuration: %s (type %s, factor %g, "
                                  "freq_scale %g, base %g, original context %g)\n",
                          why, rope_cfg.type == RST::YaRN ? "yarn" : rope_cfg.type == RST::Linear ? "linear" : "none",
                          rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.orig_ctx);
             return 2;
         }
-        strata::kernels::rope_scaling_set(rope_cfg);
+        dacan::kernels::rope_scaling_set(rope_cfg);
         if (rope_cfg.type != RST::None) {
             const char* tn = rope_cfg.type == RST::YaRN ? "yarn" : "linear";
             std::fprintf(stderr,
-                         "strata generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
+                         "dacan generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
                          "--max-context %lld against a trained context of %.0f\n",
                          tn, rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.mscale(),
                          (long long) o.max_context, rope_cfg.orig_ctx);
             if ((double) o.max_context <= rope_cfg.orig_ctx)
                 std::fprintf(stderr,
-                             "strata generate: note: the context is within the trained %.0f - no position needs the "
+                             "dacan generate: note: the context is within the trained %.0f - no position needs the "
                              "extension, and the resolved scaling still applies to every angle\n",
                              rope_cfg.orig_ctx);
             // only when there IS a magnitude correction: YaRN's log term (ext_factor != 0) or an explicit
             // --yarn-attn-factor; plain linear (mscale 1) has none, and saying otherwise was TODO 22
             if (rope_cfg.mscale() != 1.0)
                 std::fprintf(stderr,
-                             "strata generate: note: the %s magnitude correction scales cos and sin by %.6f "
+                             "dacan generate: note: the %s magnitude correction scales cos and sin by %.6f "
                              "at every position\n",
                              rope_cfg.type == RST::YaRN ? "YaRN" : "--yarn-attn-factor", rope_cfg.mscale());
         }
     }
-    strata::core::NativeEmbed native_embed;
+    dacan::core::NativeEmbed native_embed;
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
-            std::fprintf(stderr, "strata generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) "
+            std::fprintf(stderr, "dacan generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) "
                                  "and --prefill CHUNK\n", o.pack.c_str());
             return 2;
         }
-        const strata::core::ModelGeometry g0;
+        const dacan::core::ModelGeometry g0;
         const auto embed_t0 = std::chrono::steady_clock::now();
         if (!native_embed.load(o.embd_gguf.empty() ? o.native_shards : std::vector<std::string>{o.embd_gguf}, g0.n_embd,
                                248320, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        strata::core::set_native_embed(&native_embed);
-        std::fprintf(stderr, "strata generate: native pack: %s experts (largest blob %.2f MB), token embedding "
+        dacan::core::set_native_embed(&native_embed);
+        std::fprintf(stderr, "dacan generate: native pack: %s experts (largest blob %.2f MB), token embedding "
                              "%s in mapped host memory (%.0f MiB, %.1f s)\n",
-                     o.pack.c_str(), (double) strata::kernels::cpu::expert_layout().max_blob / 1e6,
-                     strata::ggml_type_name((uint32_t) native_embed.type()), (double) native_embed.bytes() / 1048576.0,
+                     o.pack.c_str(), (double) dacan::kernels::cpu::expert_layout().max_blob / 1e6,
+                     dacan::ggml_type_name((uint32_t) native_embed.type()), (double) native_embed.bytes() / 1048576.0,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - embed_t0).count());
     }
     // Plan v0.3 P1: tensors served in native form are not also loaded in canonical form (~2.7 GB of VRAM back
@@ -2706,28 +2706,28 @@ int main(int argc, char **argv) try {
     std::set<std::string> skip;
     if (!o.keep_canonical) {
         if (!o.native_dense_gguf.empty() &&
-            !strata::core::NativeDense::served_names(o.native_dense_gguf, o.native_ple_key, skip, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            !dacan::core::NativeDense::served_names(o.native_dense_gguf, o.native_ple_key, skip, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         if (!o.native_head_gguf.empty()) skip.insert("output.weight");
         // the PLE module validates its canonical key at construction (8 MB); a native pack has none to load
         if (!native_pack) skip.erase("blk.1.ple_key.weight");
         // #326: a --compat-bf16 pack (OrcaRouter IQ3_XXS) keeps its BF16 key in the arena
-        if (native_pack && !strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (native_pack && !dacan::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         if (native_pack) skip.insert("token_embd.weight");
     }
     // Layer split: every GPU holds only the dense weights of ITS layers (the PLE tensors stay everywhere).
     // Without this each card keeps a full copy (~3.4 GB for the Coder) that its stage never reads - VRAM the
-    // expert cache wants.  Opt-in, STRATA_STAGE_TRIM=1, on HIP and CUDA alike: measured on 2x MI50 (PR #639),
+    // expert cache wants.  Opt-in, DACAN_STAGE_TRIM=1, on HIP and CUDA alike: measured on 2x MI50 (PR #639),
     // and the default waits for its author's re-run of the release branch on his cards.
     const std::set<std::string> skip_base = skip;
-    // --trim-stage-weights (PR #559) is the same switch as STRATA_STAGE_TRIM=1 (PR #639)
+    // --trim-stage-weights (PR #559) is the same switch as DACAN_STAGE_TRIM=1 (PR #639)
     const bool trim_asked = o.trim_stage_weights || [] {
-        const char* v = std::getenv("STRATA_STAGE_TRIM");
+        const char* v = std::getenv("DACAN_STAGE_TRIM");
         return v != nullptr && v[0] != 0 && std::string(v) != "0";
     }();
     // CUDA0'S ARENA IS BUILT BEFORE THE SPLIT IS KNOWN.  The prompt path's PLE tables are read out of it, here,
@@ -2738,7 +2738,7 @@ int main(int argc, char **argv) try {
     // so they trim under `auto` too - see the block past it.
     const bool stage_trim = trim_asked && multi_gpu && !split_auto && !split_at.empty();
     if (o.trim_stage_weights && !multi_gpu)
-        std::fprintf(stderr, "strata generate: --trim-stage-weights needs a layer split across GPUs (ignored)\n");
+        std::fprintf(stderr, "dacan generate: --trim-stage-weights needs a layer split across GPUs (ignored)\n");
     // Only `--layer-split auto` WITH the trim asked loads the later stages' weights after the split search (they can
     // only be trimmed once the split is known).  Every other run keeps the 0.1.39 order: weights first, then the
     // search - so without the trim nothing about a split moves.
@@ -2762,13 +2762,13 @@ int main(int argc, char **argv) try {
     };
     if (stage_trim) {
         add_foreign(0, split_at[0], skip, o.mmap_experts);
-        strata::core::NativeDense::set_layer_range(0, (int) split_at[0]);
-        std::fprintf(stderr, "strata generate: layer split: CUDA0 loads the dense weights of layers 0-%lld only\n",
+        dacan::core::NativeDense::set_layer_range(0, (int) split_at[0]);
+        std::fprintf(stderr, "dacan generate: layer split: CUDA0 loads the dense weights of layers 0-%lld only\n",
                      (long long) split_at[0] - 1);
     }
     uint64_t pool_bytes = 0;
-    if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+    if (!dacan::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+        std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
         return 1;
     }
     void* arena = nullptr;
@@ -2777,7 +2777,7 @@ int main(int argc, char **argv) try {
     rewritten.
     */
     if (const dpct::err0 ce =
-            DPCT_CHECK_ERROR(arena = (void *)strata::malloc_device_guarded(
+            DPCT_CHECK_ERROR(arena = (void *)dacan::malloc_device_guarded(
                                  pool_bytes, dpct::get_in_order_queue()));
         ce != 0) {
         // #486: the arena is the first large allocation and its size does not depend on the context, so what is
@@ -2798,7 +2798,7 @@ int main(int argc, char **argv) try {
         dpct::get_current_device().get_memory_info(free_b, total_b);
         std::fprintf(
             stderr,
-            "strata generate: cudaMalloc(%llu) for the weight arena failed "
+            "dacan generate: cudaMalloc(%llu) for the weight arena failed "
             "(%s): %llu MiB of %llu "
             "MiB VRAM free on this GPU. The arena is allocated first, before "
             "the KV and expert "
@@ -2822,46 +2822,46 @@ int main(int argc, char **argv) try {
         load_t0 = t;
         return s;
     };
-    strata::core::WeightTable wt;
+    dacan::core::WeightTable wt;
     if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
         return 1;
     }
-    std::fprintf(stderr, "strata generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
+    std::fprintf(stderr, "dacan generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
                          "skipped: served natively)\n",
                  (unsigned long long) (pool_bytes >> 20), o.pack.c_str(), load_s(), skip.size());
 
-    strata::core::NativeDense native_dense;
+    dacan::core::NativeDense native_dense;
     if (!o.native_dense_gguf.empty()) {
         if (!native_dense.load(o.native_dense_gguf, wt, err, o.native_ple_key)) {
-            std::fprintf(stderr, "strata generate: native dense projections: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: native dense projections: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
+        std::fprintf(stderr, "dacan generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     }
 
-    strata::kernels::gr_set_fp32_activations(o.gr_fp32_activations);
-    strata::kernels::gr_set_native_mmvf(o.gr_native_mmvf);
+    dacan::kernels::gr_set_fp32_activations(o.gr_fp32_activations);
+    dacan::kernels::gr_set_native_mmvf(o.gr_native_mmvf);
     // Plan v0.3 P3: the fused hyper-connection read rides the native (FP32-activation) contract; the per-stage
     // and dump measurements need the unfused layout of R, so they keep the old kernels.
-    strata::core::layer_set_fast_attn(!o.no_fast_attn);
-    strata::core::layer_set_publish_kernel(!o.no_publish_kernel);
-    strata::core::layer_set_fused_gdn(!o.no_fused_gdn);
-    strata::core::layer_set_fast_select(!o.no_fast_select);
-    strata::core::layer_set_fused_gr(o.gr_native_mmvf && !o.no_fused_gr && !o.gpu_stages && o.dump_layers.empty() &&
+    dacan::core::layer_set_fast_attn(!o.no_fast_attn);
+    dacan::core::layer_set_publish_kernel(!o.no_publish_kernel);
+    dacan::core::layer_set_fused_gdn(!o.no_fused_gdn);
+    dacan::core::layer_set_fast_select(!o.no_fast_select);
+    dacan::core::layer_set_fused_gr(o.gr_native_mmvf && !o.no_fused_gr && !o.gpu_stages && o.dump_layers.empty() &&
                                      o.dump_halves.empty() && !o.stage_timing);
-    strata::core::layer_set_native_bf16(o.native_bf16);
-    strata::core::layer_set_native_flash_attn_short(o.native_flash_attn_short);
-    strata::kernels::ple_set_native_bf16(o.native_bf16_extra);
-    strata::kernels::shared_expert_set_native_bf16(o.native_bf16_extra);
-    strata::kernels::native_moe_combine_set_enabled(o.native_moe_combine);
-    strata::kernels::native_gdn_set_enabled(o.native_gdn);
-    strata::kernels::native_router_set_enabled(o.native_router);
-    strata::kernels::native_qsa_set_enabled(o.native_qsa);
-    strata::kernels::native_qsa_indexer_set_enabled(o.native_qsa_indexer);
-    strata::kernels::native_rope_set_enabled(o.native_rope);
-    // The vision path: every rope kernel reads a cell's (t, h, w) from this table (strata/kernels/mrope.hpp).  It is
+    dacan::core::layer_set_native_bf16(o.native_bf16);
+    dacan::core::layer_set_native_flash_attn_short(o.native_flash_attn_short);
+    dacan::kernels::ple_set_native_bf16(o.native_bf16_extra);
+    dacan::kernels::shared_expert_set_native_bf16(o.native_bf16_extra);
+    dacan::kernels::native_moe_combine_set_enabled(o.native_moe_combine);
+    dacan::kernels::native_gdn_set_enabled(o.native_gdn);
+    dacan::kernels::native_router_set_enabled(o.native_router);
+    dacan::kernels::native_qsa_set_enabled(o.native_qsa);
+    dacan::kernels::native_qsa_indexer_set_enabled(o.native_qsa_indexer);
+    dacan::kernels::native_rope_set_enabled(o.native_rope);
+    // The vision path: every rope kernel reads a cell's (t, h, w) from this table (dacan/kernels/mrope.hpp).  It is
     // the identity until an image request, and it is set here, before any CUDA graph captures a rope kernel.
     int32_t* d_mrope = nullptr;
     std::vector<int32_t> mrope_host;
@@ -2882,29 +2882,29 @@ int main(int argc, char **argv) try {
             DPCT_CHECK_ERROR(dpct::get_in_order_queue().memcpy(
                 d_mrope, mrope_host.data(),
                 mrope_host.size() * sizeof(int32_t)).wait()) != 0) {
-            std::fprintf(stderr, "strata generate: cannot allocate the image position table\n");
+            std::fprintf(stderr, "dacan generate: cannot allocate the image position table\n");
             return 1;
         }
-        strata::kernels::mrope_table_set(d_mrope);
+        dacan::kernels::mrope_table_set(d_mrope);
     }
-    strata::kernels::ple_set_native_postops(o.native_ple_postops);
+    dacan::kernels::ple_set_native_postops(o.native_ple_postops);
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     std::string cvec_summary = "0";
     uint64_t cvec_digest = 0;   // a session file is bound to the loaded vector (0: none)
     if (!o.cvec_files.empty()) {
         std::string ce;
         if (!load_control_vectors(o, g, cvec_summary, cvec_digest, ce)) {
-            std::fprintf(stderr, "strata generate: control vector: %s\n", ce.c_str());
+            std::fprintf(stderr, "dacan generate: control vector: %s\n", ce.c_str());
             return 2;
         }
     }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
-        std::fprintf(stderr, "strata generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
+        std::fprintf(stderr, "dacan generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
                      (long long) o.max_context, o.tokens.size(), (long long) o.max_new);
         return 2;
     }
 
-    strata::core::SessionState ss;
+    dacan::core::SessionState ss;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to CUDA0's own layer range (the carve)
     // **THE ENGINE RAN ON THE LEGACY DEFAULT STREAM, WHICH ON WDDM IS THE SLOW PATH.**  All four session
     // calls - `session_capture`, `session_replay`, `session_token` and `session_loop` - were handed `nullptr`,
@@ -2920,7 +2920,7 @@ int main(int argc, char **argv) try {
     */
     if (DPCT_CHECK_ERROR(
             main_stream = dpct::get_current_device().create_queue(true)) != 0) {
-        std::fprintf(stderr, "strata generate: cannot create the main stream\n");
+        std::fprintf(stderr, "dacan generate: cannot create the main stream\n");
         return 1;
     }
     void* const main_cs = (void*) main_stream;
@@ -2938,7 +2938,7 @@ int main(int argc, char **argv) try {
     if (!o.dump_halves.empty()) {
         half_dump = std::fopen(o.dump_halves.c_str(), "wb");
         if (half_dump == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_halves.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_halves.c_str());
             return 1;
         }
         const size_t n = (size_t) g.n_layers * (size_t) half_stride;
@@ -2949,15 +2949,15 @@ int main(int argc, char **argv) try {
         */
         if (DPCT_CHECK_ERROR(half_stage = sycl::malloc_host<float>(
                                  n, dpct::get_in_order_queue())) != 0) {
-            std::fprintf(stderr, "strata generate: cannot pin the half-dump staging buffer\n");
+            std::fprintf(stderr, "dacan generate: cannot pin the half-dump staging buffer\n");
             return 1;
         }
         ss.block.dump = half_stage;
     }
 
-    strata::core::Doorbell db;
-    if (strata::core::doorbell_init(g, K, db) == 0) {
-        std::fprintf(stderr, "strata generate: doorbell_init failed\n");
+    dacan::core::Doorbell db;
+    if (dacan::core::doorbell_init(g, K, db) == 0) {
+        std::fprintf(stderr, "dacan generate: doorbell_init failed\n");
         return 1;
     }
     ss.db = &db;
@@ -2968,55 +2968,55 @@ int main(int argc, char **argv) try {
     // module was built and parity-tested, and nothing called it.  Everything below is construction - the table
     // is a mapping of the ORIGINAL second GGUF shard, the six weights are already loaded in the arena, and the
     // three buffers are the only allocation.
-    strata::kernels::PleTable ple_table;
-    std::vector<float> ple_emb_host((size_t) strata::kernels::NG_N_EMBD);
+    dacan::kernels::PleTable ple_table;
+    std::vector<float> ple_emb_host((size_t) dacan::kernels::NG_N_EMBD);
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     if (!o.ple_gguf.empty()) {
-        strata::kernels::PleIoOptions pio;
-        pio.mode = o.ple_io == "mmap" || o.ple_io == "ram" ? strata::kernels::PleIo::Mmap : strata::kernels::PleIo::Direct;
+        dacan::kernels::PleIoOptions pio;
+        pio.mode = o.ple_io == "mmap" || o.ple_io == "ram" ? dacan::kernels::PleIo::Mmap : dacan::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
         const auto tpl = Clock::now();
         pio.max_inflight = (uint32_t) o.ple_inflight;
         pio.cache_rows = (uint64_t) o.ple_row_cache;
         pio.io_thread = !o.ple_sync_submit;
         // Keep the SSD awake while rows are being asked for (PleReader::set_keepalive): some SSDs stall the first
-        // reads 50-150 ms after ~250 ms without a command.  STRATA_SSD_KEEPALIVE = ms without a read before one
-        // page is read anyway (default 100, 0 = off), STRATA_SSD_KEEPALIVE_WINDOW = seconds after the last row
+        // reads 50-150 ms after ~250 ms without a command.  DACAN_SSD_KEEPALIVE = ms without a read before one
+        // page is read anyway (default 100, 0 = off), DACAN_SSD_KEEPALIVE_WINDOW = seconds after the last row
         // request that this goes on (default 60; then the SSD may sleep until the next request).
         {
-            const char* ka = std::getenv("STRATA_SSD_KEEPALIVE");
-            const char* kw = std::getenv("STRATA_SSD_KEEPALIVE_WINDOW");
+            const char* ka = std::getenv("DACAN_SSD_KEEPALIVE");
+            const char* kw = std::getenv("DACAN_SSD_KEEPALIVE_WINDOW");
             pio.keepalive_ms = ka != nullptr && *ka ? std::clamp(std::atof(ka), 0.0, 10000.0) : 100.0;
             pio.keepalive_window_s = kw != nullptr && *kw ? std::clamp(std::atof(kw), 1.0, 86400.0) : 60.0;
-            if (pio.mode != strata::kernels::PleIo::Direct || !pio.io_thread) pio.keepalive_ms = 0;
+            if (pio.mode != dacan::kernels::PleIo::Direct || !pio.io_thread) pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.ple_gguf, err, pio)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         // Recommend, never force: when the default direct reads measure slow, switch to the mapped reads (40-100x
         // faster on the reporters' drives); an explicit --ple-io direct is kept and only warned about.
-        if (pio.mode == strata::kernels::PleIo::Direct && std::getenv("STRATA_PLE_PROBE") == nullptr) {
+        if (pio.mode == dacan::kernels::PleIo::Direct && std::getenv("DACAN_PLE_PROBE") == nullptr) {
             constexpr double kSlowRowsPerS = 15000.0;   // ~60 MB/s of 4 KiB pages; a healthy NVMe is >100k
             const double rps = ple_direct_rows_per_s(ple_table);
             if (rps >= kSlowRowsPerS)
-                std::fprintf(stderr, "strata generate: PLE direct read probe: %.0f rows/s (fine)\n", rps);
+                std::fprintf(stderr, "dacan generate: PLE direct read probe: %.0f rows/s (fine)\n", rps);
             if (rps > 0 && rps < kSlowRowsPerS) {
                 if (!o.ple_io_explicit) {
-                    std::fprintf(stderr, "strata generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f MB/s of "
+                    std::fprintf(stderr, "dacan generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f MB/s of "
                                          "random 4 KiB reads): using --ple-io mmap instead (the OS file cache holds the pages; "
                                          "--ple-io direct forces the old mode, --ple-io ram keeps the table in RAM)\n",
                                  rps, rps * 4096.0 / 1e6);
                     ple_table.close();
-                    pio.mode = strata::kernels::PleIo::Mmap;
+                    pio.mode = dacan::kernels::PleIo::Mmap;
                     pio.keepalive_ms = 0;
                     if (!ple_table.open(o.ple_gguf, err, pio)) {
-                        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                        std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                         return 1;
                     }
                 } else {
-                    std::fprintf(stderr, "strata generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
+                    std::fprintf(stderr, "dacan generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
                                          "MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the "
                                          "stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on such drives; "
                                          "--ple-io ram needs the RAM for the table\n", rps, rps * 4096.0 / 1e6);
@@ -3024,35 +3024,35 @@ int main(int argc, char **argv) try {
             }
         }
 #if !defined(_WIN32)
-        if (pio.mode == strata::kernels::PleIo::Direct) {
+        if (pio.mode == dacan::kernels::PleIo::Direct) {
             // #605: --ple-io direct's random reads (up to --ple-inflight at once) are for SSDs; a rotational disk
             // can take longer than the stall watchdog's 60 s for one prompt chunk's rows.  Recommended, not forced.
             std::string dev;
             if (!under_wddm() && on_rotational_disk(o.ple_gguf, dev) == 1)   // (WSL's virtual disk says rotational)
-                std::fprintf(stderr, "strata generate: WARNING: the n-gram table (%s) is on a rotational disk (%s): "
+                std::fprintf(stderr, "dacan generate: WARNING: the n-gram table (%s) is on a rotational disk (%s): "
                                      "--ple-io direct reads it at random and can stall a prompt for minutes (#605). "
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
                                      "recommended\n", o.ple_gguf.c_str(), dev.c_str());
         }
 #endif
         if (pio.lock)
-            std::fprintf(stderr, "strata generate: PLE table %s (--ple-io ram) in %.1f s\n",
+            std::fprintf(stderr, "dacan generate: PLE table %s (--ple-io ram) in %.1f s\n",
                          ple_table.locked() ? "locked in RAM" : "loaded (not locked)",
                          std::chrono::duration<double>(Clock::now() - tpl).count());
         if (pio.keepalive_ms > 0)
-            std::fprintf(stderr, "strata generate: the SSD is kept awake while rows are read: one page of the table after "
+            std::fprintf(stderr, "dacan generate: the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request "
-                                 "(STRATA_SSD_KEEPALIVE=0 turns it off)\n", pio.keepalive_ms, pio.keepalive_window_s);
-        else if (pio.mode == strata::kernels::PleIo::Direct)
-            std::fprintf(stderr, "strata generate: SSD keep-alive off: the SSD may fall asleep between reads\n");
-        const strata::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
-        const strata::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");
-        const strata::core::WeightRef* wnk = wt.find("blk.1.ple_norm_key.weight");
-        const strata::core::WeightRef* wnq = wt.find("blk.1.ple_norm_query.weight");
-        const strata::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
-        const strata::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
+                                 "(DACAN_SSD_KEEPALIVE=0 turns it off)\n", pio.keepalive_ms, pio.keepalive_window_s);
+        else if (pio.mode == dacan::kernels::PleIo::Direct)
+            std::fprintf(stderr, "dacan generate: SSD keep-alive off: the SSD may fall asleep between reads\n");
+        const dacan::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
+        const dacan::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");
+        const dacan::core::WeightRef* wnk = wt.find("blk.1.ple_norm_key.weight");
+        const dacan::core::WeightRef* wnq = wt.find("blk.1.ple_norm_query.weight");
+        const dacan::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
+        const dacan::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
         if (!wk || !wv || !wnk || !wnq || !wnc || !wc) {
-            std::fprintf(stderr, "strata generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
+            std::fprintf(stderr, "dacan generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
                                  "wired - and running without it is a DIFFERENT MODEL (LEDGER L123)\n");
             return 1;
         }
@@ -3068,7 +3068,7 @@ int main(int argc, char **argv) try {
         if (o.native_ple_key && wk->quantized()) {
             if (!wk->native_data || (wk->native_type != 42 && wk->native_type != 18 && wk->native_type != 23 &&
                                      wk->native_type != 8) || !wk->native_q8_1) {
-                std::fprintf(stderr, "strata generate: native PLE key is absent or incompatible\n");
+                std::fprintf(stderr, "dacan generate: native PLE key is absent or incompatible\n");
                 return 1;
             }
             ss.ple.w.key_native_data = wk->native_data;
@@ -3084,17 +3084,17 @@ int main(int argc, char **argv) try {
         // a plausible wrong layer-1 routing.  tools/iq_pack.py narrows it (index kind 3); a pack that did not is
         // refused here (#255, gopinath87607).  F16 is index kind 5 or 3 (F16InF32) in a native pack and kind 0
         // (verbatim 2-byte F16) in the canonical Q2_0 pack; BF16 (kind 4) has the same size and is not F16.
-        const bool f16 = wc->kind == strata::core::WeightKind::F16InF32 ||
-                         (wc->kind == strata::core::WeightKind::Verbatim && wc->code_bits == 0);
+        const bool f16 = wc->kind == dacan::core::WeightKind::F16InF32 ||
+                         (wc->kind == dacan::core::WeightKind::Verbatim && wc->code_bits == 0);
         if (!f16 || wc->bytes != (uint64_t) wc->elements * 2) {
-            std::fprintf(stderr, "strata generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
+            std::fprintf(stderr, "dacan generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
                                  "%llu B for %lld values); the PLE conv1d kernel reads F16 - repack with "
                                  "tools/iq_pack.py\n",
                          (int) wc->kind, (unsigned long long) wc->bytes, (long long) wc->elements);
             return 1;
         }
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
-        ss.ple.consts = strata::kernels::ple_artifact_consts();
+        ss.ple.consts = dacan::kernels::ple_artifact_consts();
         if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
         ss.ple.table = &ple_table;
         ss.ple.token = &ss.ple_token;
@@ -3103,19 +3103,19 @@ int main(int argc, char **argv) try {
         // now allocated after the layer-split search (see the carve), and the wiring lands there
         ss.ple.emb_host = ple_emb_host.data();
         if (DPCT_CHECK_ERROR(ple_emb_dev = (float *)sycl::malloc_device(
-                                 (size_t)strata::kernels::NG_N_EMBD * 4,
+                                 (size_t)dacan::kernels::NG_N_EMBD * 4,
                                  dpct::get_in_order_queue())) != 0 ||
             DPCT_CHECK_ERROR(ple_scratch = (float *)sycl::malloc_device(
-                                 strata::core::ple_run_scratch_bytes(),
+                                 dacan::core::ple_run_scratch_bytes(),
                                  dpct::get_in_order_queue())) != 0) {
-            std::fprintf(stderr, "strata generate: the PLE buffers failed\n");
+            std::fprintf(stderr, "dacan generate: the PLE buffers failed\n");
             return 1;
         }
         ss.ple.emb_dev = ple_emb_dev;
         ss.ple.scratch = ple_scratch;
     } else {
         std::fprintf(stderr,
-                     "strata generate: PLE OFF by explicit --no-ple diagnostic request.\n"
+                     "dacan generate: PLE OFF by explicit --no-ple diagnostic request.\n"
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");
     }
 
@@ -3126,7 +3126,7 @@ int main(int argc, char **argv) try {
         DPCT_CHECK_ERROR(dpct::get_in_order_queue()
                              .memset(d_parts, 0, (size_t)K * g.n_embd * 4)
                              .wait()) != 0) {
-        std::fprintf(stderr, "strata generate: the parts buffer failed\n");
+        std::fprintf(stderr, "dacan generate: the parts buffer failed\n");
         return 1;
     }
 
@@ -3140,11 +3140,11 @@ int main(int argc, char **argv) try {
         std::string perr;
         const bool remote = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
         if (remote || o.expert_profile.empty() ||
-            !strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, prof, pslots, perr)) {
-            std::fprintf(stderr, "strata generate: --split-skip-if-fits: %s; the split stays\n",
+            !dacan::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, prof, pslots, perr)) {
+            std::fprintf(stderr, "dacan generate: --split-skip-if-fits: %s; the split stays\n",
                          remote ? "remote expert caches are in use" : perr.empty() ? "no expert profile" : perr.c_str());
         } else {
-            const auto& lay = strata::kernels::cpu::expert_layout();
+            const auto& lay = dacan::kernels::cpu::expert_layout();
             int64_t pairs_bytes = 0;
             for (const auto& pr : prof)
                 pairs_bytes += native_pack ? ((int64_t) lay.blob_bytes(pr.first) + 255) / 256 * 256 : (int64_t) lay.max_blob;
@@ -3155,14 +3155,14 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(fb, tb);
-            const int64_t session = (int64_t) strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers);
+            const int64_t session = (int64_t) dacan::core::session_bytes(g, o.max_context, K, 0, g.n_layers);
             const int64_t held_back = session + (((int64_t) o.vram_reserve_mib + 1000 + 96) << 20);   // + drafter/head, windows
             const int64_t room = (int64_t) fb - held_back;
             dpct::device_info dp{};
             dpct::get_device(0).get_device_info(dp);
             if (pairs_bytes <= room) {
                 std::fprintf(stderr,
-                             "strata generate: layer split skipped "
+                             "dacan generate: layer split skipped "
                              "(--split-skip-if-fits): CUDA0 (%s) holds all "
                              "%zu profiled pairs (%.2f GiB) with the session "
                              "(%.2f GiB, %lld-token context), "
@@ -3181,7 +3181,7 @@ int main(int argc, char **argv) try {
                 o.layer_split.clear();
             } else {
                 std::fprintf(stderr,
-                             "strata generate: --split-skip-if-fits: CUDA0 "
+                             "dacan generate: --split-skip-if-fits: CUDA0 "
                              "(%s) would hold only %.2f of the "
                              "profile's %.2f GiB (%.2f GiB free, %.2f GiB for "
                              "the session, drafter and "
@@ -3194,7 +3194,7 @@ int main(int argc, char **argv) try {
             }
         }
     }
-    strata::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
+    dacan::core::Verifier::set_commit_async(!multi_gpu);   // see Verifier::set_commit_async
     // --pipeline-windows (opt-in): one conversation's windows with the two stages of a layer split overlapped.  Decided
     // here, before any stage sizes its expert cache (the second verifier per stage and the snapshots are allocated
     // after the caches, so their room is kept out of them).  What it does not support turns it off, said once.
@@ -3210,7 +3210,7 @@ int main(int argc, char **argv) try {
                         : helpers ? "not with the helper caches (--expert-cache-device1..3, --remote-expert-opt)"
                         : nullptr;
         if (off != nullptr) {
-            std::fprintf(stderr, "strata generate: --pipeline-windows %d is off: %s\n", o.pipeline_windows, off);
+            std::fprintf(stderr, "dacan generate: --pipeline-windows %d is off: %s\n", o.pipeline_windows, off);
             o.pipeline_windows = 0;
         }
     }
@@ -3225,18 +3225,18 @@ int main(int argc, char **argv) try {
         uint64_t pool_s = pool_bytes;
         if (trim) {
             add_foreign(lb, le, skip_s, false);
-            strata::core::NativeDense::set_layer_range((int) lb, (int) le);
-            if (!strata::core::WeightTable::pool_bytes(o.pack, pool_s, err, &skip_s)) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            dacan::core::NativeDense::set_layer_range((int) lb, (int) le);
+            if (!dacan::core::WeightTable::pool_bytes(o.pack, pool_s, err, &skip_s)) {
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return false;
             }
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d loads the dense weights of layers %lld-%lld only\n",
+            std::fprintf(stderr, "dacan generate: layer split: CUDA%d loads the dense weights of layers %lld-%lld only\n",
                          st.dev, (long long) lb, (long long) le - 1);
         } else {
             skip_s = skip;
         }
         void* arena_s = nullptr;
-        if (DPCT_CHECK_ERROR(arena_s = (void *)strata::malloc_device_guarded(
+        if (DPCT_CHECK_ERROR(arena_s = (void *)dacan::malloc_device_guarded(
                                  pool_s, dpct::get_in_order_queue())) != 0 ||
             !st.wt.load(o.pack, arena_s, pool_s, err,
                         skip_s.empty() ? nullptr : &skip_s)) {
@@ -3251,7 +3251,7 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(free_b, total_b);
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d weights: %s (%llu MiB needed, %llu MiB of %llu "
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d weights: %s (%llu MiB needed, %llu MiB of %llu "
                                  "MiB free on that card)\n", st.dev,
                          err.empty() ? "the weight arena does not fit" : err.c_str(),
                          (unsigned long long) (pool_s >> 20), (unsigned long long) (free_b >> 20),
@@ -3259,7 +3259,7 @@ int main(int argc, char **argv) try {
             return false;
         }
         if (!o.native_dense_gguf.empty() && !st.dense.load(o.native_dense_gguf, st.wt, err, o.native_ple_key)) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d native dense projections: %s\n", st.dev,
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d native dense projections: %s\n", st.dev,
                          err.c_str());
             return false;
         }
@@ -3276,11 +3276,11 @@ int main(int argc, char **argv) try {
         GpuStage& st = *stages.back();
         st.dev = split_devs[i];
         double free_gib = 0;
-        if (!strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (!dacan::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        const strata::core::OnDevice on(st.dev);
+        const dacan::core::OnDevice on(st.dev);
         // Later stages' weights load here (0.1.39), except `--layer-split auto` with the trim asked: those load after
         // the split search (see late_weights), so `auto` can trim them too.
         if (!late_weights) {
@@ -3306,12 +3306,12 @@ int main(int argc, char **argv) try {
                 st.adapt_stream =
                     dpct::get_current_device().create_queue(true)) != 0 ||
             DPCT_CHECK_ERROR(st.adapt_ev = new sycl::event()) != 0) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: its streams failed\n", st.dev);
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d: its streams failed\n", st.dev);
             return 1;
         }
         // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
-        if (!strata::kernels::cvec_replicate(err)) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
+        if (!dacan::kernels::cvec_replicate(err)) {
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
             return 1;
         }
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
@@ -3329,10 +3329,10 @@ int main(int argc, char **argv) try {
                 DPCT_CHECK_ERROR(dpct::get_in_order_queue().memcpy(
                     st.mrope, mrope_host.data(),
                     mrope_host.size() * sizeof(int32_t)).wait()) != 0) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
+                std::fprintf(stderr, "dacan generate: layer split, CUDA%d: the image position table failed\n", st.dev);
                 return 1;
             }
-            strata::kernels::mrope_table_set(st.mrope);
+            dacan::kernels::mrope_table_set(st.mrope);
         }
         // its own PCIe share of the missed experts (the same rule as CUDA0's above: its link is probed).  A given
         // --pcie-frac is every stage's share and skips these probes (pcie_given); there is no per-stage setting yet.
@@ -3341,7 +3341,7 @@ int main(int argc, char **argv) try {
             std::string bursts;
             const double bw = probe_pcie_h2d_gbps(&bursts, true);
             if (bw > 0.0) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
+            std::fprintf(stderr, "dacan generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
                                  "%.2f\n", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }
         if (!late_weights) {
@@ -3352,7 +3352,7 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(fb, tb);
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
+            std::fprintf(stderr, "dacan generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
                                  "follows the split search)\n", st.dev, (double) fb / 1073741824.0);
         }
     }
@@ -3361,23 +3361,23 @@ int main(int argc, char **argv) try {
     std::vector<std::pair<int32_t, int32_t>> profile;
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
-        if (!strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (!dacan::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         // An explicit number truncates the ranked list ("what would 2,000 slots give" without rebuilding the
         // file).  `--expert-cache 0` used to take the count the profile was built for; the profile now ranks
         // every pair (issue #46: a card that holds more than the old 8,000 used to stop there), so it means auto.
         if (o.expert_cache == 0) o.expert_cache = -1;
-        // Multi-GPU: STRATA_PEER_HOT=<f> gives the peer card a share f of the HOT pairs, so both cards
+        // Multi-GPU: DACAN_PEER_HOT=<f> gives the peer card a share f of the HOT pairs, so both cards
         // compute routed experts every layer (the primary alone did ~25 of ~30 per layer-window).  Of the first
-        // STRATA_PEER_HOT_AT (default 8700, ~ the primary's slots) ranks, every pair with floor((r+1)f) > floor(rf)
+        // DACAN_PEER_HOT_AT (default 8700, ~ the primary's slots) ranks, every pair with floor((r+1)f) > floor(rf)
         // moves to just after that point: the primary fills past them, the peer (which takes what the primary does
         // not hold, in order) gets them first.
         if (o.peer_device >= 1) {   // default 0.45 (measured: 0.3-0.6 all better than 0; 0 = off, e.g. for the gate)
-            const char* ph = std::getenv("STRATA_PEER_HOT");
+            const char* ph = std::getenv("DACAN_PEER_HOT");
             const double f = ph ? std::atof(ph) : 0.45;
-            const char* pa = std::getenv("STRATA_PEER_HOT_AT");
+            const char* pa = std::getenv("DACAN_PEER_HOT_AT");
             const size_t at = std::min(profile.size(), (size_t) (pa ? std::atoll(pa) : 8700));
             if (f > 0.0 && f < 1.0 && at > 0) {
                 std::vector<std::pair<int32_t, int32_t>> keep, moved;
@@ -3395,11 +3395,11 @@ int main(int argc, char **argv) try {
                 out.insert(out.end(), moved.begin(), moved.end());
                 out.insert(out.end(), profile.begin() + (long) fill, profile.end());
                 profile.swap(out);
-                std::fprintf(stderr, "strata generate: STRATA_PEER_HOT %.2f: %zu of the first %zu ranked pairs moved "
+                std::fprintf(stderr, "dacan generate: DACAN_PEER_HOT %.2f: %zu of the first %zu ranked pairs moved "
                                      "behind rank %zu (the peer's)\n", f, n_moved, at, fill);
             }
         }
-        std::fprintf(stderr, "strata generate: profile %s: %zu ranked pairs, built for %lld slots\n",
+        std::fprintf(stderr, "dacan generate: profile %s: %zu ranked pairs, built for %lld slots\n",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
     }
     // #477: the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only
@@ -3420,7 +3420,7 @@ int main(int argc, char **argv) try {
     // A FOUR-WAY PLACEMENT USED TO BE THE PROPORTIONAL GUESS AND NOTHING ELSE.  That formula reads only
     // `layer_ms`, so on four GPUs the free VRAM a placement leaves for expert caches - the whole point of
     // the search - never entered it.  It does now; see the ns == 4 branch below.
-    // STRATA_SPLIT_MISS_MS tunes the miss cost (a slower CPU: higher).
+    // DACAN_SPLIT_MISS_MS tunes the miss cost (a slower CPU: higher).
     // THE PROMPT PATH'S BUFFERS ARE BORROWED FROM THE CACHE, NOT WITHHELD BESIDE IT.  With borrowing the cache
     // is sized first and at full size, and the prompt path is laid out in the tail of it (`Prefill::relayout`),
     // so it withholds no VRAM of its own and this reserve is zero.  Only without borrowing - no profile to fill
@@ -3433,9 +3433,9 @@ int main(int argc, char **argv) try {
     // here - without it a `--no-prefill-borrow` split filled the cards and the draft head no longer fit)
     const int64_t split_ring_mib =
         (multi_gpu && !pf_borrow && o.prefill_chunk >= 1024)
-            ? (int64_t) ((96ull * (uint64_t) strata::kernels::cpu::expert_layout().max_blob + (1ull << 20) - 1) >> 20)
+            ? (int64_t) ((96ull * (uint64_t) dacan::kernels::cpu::expert_layout().max_blob + (1ull << 20) - 1) >> 20)
             : 0;
-    if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
+    if (split_ring_mib > 0) dacan::prefill::Prefill::set_ring_override(96);
     const int64_t split_pf_mib =
         (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 + split_ring_mib : 0;
     // ---- WHAT A STAGE RESERVES, AND ON WHICH STAGE.  The flat 1 GiB this used to withhold from EVERY stage
@@ -3453,14 +3453,14 @@ int main(int argc, char **argv) try {
     // estimate).  Allocated after the caches, so kept out of them.
     const int64_t kPipeWindowMib = o.pipeline_windows > 0 ? 160 : 0;
     const int64_t kPipeSnapMib = o.pipeline_windows >= 2 ? 96 : 0;   // ~3 MiB per GDN layer, twice, ~15 layers
-    auto gdn_snapshot_bytes = [&](const strata::core::SessionState& s0) -> size_t {
+    auto gdn_snapshot_bytes = [&](const dacan::core::SessionState& s0) -> size_t {
         return (size_t) s0.gdn_alloc * ((size_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                         (size_t) g.ssm_conv_channels * (g.ssm_d_conv - 1)) * sizeof(float);
     };
     // #340: with the own prompt buffers chosen by the split's rule (not asked for with --no-prefill-borrow) the
     // boundary is searched as the borrowing configuration would (no reserve): the reserve then only makes the caches
     // smaller, which measured cost no decode (K=28 on 9070 XT + R9700: 58.4 tok/s own vs 58.5 borrowing), while a
-    // search with the reserve moved the boundary to K=32 and decode to 54.8. STRATA_SPLIT_OWN_PLACE=reserve: the
+    // search with the reserve moved the boundary to K=32 and decode to 54.8. DACAN_SPLIT_OWN_PLACE=reserve: the
     // search sees the reserve.
     // ---- `--layer-split auto` with the trim asked: a later stage's weights load after this search, so its arena is
     // not in `cudaMemGetInfo` yet.  Price it from the pack index as the full (untrimmed) copy the search has always
@@ -3470,13 +3470,13 @@ int main(int argc, char **argv) try {
     if (late_weights)
         for (size_t i = 1; i < stage_pool.size(); ++i) stage_pool[i] = pool_bytes;
     static const bool place_with_reserve = [] {
-        const char* v = std::getenv("STRATA_SPLIT_OWN_PLACE");
+        const char* v = std::getenv("DACAN_SPLIT_OWN_PLACE");
         return v != nullptr && std::string(v) == "reserve";
     }();
     auto stage_room = [&](int dev, bool later, bool drafter,
                           bool search = false) -> int64_t {
         try {
-    const strata::core::OnDevice on(dev);
+    const dacan::core::OnDevice on(dev);
         size_t fb = 0, tb = 0;
         dpct::get_current_device().get_memory_info(fb, tb);   // #423 (tmking01): dpct dropped cudaMemGetInfo here
         /*
@@ -3499,7 +3499,7 @@ int main(int argc, char **argv) try {
     }
     };
     if (multi_gpu && split_auto) {
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         const int ns = (int) stages.size() + 1;
         std::vector<int64_t> cap((size_t) ns), used((size_t) ns);
         std::vector<double> layer_ms((size_t) ns);
@@ -3520,11 +3520,11 @@ int main(int argc, char **argv) try {
             const double speed =
                 std::max(1.0, (double)sms * (double)khz / 1e6); // SMs x GHz
             layer_ms[(size_t) i] = 0.33 * (84.0 * 2.617) / speed;
-            std::fprintf(stderr, "strata generate: layer split auto: CUDA%d %d SMs at %.2f GHz -> %.2f ms per layer, "
+            std::fprintf(stderr, "dacan generate: layer split auto: CUDA%d %d SMs at %.2f GHz -> %.2f ms per layer, "
                                  "%.2f GiB free before its session carve\n", dev, sms, khz / 1e6, layer_ms[(size_t) i],
                          (double) cap[(size_t) i] / 1073741824.0);
         }
-        const double miss_ms = std::getenv("STRATA_SPLIT_MISS_MS") ? std::atof(std::getenv("STRATA_SPLIT_MISS_MS")) : 190.0;
+        const double miss_ms = std::getenv("DACAN_SPLIT_MISS_MS") ? std::atof(std::getenv("DACAN_SPLIT_MISS_MS")) : 190.0;
         // ---- THE COVERAGE CURVE: HOW MUCH ROUTED MASS A CACHE HOLDS, AND WHY IT IS NO LONGER A POWER LAW.
         //
         // `mass[r]` used to be (r+1)^-1.2, fitted to the 5080+3090 sweep.  That fit is still right ON THE RIG IT
@@ -3547,16 +3547,16 @@ int main(int argc, char **argv) try {
         // and that is the whole point: it is exactly the regime where the old one was wrong, and where it told
         // the search that stranding a card's VRAM costs almost nothing.
         //
-        // THE CURVE IS A FIT TO ONE MODEL'S TRAFFIC.  STRATA_SPLIT_COVER_B overrides b for a model whose routing
-        // is sharper or flatter, and STRATA_SPLIT_MISS_MS still scales the miss cost it feeds.
+        // THE CURVE IS A FIT TO ONE MODEL'S TRAFFIC.  DACAN_SPLIT_COVER_B overrides b for a model whose routing
+        // is sharper or flatter, and DACAN_SPLIT_MISS_MS still scales the miss cost it feeds.
         const size_t n_ranked = profile.size();
-        const double cover_b = std::getenv("STRATA_SPLIT_COVER_B") ? std::atof(std::getenv("STRATA_SPLIT_COVER_B")) : 3.0;
+        const double cover_b = std::getenv("DACAN_SPLIT_COVER_B") ? std::atof(std::getenv("DACAN_SPLIT_COVER_B")) : 3.0;
         std::vector<double> mass(n_ranked);
         double total_mass = 0;
         // Up to 3 GPUs the 0.1.39 curve (r+1)^-1.2 is kept, so 2- and 3-GPU placements do not move (the new curve is a
-        // fit to a 4-way rig and was not measured on them); STRATA_SPLIT_COVER_B asks for the coverage curve at any
+        // fit to a 4-way rig and was not measured on them); DACAN_SPLIT_COVER_B asks for the coverage curve at any
         // GPU count.
-        const bool coverage_curve = ns >= 4 || std::getenv("STRATA_SPLIT_COVER_B") != nullptr;
+        const bool coverage_curve = ns >= 4 || std::getenv("DACAN_SPLIT_COVER_B") != nullptr;
         for (size_t r = 0; r < n_ranked; ++r) {
             if (!coverage_curve) {
                 total_mass += (mass[r] = std::pow((double) r + 1.0, -1.2));
@@ -3578,7 +3578,7 @@ int main(int argc, char **argv) try {
             for (int i = 0; i < ns; ++i) {
                 const int64_t lb = i == 0 ? 0 : at[(size_t) i - 1];
                 const int64_t le = i + 1 < ns ? at[(size_t) i] : g.n_layers;
-                capr[(size_t) i] = cap[(size_t) i] - (int64_t) strata::core::session_bytes(g, o.max_context, K, lb, le);
+                capr[(size_t) i] = cap[(size_t) i] - (int64_t) dacan::core::session_bytes(g, o.max_context, K, lb, le);
             }
             std::fill(used.begin(), used.end(), 0);
             held_mass = 0;
@@ -3659,7 +3659,7 @@ int main(int argc, char **argv) try {
                 if (held_mass_at[key] < 0.0) {
                     // one stage's own carve, exactly as `predict` prices it
                     const int64_t room = cap[(size_t) i] -
-                        (int64_t) strata::core::session_bytes(g, o.max_context, K, lb, le);
+                        (int64_t) dacan::core::session_bytes(g, o.max_context, K, lb, le);
                     double hm = 0;
                     int64_t used = 0, cnt = 0;
                     for (size_t r = 0; r < profile.size(); ++r) {
@@ -3704,13 +3704,13 @@ int main(int argc, char **argv) try {
         split_at = best;
         std::string ks;
         for (const int64_t k : split_at) ks += (ks.empty() ? "" : ",") + std::to_string(k);
-        std::fprintf(stderr, "strata generate: layer split auto: K=%s - predicted %.1f ms per decode window; the caches "
+        std::fprintf(stderr, "dacan generate: layer split auto: K=%s - predicted %.1f ms per decode window; the caches "
                              "hold %lld of %zu profiled pairs (~%.1f%% of the routed mass), best of %lld placements\n",
                      ks.c_str(), best_ms, (long long) best_held, profile.size(), 100.0 * best_mass, (long long) tried);
     }
     for (size_t i = 0; i < split_at.size(); ++i)
         if (split_at[i] >= g.n_layers) {
-            std::fprintf(stderr, "strata generate: --layer-split: layer %lld is past the last (%lld)\n",
+            std::fprintf(stderr, "dacan generate: --layer-split: layer %lld is past the last (%lld)\n",
                          (long long) split_at[i], (long long) (g.n_layers - 1));
             return 2;
         }
@@ -3745,7 +3745,7 @@ int main(int argc, char **argv) try {
     if (late_weights)
         for (size_t i = 0; i < stages.size(); ++i) {
             GpuStage& st = *stages[i];
-            const strata::core::OnDevice on(st.dev);
+            const dacan::core::OnDevice on(st.dev);
             if (!load_stage_weights(st, st.lb, st.le, true)) return 1;
             size_t fb = 0, tb = 0;
             /*
@@ -3754,7 +3754,7 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(fb, tb);
-            std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
+            std::fprintf(stderr, "dacan generate: layer split: CUDA%d holds its weights; %.2f GiB free (its session "
                                  "follows)\n", st.dev, (double) fb / 1073741824.0);
         }
 
@@ -3763,80 +3763,80 @@ int main(int argc, char **argv) try {
     // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
     // fixed in llama.cpp: allocation sized by the whole model instead of the device's own work.
     {
-        const strata::core::OnDevice on0(0);
+        const dacan::core::OnDevice on0(0);
         const int64_t hi0 = multi_gpu ? split_at[0] : -1;
         // the elastic K/V (--kv-grow, see kvg_ensure): one GPU, the whole K/V in VRAM (no streaming), a profiled cache
         // that can give slots up, and every expert in RAM for the CPU to compute the ones it gives up
         {
-            const char* ev = std::getenv("STRATA_KV_GROW");
+            const char* ev = std::getenv("DACAN_KV_GROW");
             bool remote = false;
             for (const int r : o.expert_cache_remote) remote = remote || r > 0;
             const bool asked = ev != nullptr && ev[0] != '\0' ? ev[0] != '0' : o.kv_grow;
             const bool on = asked && !multi_gpu && o.kv_resident <= 0 &&
                             !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 && !remote &&
-                            strata::core::vmm_available() &&
+                            dacan::core::vmm_available() &&
                             // the batch slots carve their own K/V and --vram-elastic's cache is not one VMM range
                             o.batch == 0 && !o.vram_elastic && o.peer_device < 0;
             if (asked && !on)
-                std::fprintf(stderr, "strata generate: --kv-grow is off (one GPU, a profile, the whole K/V in VRAM, "
+                std::fprintf(stderr, "dacan generate: --kv-grow is off (one GPU, a profile, the whole K/V in VRAM, "
                                      "every expert in RAM, no --batch, --vram-elastic or --peer-device)\n");
-            const char* iv = std::getenv("STRATA_KV_GROW_INIT");
-            strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
-            strata::core::ExpertCache::set_vmm(on);
+            const char* iv = std::getenv("DACAN_KV_GROW_INIT");
+            dacan::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
+            dacan::core::ExpertCache::set_vmm(on);
         }
         if (DPCT_CHECK_ERROR(
                 sbuf = (void *)sycl::malloc_device(
-                    strata::core::session_bytes(g, o.max_context, K, 0, hi0),
+                    dacan::core::session_bytes(g, o.max_context, K, 0, hi0),
                     dpct::get_in_order_queue())) != 0) {
-            std::fprintf(stderr, "strata generate: session state allocation failed\n");
+            std::fprintf(stderr, "dacan generate: session state allocation failed\n");
             return 1;
         }
-        if (strata::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
-            std::fprintf(stderr, "strata generate: session_init failed\n");
+        if (dacan::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
+            std::fprintf(stderr, "dacan generate: session_init failed\n");
             return 1;
         }
         if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1)
-            std::fprintf(stderr, "strata generate: KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
+            std::fprintf(stderr, "dacan generate: KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
                                  "%.2f GiB of pinned RAM\n",
                          (long long) (ss.qsa_states[ss.qsa_primary()].n_slots * 4),
-                         (long long) o.max_context, (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
+                         (long long) o.max_context, (double) dacan::core::qsa_kv_host_bytes() / 1073741824.0);
         // the PLE block above built everything but the history, which session_init has just carved
         ss.ple.hist = ss.ple_hist;
         // (#167) generate mode starts from an empty sequence, and nothing else zeroes this state before the prompt
         // path or the verifier reads it (--serve zeroes it per request when nothing is reused)
-        strata::core::session_zero(ss, g, nullptr, main_cs);
+        dacan::core::session_zero(ss, g, nullptr, main_cs);
         if (DPCT_CHECK_ERROR(
                 dpct::get_current_device().queues_wait_and_throw()) != 0) {
-            std::fprintf(stderr, "strata generate: zeroing the session state failed\n");
+            std::fprintf(stderr, "dacan generate: zeroing the session state failed\n");
             return 1;
         }
         if (!o.ple_gguf.empty()) {
             if (!ss.ple.ready()) {
-                std::fprintf(stderr, "strata generate: the PLE run is not ready after construction\n");
+                std::fprintf(stderr, "dacan generate: the PLE run is not ready after construction\n");
                 return 1;
             }
-            std::fprintf(stderr, "strata generate: PLE on, table %llu rows of %s\n",
+            std::fprintf(stderr, "dacan generate: PLE on, table %llu rows of %s\n",
                          (unsigned long long) ple_table.rows(), o.ple_gguf.c_str());
         }
     }
     for (size_t i = 0; i < stages.size(); ++i) {
         GpuStage& st = *stages[i];
-        const strata::core::OnDevice on(st.dev);
+        const dacan::core::OnDevice on(st.dev);
         void* sbuf_s = nullptr;
         if (DPCT_CHECK_ERROR(sbuf_s = (void *)sycl::malloc_device(
-                                 strata::core::session_bytes(g, o.max_context,
+                                 dacan::core::session_bytes(g, o.max_context,
                                                              K, st.lb, st.le),
                                  dpct::get_in_order_queue())) != 0 ||
-            strata::core::session_init(g, o.max_context, K, sbuf_s, st.ss,
+            dacan::core::session_init(g, o.max_context, K, sbuf_s, st.ss,
                                        st.lb, st.le) == 0) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: the session state failed\n", st.dev);
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d: the session state failed\n", st.dev);
             return 1;
         }
         const bool last = i + 1 == stages.size();
-        const strata::core::WeightRef* wo_s = st.wt.find("output.weight");
+        const dacan::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
             (last && !o.native_head_gguf.empty() && !st.head.load(o.native_head_shards, g.n_embd, wo_s->ne1, err))) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d head: %s%s\n", st.dev,
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d head: %s%s\n", st.dev,
                          wo_s == nullptr ? "output.weight is missing" : err.c_str(),
                          wo_s == nullptr ? "" : vram_free_note().c_str());
             return 1;
@@ -3848,7 +3848,7 @@ int main(int argc, char **argv) try {
         runtimes. You may need to adjust the code.
         */
         dpct::get_current_device().get_memory_info(fb, tb);
-        std::fprintf(stderr, "strata generate: layer split: CUDA%d holds its weights, session [%lld, %lld)%s; "
+        std::fprintf(stderr, "dacan generate: layer split: CUDA%d holds its weights, session [%lld, %lld)%s; "
                              "%.2f GiB free\n", st.dev, (long long) st.lb, (long long) st.le,
                      last ? " and the head" : "", (double) fb / 1073741824.0);
     }
@@ -3857,35 +3857,35 @@ int main(int argc, char **argv) try {
     // slot of the batch windows.  Before the expert cache is sized, so `--expert-cache auto` leaves them room.
     // Recommend, never force: a count the engine cannot run is said and adjusted (or batching left off) - the
     // engine still starts and serves one request at a time.
-    // --batch-mtp / STRATA_BATCH_MTP=1 (opt-in): a slot also verifies one MTP proposal per window.  Recommend, never
+    // --batch-mtp / DACAN_BATCH_MTP=1 (opt-in): a slot also verifies one MTP proposal per window.  Recommend, never
     // force: when it cannot run it is said and left off (plain batching still starts); default off = exactly 0.1.39.
-    const char* batch_mtp_env = std::getenv("STRATA_BATCH_MTP");
+    const char* batch_mtp_env = std::getenv("DACAN_BATCH_MTP");
     bool batch_mtp = o.batch_mtp || (batch_mtp_env != nullptr && batch_mtp_env[0] != '\0' && batch_mtp_env[0] != '0');
     if (batch_mtp) {
         const char* why = o.batch < 2 ? "it needs --batch 2 or more" : o.mtp.empty() ? "it needs --mtp"
                         : o.spec < 2 ? "it needs --spec T (T >= 2)" : (multi_gpu || split_same || !stages.empty())
                         ? "it is for one GPU (no layer split or helper) for now" : !o.serve ? "it needs --serve" : nullptr;
         if (why != nullptr) {
-            std::fprintf(stderr, "strata generate: WARNING: --batch-mtp is off: %s\n", why);
+            std::fprintf(stderr, "dacan generate: WARNING: --batch-mtp is off: %s\n", why);
             batch_mtp = false;
         }
     }
-    std::vector<std::vector<std::unique_ptr<strata::core::SessionState>>> bslot_ss;
+    std::vector<std::vector<std::unique_ptr<dacan::core::SessionState>>> bslot_ss;
     if (o.batch != 0) {
-        const int cap = strata::kernels::kVerifyMaxT;
+        const int cap = dacan::kernels::kVerifyMaxT;
         const char* off = !o.serve ? "it needs --serve" : o.batch < 2 ? "it needs 2 or more slots"
                         : split_same ? "it needs each stage of a layer split on its own GPU" : nullptr;
         if (off != nullptr) {
-            std::fprintf(stderr, "strata generate: WARNING: --batch %d is off: %s\n", o.batch, off);
+            std::fprintf(stderr, "dacan generate: WARNING: --batch %d is off: %s\n", o.batch, off);
             o.batch = 0;
         } else if (o.batch > cap && !batch_mtp) {
-            std::fprintf(stderr, "strata generate: WARNING: --batch %d: a batch window holds at most %d rows, so %d "
+            std::fprintf(stderr, "dacan generate: WARNING: --batch %d: a batch window holds at most %d rows, so %d "
                                  "slots\n", o.batch, cap, cap);
             o.batch = cap;
         }
     }
     if (o.batch > 0 && o.batch_groups > 1 && (stages.empty() || o.batch % o.batch_groups != 0)) {
-        std::fprintf(stderr, "strata generate: WARNING: --batch-groups %d needs a layer split and to divide --batch %d; "
+        std::fprintf(stderr, "dacan generate: WARNING: --batch-groups %d needs a layer split and to divide --batch %d; "
                              "one group\n", o.batch_groups, o.batch);
         o.batch_groups = 1;
     }
@@ -3897,16 +3897,16 @@ int main(int argc, char **argv) try {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
             const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
             const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : -1) : stages[k - 1]->le;
-            const strata::core::OnDevice on_k(dev);
-            const uint64_t bytes = strata::core::session_bytes(g, o.max_context, K, lo, hi);
+            const dacan::core::OnDevice on_k(dev);
+            const uint64_t bytes = dacan::core::session_bytes(g, o.max_context, K, lo, hi);
             if (k == 0) bytes0 = bytes;
             for (int b = 0; b < fit; ++b) {
-                auto u = std::make_unique<strata::core::SessionState>();
+                auto u = std::make_unique<dacan::core::SessionState>();
                 void* buf = nullptr;
                 if (DPCT_CHECK_ERROR(buf = (void *)sycl::malloc_device(
                                          bytes, dpct::get_in_order_queue())) !=
                         0 ||
-                    strata::core::session_init(g, o.max_context, K, buf, *u, lo,
+                    dacan::core::session_init(g, o.max_context, K, buf, *u, lo,
                                                hi) == 0) {
                     /*
                     DPCT1026: The call to cudaGetLastError was removed
@@ -3922,13 +3922,13 @@ int main(int argc, char **argv) try {
                     code.
                     */
                     dpct::get_current_device().get_memory_info(fb, tb);
-                    std::fprintf(stderr, "strata generate: WARNING: --batch %d: slot %d's session does not fit on CUDA%d "
+                    std::fprintf(stderr, "dacan generate: WARNING: --batch %d: slot %d's session does not fit on CUDA%d "
                                          "(%.2f GiB each, %.2f GiB free); %d slot%s\n", o.batch, b, dev,
                                  (double) bytes / 1073741824.0, (double) fb / 1073741824.0, b, b == 1 ? "" : "s");
                     fit = b;
                     break;
                 }
-                strata::core::session_zero(*u, g, nullptr, nullptr);
+                dacan::core::session_zero(*u, g, nullptr, nullptr);
                 bslot_ss[k].push_back(std::move(u));
             }
             dpct::get_current_device().queues_wait_and_throw();
@@ -3939,12 +3939,12 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(fb, tb);
-            std::fprintf(stderr, "strata generate: --batch: %d slot sessions on CUDA%d (%.2f GiB each); %.2f GiB free\n",
+            std::fprintf(stderr, "dacan generate: --batch: %d slot sessions on CUDA%d (%.2f GiB each); %.2f GiB free\n",
                          (int) bslot_ss[k].size(), dev, (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
         }
         for (auto& v : bslot_ss) if ((int) v.size() > fit) v.resize((size_t) fit);   // the same count on every stage
         if (fit < 2) {
-            std::fprintf(stderr, "strata generate: WARNING: --batch is off: not two slot sessions fit (a smaller "
+            std::fprintf(stderr, "dacan generate: WARNING: --batch is off: not two slot sessions fit (a smaller "
                                  "--max-context or KV streaming, --kv-resident, makes them smaller)\n");
             bslot_ss.clear();
             o.batch = 0;
@@ -3952,7 +3952,7 @@ int main(int argc, char **argv) try {
             o.batch = fit;
             if (o.batch_groups > 1 && o.batch % o.batch_groups != 0) o.batch_groups = 1;
             // the sessions' VRAM is the expert cache's: say what it costs (docs/BATCHING.md has the measured trade)
-            std::fprintf(stderr, "strata generate: --batch %d: the slot sessions take %.2f GiB of VRAM on CUDA0 that the "
+            std::fprintf(stderr, "dacan generate: --batch %d: the slot sessions take %.2f GiB of VRAM on CUDA0 that the "
                                  "expert cache would otherwise hold\n", o.batch,
                          (double) bytes0 * o.batch / 1073741824.0);
         }
@@ -3960,14 +3960,14 @@ int main(int argc, char **argv) try {
 
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts.
     // In particular WDDM can refuse the draft weights after mapping tens of GiB of host pages.
-    strata::core::MtpDrafter mtp;
+    dacan::core::MtpDrafter mtp;
     // the draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the batch
     // slots' draft-KV copies use this one too
-    static const strata::core::ModelGeometry draft_geometry{};
-    std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;
+    static const dacan::core::ModelGeometry draft_geometry{};
+    std::vector<std::unique_ptr<dacan::core::MtpDrafter>> slot_mtp;
     if (!o.mtp.empty()) {
         if (o.spec < 2) {
-            std::fprintf(stderr, "strata generate: --mtp is ignored without --spec T (T >= 2)\n");
+            std::fprintf(stderr, "dacan generate: --mtp is ignored without --spec T (T >= 2)\n");
             o.mtp.clear();
         }
         if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
@@ -3977,18 +3977,18 @@ int main(int argc, char **argv) try {
         // the draft layer is the canonical model's MTP head (512 experts) even when the target is pruned,
         // so it always sees the canonical geometry; `static` because MtpDrafter keeps a reference
         // with a layer split across GPUs the drafter reads the last stage's residual: it lives on that device
-        const strata::core::OnDevice on_mtp(last_st ? last_st->dev : -1);
+        const dacan::core::OnDevice on_mtp(last_st ? last_st->dev : -1);
         // --pipeline-windows 2: 8 rows (the chain runs on past the window in flight: its drafts, its bonus token and
         // the next window's drafts), and the round/step graphs carry the forcing kernel
-        const int mtp_t = o.pipeline_windows >= 2 ? strata::kernels::kVerifyMaxT : o.spec;
+        const int mtp_t = o.pipeline_windows >= 2 ? dacan::kernels::kVerifyMaxT : o.spec;
         if (o.pipeline_windows >= 2) mtp.set_force_capture(true);
-        if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "strata generate: %s%s\n", err.c_str(), vram_free_note().c_str()); return 1; }
+        if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "dacan generate: %s%s\n", err.c_str(), vram_free_note().c_str()); return 1; }
         mtp.set_ple_session(&ss);
         if (batch_mtp) {
             for (int b = 0; b < o.batch; ++b) {
-                auto d = std::make_unique<strata::core::MtpDrafter>();
+                auto d = std::make_unique<dacan::core::MtpDrafter>();
                 if (!d->load(o.mtp, draft_geometry, *bslot_ss[0][(size_t) b], o.spec, err, o.mtp_window, &mtp)) {
-                    std::fprintf(stderr, "strata generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
+                    std::fprintf(stderr, "dacan generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
                     return 1;
                 }
@@ -4004,17 +4004,17 @@ int main(int argc, char **argv) try {
     // good at its first verify window.  Loaded first, the cache is sized around it.  #620: and before the expert
     // arena registers tens of GiB of host pages, like the drafter above - WDDM then refused the head's cudaMalloc on
     // a 16 GB card with the desktop on the iGPU ("native head upload: out of memory" with GiBs free).
-    const strata::core::WeightRef* wo = wt.find("output.weight");
-    if (wo == nullptr) { std::fprintf(stderr, "strata generate: output.weight is missing\n"); return 1; }
+    const dacan::core::WeightRef* wo = wt.find("output.weight");
+    if (wo == nullptr) { std::fprintf(stderr, "dacan generate: output.weight is missing\n"); return 1; }
     const int64_t n_vocab = wo->ne1;
-    strata::core::NativeHead native_head;
+    dacan::core::NativeHead native_head;
     if (!o.native_head_gguf.empty() && !multi_gpu) {   // a layer split's head is on its last stage
         const auto head_t0 = std::chrono::steady_clock::now();
         if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err)) {
-            std::fprintf(stderr, "strata generate: %s%s\n", err.c_str(), vram_free_note().c_str());
+            std::fprintf(stderr, "dacan generate: %s%s\n", err.c_str(), vram_free_note().c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: experimental native Q5_K head, %llu bytes, in %.1f s\n",
+        std::fprintf(stderr, "dacan generate: experimental native Q5_K head, %llu bytes, in %.1f s\n",
                      (unsigned long long) native_head.weight_bytes(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - head_t0).count());
     }
@@ -4029,18 +4029,18 @@ int main(int argc, char **argv) try {
         You need to rewrite this code.
         */
         (void)0;
-        std::fprintf(stderr, "strata generate: the logits buffer failed%s\n", vram_free_note().c_str());
+        std::fprintf(stderr, "dacan generate: the logits buffer failed%s\n", vram_free_note().c_str());
         return 1;
     }
     // Create the additional contexts after MTP has secured CUDA0 memory, but
     // before the host arena maps its expert pages into their address spaces.
     for (int r = 1; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote) {
         double free_gib = 0;
-        if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (!dacan::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+        std::fprintf(stderr, "dacan generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
                      remote_dev[r], free_gib);
     }
 
@@ -4064,7 +4064,7 @@ int main(int argc, char **argv) try {
     // The earlier "the arena does not fit" conclusion was WRONG and is worth recording: the failure was a stale
     // CUDA error left set by the failed `cudaHostRegister` and read later by `gr_read`'s launch check.  See the
     // note in `pinned.cu`.
-    strata::core::FileExpertSource src;
+    dacan::core::FileExpertSource src;
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
         // otherwise, after the whole expert arena has loaded) - before the arena starts loading
         int dev = 0;
@@ -4080,31 +4080,31 @@ int main(int argc, char **argv) try {
         if (!named) 0;
         const char *name =
             named && p.get_name()[0] ? p.get_name() : "(an unnamed GPU)";
-#if defined(STRATA_USE_HIP)
-        std::fprintf(stderr, "strata generate: GPU %d: %s (%s)\n", dev, name, named ? p.gcnArchName : "?");
+#if defined(DACAN_USE_HIP)
+        std::fprintf(stderr, "dacan generate: GPU %d: %s (%s)\n", dev, name, named ? p.gcnArchName : "?");
 #if defined(_WIN32)
         // #468 #461: which HIP runtime was loaded - the bundled one beside the exe, or an AMD driver's System32 copy
         if (HMODULE h = GetModuleHandleA("amdhip64_7.dll")) {
             char path[MAX_PATH] = {};
             if (GetModuleFileNameA(h, path, MAX_PATH) > 0)
-                std::fprintf(stderr, "strata generate: HIP runtime %s\n", path);
+                std::fprintf(stderr, "dacan generate: HIP runtime %s\n", path);
         }
 #endif
 #else
         std::fprintf(
-            stderr, "strata generate: GPU %d: %s, compute capability %d.%d%s\n",
+            stderr, "dacan generate: GPU %d: %s, compute capability %d.%d%s\n",
             dev, name,
             /*
             DPCT1005: The SYCL device version is different from CUDA
             Compute Compatibility. You may need to rewrite this code.
             */
-            strata::cc_major_of(p.get_major_version()),
-            strata::cc_minor_of(p.get_minor_version()),
-            strata::emulated_cc()
-                ? " (STRATA_EMULATE_CC: a test mode, the card is emulated)"
+            dacan::cc_major_of(p.get_major_version()),
+            dacan::cc_minor_of(p.get_minor_version()),
+            dacan::emulated_cc()
+                ? " (DACAN_EMULATE_CC: a test mode, the card is emulated)"
                 : "");
 #if 0 // the SYCL port has no CUDA runtime to mismatch (#542): dpct::get_major_version is the device version
-#if !defined(STRATA_HIP_GFX906) // a CUDA toolkit mismatch; the gfx906 HIP build
+#if !defined(DACAN_HIP_GFX906) // a CUDA toolkit mismatch; the gfx906 HIP build
                                 // has no DPCT_COMPAT_RT_VERSION
         {   // #542: a build whose libcudart is older than its headers (a CUDA 13 kit with a dangling libcudart.so that
             // CMake resolved to the system's CUDA 12 one) reads cudaDeviceProp shifted - silently, and slowly
@@ -4118,7 +4118,7 @@ int main(int argc, char **argv) try {
                 rt / 1000 != DPCT_COMPAT_RT_VERSION / 1000)
                 std::fprintf(
                     stderr,
-                    "strata generate: WARNING: this engine was compiled with "
+                    "dacan generate: WARNING: this engine was compiled with "
                     "CUDA %d.%d headers but "
                     "loaded a CUDA %d.%d runtime (libcudart): GPU properties "
                     "can read wrong and some "
@@ -4132,11 +4132,11 @@ int main(int argc, char **argv) try {
 #endif
 #endif // #if 0
 #endif
-        const std::string e = strata::core::device_code_error();
+        const std::string e = dacan::core::device_code_error();
         if (!e.empty()) {
             std::fprintf(
                 stderr,
-                "strata generate: this engine has no code for %s (sm_%d%d): %s "
+                "dacan generate: this engine has no code for %s (sm_%d%d): %s "
                 "- rebuild it for this "
                 /*
                 DPCT1005: The SYCL device version is different from CUDA
@@ -4147,22 +4147,22 @@ int main(int argc, char **argv) try {
             return 1;
         }
     }
-    strata::core::ArenaExpertSource arena_src;
-    strata::core::GgufExpertSource gguf_src;
-    strata::core::ExpertSource* srcp = nullptr;
+    dacan::core::ArenaExpertSource arena_src;
+    dacan::core::GgufExpertSource gguf_src;
+    dacan::core::ExpertSource* srcp = nullptr;
     if (o.stream_experts && !o.mmap_experts) {
         // the SYCL port: a card that holds every expert needs no host copy of them, and a 23 GiB machine cannot
         // hold one. The profile fill reads each blob once from the shard; nothing reads from here afterwards
         // unless a slot is lent to the prefill and refilled (the experts no slot holds: the pinned host mirror).
         if (!native_pack || o.native_preset.empty()) {
-            std::fprintf(stderr, "strata generate: --stream-experts needs a native (IQ) pack and --native SHARD1\n");
+            std::fprintf(stderr, "dacan generate: --stream-experts needs a native (IQ) pack and --native SHARD1\n");
             return 2;
         }
         if (!gguf_src.open(o.native_preset, g.n_layers, g.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: experts streamed from the GGUF on demand (--stream-experts): no host "
+        std::fprintf(stderr, "dacan generate: experts streamed from the GGUF on demand (--stream-experts): no host "
                              "arena; every expert must fit the VRAM cache\n");
         srcp = &gguf_src;
     } else if (o.mmap_experts) {
@@ -4173,28 +4173,28 @@ int main(int argc, char **argv) try {
         // CS-T: a native pack without experts.bin maps the model's GGUF shards instead (native_experts.txt's spans,
         // checked against the files first) - no 30-77 GB copy of the experts on the disk
         src.set_gguf(o.native_preset);
-        if (const char* v = std::getenv("STRATA_FETCH_THREADS"); v != nullptr && std::atoi(v) > 0)
+        if (const char* v = std::getenv("DACAN_FETCH_THREADS"); v != nullptr && std::atoi(v) > 0)
             src.set_fetch_threads(std::atoi(v));
         if (!src.open(o.pack, g.n_layers, g.n_expert, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: experts via mmap (--mmap-experts; %s)\n",
+        std::fprintf(stderr, "dacan generate: experts via mmap (--mmap-experts; %s)\n",
                      src.gguf_mode() ? "the GGUF shards in place, no experts.bin" : "the A/B arm of R2.1");
         // #286: with a RAM budget the hottest experts live in it, and the rest are read from the drive unbuffered
         // when the file cache could not keep them beside the budget anyway (a 32 GB PC) - the mapped reads' page
         // faults are small requests on the critical path, and their pages take the RAM the budget was sized for
         // #773: without a RAM budget there is no RAM copy and the file cache IS the expert tier (measured on a
         // 32 GB, 2 x 16 GB rig: forcing unbuffered reads there re-read 163-629 GB from the drive and halved the
-        // speed), so STRATA_UNBUFFERED_LOAD=1 is not honoured in that mode
+        // speed), so DACAN_UNBUFFERED_LOAD=1 is not honoured in that mode
         if (o.resident_budget > 0) {
             std::string why;
             const bool ub = src.set_unbuffered(o.resident_budget, why);
-            std::fprintf(stderr, "strata generate: the file tier reads %s (%s)\n",
+            std::fprintf(stderr, "dacan generate: the file tier reads %s (%s)\n",
                          ub ? "unbuffered" : "through the file cache", why.c_str());
-        } else if (const char* env = std::getenv("STRATA_UNBUFFERED_LOAD"); env != nullptr && env[0] != '\0' &&
+        } else if (const char* env = std::getenv("DACAN_UNBUFFERED_LOAD"); env != nullptr && env[0] != '\0' &&
                    env[0] != '0') {
-            std::fprintf(stderr, "strata generate: the file tier reads through the file cache (STRATA_UNBUFFERED_LOAD=%s "
+            std::fprintf(stderr, "dacan generate: the file tier reads through the file cache (DACAN_UNBUFFERED_LOAD=%s "
                                  "ignored: without --resident-budget-gib the file cache holds the experts)\n", env);
         }
         srcp = &src;
@@ -4204,26 +4204,26 @@ int main(int argc, char **argv) try {
         // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
         // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
         // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
-        // such limit, so there the whole arena is pinned (#253).  STRATA_ARENA_PIN_GIB overrides both ways.
-        const int pin_env = strata::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
+        // such limit, so there the whole arena is pinned (#253).  DACAN_ARENA_PIN_GIB overrides both ways.
+        const int pin_env = dacan::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
         const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
         const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
         if (pin_env >= 0)
-            std::fprintf(stderr, "strata generate: STRATA_ARENA_PIN_GIB=%d: %s\n", pin_env,
+            std::fprintf(stderr, "dacan generate: DACAN_ARENA_PIN_GIB=%d: %s\n", pin_env,
                          pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
         else if (pin_wddm_cap)
-            std::fprintf(stderr, "strata generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
-                                 "(STRATA_ARENA_PIN_GIB changes it)\n");
+            std::fprintf(stderr, "dacan generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
+                                 "(DACAN_ARENA_PIN_GIB changes it)\n");
         if (!arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
                             o.shared_expert_arena)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
-            std::fprintf(stderr, "strata generate: WARNING: %s\n", arena_src.ram_warning().c_str());
-        std::fprintf(stderr, "strata generate: expert arena: %s\n", arena_src.note().c_str());
-        std::fprintf(stderr, "strata generate: loaded %.2f GiB at %.2f GiB/s\n",
-                     (double) strata::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
+            std::fprintf(stderr, "dacan generate: WARNING: %s\n", arena_src.ram_warning().c_str());
+        std::fprintf(stderr, "dacan generate: expert arena: %s\n", arena_src.note().c_str());
+        std::fprintf(stderr, "dacan generate: loaded %.2f GiB at %.2f GiB/s\n",
+                     (double) dacan::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
                      arena_src.load_gib_per_second());
         // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
         // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
@@ -4233,8 +4233,8 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
         if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
             std::fprintf(stderr,
-                         "strata generate: hint: ~24x below what this hardware streams from a normal "
-                         "launch. If Strata is started by Task Scheduler or a service, register the task "
+                         "dacan generate: hint: ~24x below what this hardware streams from a normal "
+                         "launch. If DACAN is started by Task Scheduler or a service, register the task "
                          "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
                          "defaults (Below normal + a least-privilege token) throttle the load. See "
                          "docs/DETAILS.md ('Running it at startup').\n");
@@ -4242,29 +4242,29 @@ int main(int argc, char **argv) try {
 #endif
         srcp = &arena_src;
     }
-    strata::kernels::cpu::ExpertPool pool(o.pool_workers, /*pin=*/true, /*host_works=*/!o.no_host_worker, o.pool_affinity);
-    if (pool.is_hybrid() && pool.affinity() != strata::kernels::cpu::PoolAffinity::All) {
-        const char* aff_str = pool.affinity() == strata::kernels::cpu::PoolAffinity::PCores ? "p-cores" :
-                              pool.affinity() == strata::kernels::cpu::PoolAffinity::All ? "all" : "auto";
-        std::fprintf(stderr, "strata generate: hybrid CPU detected (%d P-cores / %d threads, %d E-cores), pool workers: %d, affinity: %s\n",
+    dacan::kernels::cpu::ExpertPool pool(o.pool_workers, /*pin=*/true, /*host_works=*/!o.no_host_worker, o.pool_affinity);
+    if (pool.is_hybrid() && pool.affinity() != dacan::kernels::cpu::PoolAffinity::All) {
+        const char* aff_str = pool.affinity() == dacan::kernels::cpu::PoolAffinity::PCores ? "p-cores" :
+                              pool.affinity() == dacan::kernels::cpu::PoolAffinity::All ? "all" : "auto";
+        std::fprintf(stderr, "dacan generate: hybrid CPU detected (%d P-cores / %d threads, %d E-cores), pool workers: %d, affinity: %s\n",
                      pool.p_cores(), pool.p_threads(), pool.e_cores(), pool.workers(), aff_str);
     }
     {   // where the threads run (--host-core)
-        const strata::kernels::cpu::CpuTopology ht = strata::kernels::cpu::detect_cpu_topology(true, o.pool_affinity);
+        const dacan::kernels::cpu::CpuTopology ht = dacan::kernels::cpu::detect_cpu_topology(true, o.pool_affinity);
         std::string on;
         for (int i = 0; i < pool.workers() && i < (int) ht.worker_cores.size(); ++i)
             on += (i > 0 ? "," : "") + std::to_string(ht.worker_cores[(size_t) i]);
-        std::fprintf(stderr, "strata generate: %d pool workers on logical processors %s, the host thread on %d%s "
+        std::fprintf(stderr, "dacan generate: %d pool workers on logical processors %s, the host thread on %d%s "
                              "(--host-core %s)\n", pool.workers(), on.c_str(), ht.host_core,
                      pool.host_works() ? " (draining too)" : "",
-                     strata::kernels::cpu::host_core_setting() == strata::kernels::cpu::HostCore::Last ? "last" : "first");
+                     dacan::kernels::cpu::host_core_setting() == dacan::kernels::cpu::HostCore::Last ? "last" : "first");
     }
-    if (o.no_ple_prefetch) strata::kernels::ple_prefetch_enable(false);
+    if (o.no_ple_prefetch) dacan::kernels::ple_prefetch_enable(false);
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
     mem_mark("the weights, the session and the drafter");
-    strata::core::ExpertCache xcache;
+    dacan::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     const bool auto_cache = o.expert_cache < 0;
     bool reserve_adapted = false;   // #496: the auto sizing lowered the reserve so a small card's cache fits
@@ -4272,25 +4272,25 @@ int main(int argc, char **argv) try {
     const int64_t pipe_first = o.pipeline_windows <= 0 ? 0
         : (kPipeWindowMib << 20) + (o.pipeline_windows >= 2 ? 2 * (int64_t) gdn_snapshot_bytes(ss) : 0);
     if (pipe_first > 0)
-        std::fprintf(stderr, "strata generate: --pipeline-windows %d: %lld MiB of CUDA0 kept out of the expert cache "
+        std::fprintf(stderr, "dacan generate: --pipeline-windows %d: %lld MiB of CUDA0 kept out of the expert cache "
                              "(the second verifier%s)\n", o.pipeline_windows, (long long) (pipe_first >> 20),
                      o.pipeline_windows >= 2 ? ", the GDN snapshots" : "");
     // The MiB the prompt path's OWN buffers (no loan) take, which the cache sizing leaves out.  0.1.39's rule is
-    // 160 + chunk * 680 / 1024 (~16 GiB at 24576 against ~2.4 GiB really allocated); STRATA_OWNED_PRICE=exact prices the
+    // 160 + chunk * 680 / 1024 (~16 GiB at 24576 against ~2.4 GiB really allocated); DACAN_OWNED_PRICE=exact prices the
     // real allocation instead (Prefill::bytes_needed_owned: 2 MiB pages, the ring in one piece, as PR #796 measured)
     // and gives that cache the difference.  A recommendation to try, so it is not the default.
     auto owned_prefill_mib = [&]() -> int64_t {
         if (!(o.prefill_chunk > 0 && !pf_borrow)) return 0;
-        static const bool exact = [] { const char* v = std::getenv("STRATA_OWNED_PRICE"); return v != nullptr && std::string(v) == "exact"; }();
+        static const bool exact = [] { const char* v = std::getenv("DACAN_OWNED_PRICE"); return v != nullptr && std::string(v) == "exact"; }();
         if (!exact) return 160 + (o.prefill_chunk * 680) / 1024;
-        const int64_t mib = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, o.prefill_chunk) + (1 << 20) - 1) >> 20;
-        std::fprintf(stderr, "strata generate: STRATA_OWNED_PRICE=exact: the prompt path's own buffers for a %lld-token chunk: %lld MiB (the 0.1.39 rule: %lld MiB)\n",
+        const int64_t mib = ((int64_t) dacan::prefill::Prefill::bytes_needed_owned(g, ss, o.prefill_chunk) + (1 << 20) - 1) >> 20;
+        std::fprintf(stderr, "dacan generate: DACAN_OWNED_PRICE=exact: the prompt path's own buffers for a %lld-token chunk: %lld MiB (the 0.1.39 rule: %lld MiB)\n",
                      (long long) o.prefill_chunk, (long long) mib, (long long) (160 + (o.prefill_chunk * 680) / 1024));
         return mib + 64;   // a margin for the allocator
     };
     if (o.expert_cache < 0) {
         size_t free_b = 0, total_b = 0;
-        free_b = strata::core::device_free_bytes(); (void) total_b;
+        free_b = dacan::core::device_free_bytes(); (void) total_b;
         // Plan v0.3 P5: the batched prompt path's chunk buffers are allocated later, so they are reserved here -
         // under WDDM an over-subscribed allocation does not fail, it pages to system memory and crawls.
         // (with borrowing - the default with a profile - the prompt path lends cache slots instead; `pf_borrow` is
@@ -4303,11 +4303,11 @@ int main(int argc, char **argv) try {
         for (const auto& d : slot_mtp)
             mtp_bind += (int64_t) d->bind_bytes(native_head.row_bytes(), n_vocab);
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
-        const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        const int64_t blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
         int64_t slots = ((int64_t) free_b - reserve) / blob;
         if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
         o.expert_cache = (int) std::max<int64_t>(slots, 0);
-        std::fprintf(stderr, "strata generate: expert cache auto: %.2f GiB free, %d MiB reserved (+%lld MiB for the "
+        std::fprintf(stderr, "dacan generate: expert cache auto: %.2f GiB free, %d MiB reserved (+%lld MiB for the "
                              "draft head) -> %d slots\n",
                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (mtp_bind >> 20), o.expert_cache);
         // #496: the verify window cannot start without a cache (#174), and a cache too small to lend the prompt path
@@ -4322,7 +4322,7 @@ int main(int argc, char **argv) try {
         // before.
         constexpr int kSmallReserveMib = 300;
         const int64_t min_slots = (o.prefill_chunk > 0 && pf_borrow)
-            ? ((int64_t) strata::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + 128 : 1;
+            ? ((int64_t) dacan::prefill::Prefill::bytes_needed(g, ss, 256) + blob - 1) / blob + 128 : 1;
         if (o.expert_cache < min_slots && !o.vram_reserve_given && o.vram_reserve_mib > kSmallReserveMib) {
             // the largest reserve (in MiB) that still leaves min_slots
             const int64_t fit_mib = ((int64_t) free_b - mtp_bind - pipe_first - min_slots * blob) / (1 << 20) - prefill_mib;
@@ -4330,7 +4330,7 @@ int main(int argc, char **argv) try {
                 const int r = (int) std::min<int64_t>(fit_mib, o.vram_reserve_mib);
                 int64_t s2 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob;
                 if (!profile.empty()) s2 = std::min<int64_t>(s2, (int64_t) profile.size());
-                std::fprintf(stderr, "strata generate: expert cache auto: the %d MiB reserve leaves too few slots on "
+                std::fprintf(stderr, "dacan generate: expert cache auto: the %d MiB reserve leaves too few slots on "
                                      "this card (a working cache needs %lld): a %d MiB reserve instead -> %lld slots\n",
                              o.vram_reserve_mib, (long long) min_slots, r, (long long) s2);
                 o.vram_reserve_mib = r;
@@ -4345,13 +4345,13 @@ int main(int argc, char **argv) try {
             const int64_t need_b = (((int64_t) at_reserve + prefill_mib) << 20) + mtp_bind + pipe_first + min_slots * blob;
             const int64_t short_mib = std::max<int64_t>(1, (need_b - (int64_t) free_b + (1 << 20) - 1) >> 20);
             const int64_t session_mib =
-                (int64_t) (strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20);
+                (int64_t) (dacan::core::session_bytes(g, o.max_context, K, 0, g.n_layers) >> 20);
             const std::string reserve_tip =
                 o.vram_reserve_given && o.vram_reserve_mib > kSmallReserveMib
                     ? ", a smaller --vram-reserve-mib (" + std::to_string(o.vram_reserve_mib) + " now; " +
                           std::to_string(kSmallReserveMib) + " is enough on a small card)"
                     : std::string();
-            std::fprintf(stderr, "strata generate: no VRAM is left for the expert cache: it needs at least %lld slots "
+            std::fprintf(stderr, "dacan generate: no VRAM is left for the expert cache: it needs at least %lld slots "
                                  "(%lld MiB), about %lld MiB more than this card has free. To make room: a smaller "
                                  "--max-context (the session, mostly its KV cache, takes %lld MiB at %lld tokens), "
                                  "--kv q4_0, the English draft subset (setup --draft-vocab en; the draft head takes "
@@ -4365,13 +4365,13 @@ int main(int argc, char **argv) try {
         // fails with "device buffers ... do not fit" (with borrowing - the default with a profile - the path lends
         // slots instead and `prefill_mib` is 0, so only the reserve is checked)
         size_t free_b = 0, total_b = 0;
-        free_b = strata::core::device_free_bytes(); (void) total_b;
+        free_b = dacan::core::device_free_bytes(); (void) total_b;
         const int64_t prefill_mib = owned_prefill_mib();
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + pipe_first;
-        const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) strata::kernels::cpu::expert_layout().max_blob, 0);
+        const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) dacan::kernels::cpu::expert_layout().max_blob, 0);
         if (o.expert_cache > fit) {
             // a WARNING that names the knob: the user asked for this size, and gets fewer slots
-            std::fprintf(stderr, "strata generate: WARNING: layer split: --expert-cache %d leaves no room for the "
+            std::fprintf(stderr, "dacan generate: WARNING: layer split: --expert-cache %d leaves no room for the "
                                  "prompt path's buffers (%lld MiB) and the %d MiB reserve on CUDA0: %lld slots instead "
                                  "(a smaller --vram-reserve-mib leaves more of them)\n", o.expert_cache,
                          (long long) prefill_mib, o.vram_reserve_mib, (long long) fit);
@@ -4394,7 +4394,7 @@ int main(int argc, char **argv) try {
         runtimes. You may need to adjust the code.
         */
         dpct::get_current_device().get_memory_info(free_b, total_b);
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
         const uint64_t budget = (uint64_t) asked * lay.max_blob;
         size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
@@ -4412,15 +4412,15 @@ int main(int argc, char **argv) try {
                 for (int64_t s = 0; s < q; ++s) sized_slots.push_back(b);
             }
             o.expert_cache = (int) sized_slots.size();
-            std::fprintf(stderr, "strata generate: per-layer slots use each layer's blob: %d uniform slots "
+            std::fprintf(stderr, "dacan generate: per-layer slots use each layer's blob: %d uniform slots "
                                  "(%.2f GiB) -> %d slots, %lld per layer (%.2f GiB)\n",
                          asked, (double) budget / 1073741824.0, o.expert_cache, (long long) q,
                          (double) ((uint64_t) q * per_layer_bytes) / 1073741824.0);
         }
     } else if (native_pack && o.expert_cache > 0 && !profile.empty()) {
         size_t free_b = 0, total_b = 0;
-        free_b = strata::core::device_free_bytes(); (void) total_b;
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        free_b = dacan::core::device_free_bytes(); (void) total_b;
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         const uint64_t budget = (uint64_t) o.expert_cache * lay.max_blob;   // what the uniform sizing granted
         uint64_t used = 0;
         const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
@@ -4435,7 +4435,7 @@ int main(int argc, char **argv) try {
         // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
         // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
         if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
-            std::fprintf(stderr, "strata generate: WARNING: --expert-cache %d is more than the %zu pairs of the profile %s: "
+            std::fprintf(stderr, "dacan generate: WARNING: --expert-cache %d is more than the %zu pairs of the profile %s: "
                                  "%zu slots (the profile is the ceiling on a native pack; a profile that ranks every "
                                  "(layer, expert) pair lifts it - tools/make_profile.py)\n", o.expert_cache,
                          profile.size(), o.expert_profile.c_str(), profile.size());
@@ -4449,11 +4449,11 @@ int main(int argc, char **argv) try {
                         : std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(),
                                       [](int n) { return n > 0; }) ? "the helper caches on other GPUs"
                         : o.vram_segment_mib < 64 ? "--vram-segment-mib is below 64" : nullptr;
-#if defined(STRATA_USE_HIP)
+#if defined(DACAN_USE_HIP)
         if (why == nullptr) why = "it is NVIDIA-only for now";
 #endif
         if (why != nullptr) {
-            std::fprintf(stderr, "strata generate: --vram-elastic is off: %s\n", why);
+            std::fprintf(stderr, "dacan generate: --vram-elastic is off: %s\n", why);
             o.vram_elastic = false;
         } else {
             xcache.set_segment_bytes(o.vram_segment_mib << 20);
@@ -4465,7 +4465,7 @@ int main(int argc, char **argv) try {
             if (keep_bytes <= 0) { o.expert_cache = 0; sized_slots.clear(); return false; }
             if (per_layer_bytes > 0) {
                 // Cutting the list short would put one layer's blob in the next layer's range.
-                const auto& lay = strata::kernels::cpu::expert_layout();
+                const auto& lay = dacan::kernels::cpu::expert_layout();
                 int64_t q = keep_bytes / (int64_t) per_layer_bytes;
                 if (q > g.n_expert) q = g.n_expert;
                 sized_slots.clear();
@@ -4485,13 +4485,13 @@ int main(int argc, char **argv) try {
                 sized_slots.resize(keep);
                 o.expert_cache = (int) keep;
             } else {
-                o.expert_cache = (int) (keep_bytes / (int64_t) strata::kernels::cpu::expert_layout().max_blob);
+                o.expert_cache = (int) (keep_bytes / (int64_t) dacan::kernels::cpu::expert_layout().max_blob);
             }
             if (o.expert_cache <= 0) { o.expert_cache = 0; sized_slots.clear(); return false; }
             return true;
         };
         auto cache_bytes = [&]() -> int64_t {
-            if (sized_slots.empty()) return (int64_t) o.expert_cache * (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+            if (sized_slots.empty()) return (int64_t) o.expert_cache * (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
             int64_t b = 0;
             for (const int64_t s : sized_slots) b += (s + 255) / 256 * 256;
             return b;
@@ -4501,18 +4501,18 @@ int main(int argc, char **argv) try {
         // high.  A cache sized from it filled the card to 0 MiB, the driver then paged, and a request that needed a
         // page back while the verify graph spun on a host flag never finished.  So the slots are zeroed and the
         // free figure read again; while it is short of the reserve the cache is reopened smaller.
-        // STRATA_TEST_CACHE_FAIL=N: the first N opens fail as an out-of-commit cudaMalloc does (tests the retry)
-        int fake_fails = std::getenv("STRATA_TEST_CACHE_FAIL") ? std::atoi(std::getenv("STRATA_TEST_CACHE_FAIL")) : 0;
+        // DACAN_TEST_CACHE_FAIL=N: the first N opens fail as an out-of-commit cudaMalloc does (tests the retry)
+        int fake_fails = std::getenv("DACAN_TEST_CACHE_FAIL") ? std::atoi(std::getenv("DACAN_TEST_CACHE_FAIL")) : 0;
         int failed = 0;
         int zero_reads = 0;
         for (int attempt = 0;; ++attempt) {
             bool ok = false;
             if (fake_fails > 0) {
                 --fake_fails;
-                err = "ExpertCache: cudaMalloc failed: out of memory (STRATA_TEST_CACHE_FAIL)";
+                err = "ExpertCache: cudaMalloc failed: out of memory (DACAN_TEST_CACHE_FAIL)";
             } else {
                 ok = sized_slots.empty()
-                    ? xcache.open(o.expert_cache, g.n_layers, g.n_expert, (int64_t) strata::kernels::cpu::expert_layout().max_blob, err)
+                    ? xcache.open(o.expert_cache, g.n_layers, g.n_expert, (int64_t) dacan::kernels::cpu::expert_layout().max_blob, err)
                     : xcache.open_sized(sized_slots, g.n_layers, g.n_expert, err);
             }
             if (!ok) {
@@ -4529,23 +4529,23 @@ int main(int argc, char **argv) try {
 #endif
                 if (auto_cache && failed < 8 && shrink_to(cache_bytes() / 4 * 3)) {
                     ++failed;
-                    std::fprintf(stderr, "strata generate: %s%s; trying a smaller expert cache: %d slots\n", err.c_str(),
+                    std::fprintf(stderr, "dacan generate: %s%s; trying a smaller expert cache: %d slots\n", err.c_str(),
                                  commit, o.expert_cache);
                     continue;
                 }
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
 #if defined(_WIN32)
-                std::fprintf(stderr, "strata generate: on Windows the graphics card's memory also needs room in the page "
+                std::fprintf(stderr, "dacan generate: on Windows the graphics card's memory also needs room in the page "
                                      "file: set it to \"System managed\" (System > About > Advanced system settings > "
                                      "Performance > Advanced > Virtual memory), or lower --expert-cache\n");
 #endif
                 return 1;
             }
             if (!auto_cache || attempt - failed >= 6) break;
-            if (uint8_t* slot0 = xcache.device_slot(0)) strata::big_fill_zero(dpct::get_in_order_queue(), slot0, (size_t)xcache.bytes());
+            if (uint8_t* slot0 = xcache.device_slot(0)) dacan::big_fill_zero(dpct::get_in_order_queue(), slot0, (size_t)xcache.bytes());
             dpct::get_current_device().queues_wait_and_throw();
             size_t free_b = 0, total_b = 0;
-            free_b = strata::core::device_free_bytes(); (void) total_b;
+            free_b = dacan::core::device_free_bytes(); (void) total_b;
             const int64_t want = ((int64_t) o.vram_reserve_mib << 20) + pipe_first;
             if ((int64_t) free_b >= want - (64ll << 20)) break;
             // short by (want - free); a figure of 0 only says "at least": the first two such reads give back 1 GiB
@@ -4554,18 +4554,18 @@ int main(int argc, char **argv) try {
             if (free_b < ((size_t) 16 << 20))
                 give = std::max<int64_t>(give, ++zero_reads <= 2 ? 1ll << 30 : xcache.bytes() / 4);
             const int64_t keep_bytes = xcache.bytes() - give;
-            std::fprintf(stderr, "strata generate: only %lld MiB free once the slots are written (reserve %d MiB); "
+            std::fprintf(stderr, "dacan generate: only %lld MiB free once the slots are written (reserve %d MiB); "
                                  "shrinking the expert cache\n", (long long) (free_b >> 20), o.vram_reserve_mib);
             xcache.close();
             if (!shrink_to(keep_bytes)) break;
         }
         if (failed > 0 && o.expert_cache > 0)
-            std::fprintf(stderr, "strata generate: expert cache: %d slots (%.2f GiB) after %d smaller tries - a bigger "
+            std::fprintf(stderr, "dacan generate: expert cache: %d slots (%.2f GiB) after %d smaller tries - a bigger "
                                  "page file lets it use more of the free VRAM\n",
                          o.expert_cache, (double) xcache.bytes() / 1073741824.0, failed);
     }
     if (o.expert_cache > 0) {
-        std::fprintf(stderr, "strata generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
+        std::fprintf(stderr, "dacan generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
                      (long long) xcache.slots(), xcache.gib());
         mem_mark("opening the expert cache");
         xcache.set_per_layer_admission(o.expert_cache_per_layer);
@@ -4576,7 +4576,7 @@ int main(int argc, char **argv) try {
         // forced on 2,557 tokens (bench/results/2026-09-27-cache-parity): 95-98% same top-1, and perplexity equal
         // (on - off = -0.005 +- 0.005 nats). Neither output is more correct than the other.
         std::fprintf(stderr,
-                     "strata generate: the GPU computes the experts in the cache; it rounds differently from the CPU,\n"
+                     "dacan generate: the GPU computes the experts in the cache; it rounds differently from the CPU,\n"
                      "                 so a reply can differ slightly from a run without the cache (same quality:\n"
                      "                 bench/results/2026-09-27-cache-parity).\n");
         if (o.expert_cache_per_layer) {
@@ -4595,7 +4595,7 @@ int main(int argc, char **argv) try {
     // admission finds no room and every non-profiled expert stays a CPU miss.  That is what makes the profile
     // the policy rather than a hint.
     int64_t prefilled = 0;
-    std::function<void(const char*)> verify_all_slots;   // STRATA_VERIFY_ALL_SLOTS (debug), set by the pipelined fill
+    std::function<void(const char*)> verify_all_slots;   // DACAN_VERIFY_ALL_SLOTS (debug), set by the pipelined fill
     if (!profile.empty() && srcp != nullptr) {
         // #369 (dag08): per layer, a full layer skips only its own pairs - each layer takes its hottest experts until
         // its range is full (one full layer used to end the whole fill, leaving most layers empty)
@@ -4608,27 +4608,27 @@ int main(int argc, char **argv) try {
         // slices, copied it, and waited for the copy before the next read (~18,000 experts, neither the SSD nor PCIe
         // kept busy). Here the slots are admitted first (the same profile order, so the same placement), the reads go
         // in file order by worker threads into page-locked batches, and a batch's copies run while the next batch is
-        // read. STRATA_FILL_SERIAL=1: the serial form.
-        const bool piped = srcp == &gguf_src && !per_layer && std::getenv("STRATA_FILL_SERIAL") == nullptr;
+        // read. DACAN_FILL_SERIAL=1: the serial form.
+        const bool piped = srcp == &gguf_src && !per_layer && std::getenv("DACAN_FILL_SERIAL") == nullptr;
         if (piped) {
             struct Fill { int32_t slot; int32_t l, e; };
             std::vector<Fill> fills;
             fills.reserve((size_t) want);
             for (int64_t i = 0; i < want; ++i) {
                 const int32_t slot = xcache.admit(profile[(size_t) i].first, profile[(size_t) i].second);
-                if (slot == strata::core::kNotResident) break;
+                if (slot == dacan::core::kNotResident) break;
                 fills.push_back({slot, (int32_t) profile[(size_t) i].first, (int32_t) profile[(size_t) i].second});
             }
             std::sort(fills.begin(), fills.end(), [](const Fill& a, const Fill& b) {
                 return a.l != b.l ? a.l < b.l : a.e < b.e;   // file order: each tensor read front to back
             });
-            const auto& lay = strata::kernels::cpu::expert_layout();
+            const auto& lay = dacan::kernels::cpu::expert_layout();
             constexpr size_t kBatch = 64;
             const size_t blob_cap = (size_t) lay.max_blob;
             sycl::queue& q = dpct::get_in_order_queue();
             uint8_t* pin = sycl::malloc_host<uint8_t>(2 * kBatch * blob_cap, q);
             if (pin == nullptr) {
-                std::fprintf(stderr, "strata generate: the profile fill could not pin %zu MiB\n",
+                std::fprintf(stderr, "dacan generate: the profile fill could not pin %zu MiB\n",
                              (2 * kBatch * blob_cap) >> 20);
                 return 1;
             }
@@ -4661,11 +4661,11 @@ int main(int argc, char **argv) try {
             q.wait();
             sycl::free(pin, q);
             if (!read_ok) {
-                std::fprintf(stderr, "strata generate: the profile fill could not read an expert from the GGUF\n");
+                std::fprintf(stderr, "dacan generate: the profile fill could not read an expert from the GGUF\n");
                 return 1;
             }
             prefilled = (int64_t) fills.size();
-            if (std::getenv("STRATA_VERIFY_ALL_SLOTS") != nullptr) {   // debug: every filled slot read back and compared with the GGUF
+            if (std::getenv("DACAN_VERIFY_ALL_SLOTS") != nullptr) {   // debug: every filled slot read back and compared with the GGUF
                 auto fl = std::make_shared<std::vector<Fill>>(fills);
                 verify_all_slots = [&, fl, blob_cap](const char* when) {
                     sycl::queue& vq = dpct::get_in_order_queue();
@@ -4683,7 +4683,7 @@ int main(int argc, char **argv) try {
                             size_t nd = 0, fd = nb, ld = 0;
                             for (size_t x = 0; x < nb; ++x)
                                 if (want_b[x] != got_b[x]) { ++nd; if (fd == nb) fd = x; ld = x; }
-                            if (std::getenv("STRATA_VERIFY_FIND") != nullptr && bad <= 2 && fd + 4160 < nb) {   // whose blob is the wrong data?
+                            if (std::getenv("DACAN_VERIFY_FIND") != nullptr && bad <= 2 && fd + 4160 < nb) {   // whose blob is the wrong data?
                                 const uint8_t* probe = got_b.data() + fd + 4096;
                                 std::vector<uint8_t> other(blob_cap);
                                 for (size_t j = 0; j < fl->size(); ++j) {
@@ -4696,16 +4696,16 @@ int main(int argc, char **argv) try {
                                                      fd + 4096, (int) g2.l, (int) g2.e, (int) g2.slot, j, (size_t) ((const uint8_t*) hit - other.data()));
                                 }
                             }
-                            if (const char* dd = std::getenv("STRATA_VERIFY_DUMP"); dd != nullptr && bad == 1) {
+                            if (const char* dd = std::getenv("DACAN_VERIFY_DUMP"); dd != nullptr && bad == 1) {
                                 const std::string base = std::string(dd) + "/slot" + std::to_string(f.slot);
                                 if (FILE* fo = std::fopen((base + ".got").c_str(), "wb")) { std::fwrite(got_b.data(), 1, nb, fo); std::fclose(fo); }
                                 if (FILE* fo = std::fopen((base + ".want").c_str(), "wb")) { std::fwrite(want_b.data(), 1, nb, fo); std::fclose(fo); }
                             }
-                            std::fprintf(stderr, "strata generate: STRATA_VERIFY_ALL_SLOTS (%s): fill %zu (layer %d expert %d) slot %d at %p: %zu of %zu bytes differ, first at %zu, last at %zu\n",
+                            std::fprintf(stderr, "dacan generate: DACAN_VERIFY_ALL_SLOTS (%s): fill %zu (layer %d expert %d) slot %d at %p: %zu of %zu bytes differ, first at %zu, last at %zu\n",
                                          when, i, (int) f.l, (int) f.e, (int) f.slot, (const void*) xcache.device_slot(f.slot), nd, nb, fd, ld);
                         }
                     }
-                    std::fprintf(stderr, "strata generate: STRATA_VERIFY_ALL_SLOTS (%s): %lld of %zu slots differ from the GGUF (first at fill %lld)\n",
+                    std::fprintf(stderr, "dacan generate: DACAN_VERIFY_ALL_SLOTS (%s): %lld of %zu slots differ from the GGUF (first at fill %lld)\n",
                                  when, (long long) bad, fl->size(), (long long) first_bad);
                 };
                 verify_all_slots("after the fill");
@@ -4714,13 +4714,13 @@ int main(int argc, char **argv) try {
         // #286: an unbuffered file tier reads the pairs in batches of 64, the next batch while this one is copied
         std::future<void> ahead;
         auto read_batch = [&](int64_t at) { src.prefetch_pairs(profile.data() + at, std::min<int64_t>(64, want - at)); };
-        // mapped reads: advise the next `fill_ahead` pairs so their reads overlap; STRATA_FILL_AHEAD=0 turns it off
+        // mapped reads: advise the next `fill_ahead` pairs so their reads overlap; DACAN_FILL_AHEAD=0 turns it off
         int64_t fill_ahead = 0;
         if (!piped && !per_layer && srcp == &src && !src.unbuffered()) {
-            const char* v = std::getenv("STRATA_FILL_AHEAD");
+            const char* v = std::getenv("DACAN_FILL_AHEAD");
             fill_ahead = v == nullptr ? 256 : std::max(0, std::atoi(v));
             if (fill_ahead > 0 && !src.advise_pairs(profile.data(), std::min<int64_t>(fill_ahead, want))) fill_ahead = 0;
-            std::fprintf(stderr, "strata generate: the profile fill asks for %lld pairs ahead (STRATA_FILL_AHEAD)\n",
+            std::fprintf(stderr, "dacan generate: the profile fill asks for %lld pairs ahead (DACAN_FILL_AHEAD)\n",
                          (long long) fill_ahead);
         }
         for (int64_t i = 0; i < want && !piped; ++i) {
@@ -4731,22 +4731,22 @@ int main(int argc, char **argv) try {
             }
             if (fill_ahead > 0 && i + fill_ahead < want) (void) src.advise_pairs(profile.data() + i + fill_ahead, 1);
             const int32_t slot = xcache.admit(profile[(size_t) i].first, profile[(size_t) i].second);
-            if (slot == strata::core::kNotResident) {
+            if (slot == dacan::core::kNotResident) {
                 if (per_layer) continue;
                 break;
             }
             const uint8_t* b = srcp->blob(profile[(size_t) i].first, profile[(size_t) i].second);
             if (b == nullptr || !xcache.fill_slot_blocking(slot, b, err,
-                    (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first))) {
-                std::fprintf(stderr, "strata generate: the profile fill failed at pair %lld: %s\n",
+                    (int64_t) dacan::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first))) {
+                std::fprintf(stderr, "dacan generate: the profile fill failed at pair %lld: %s\n",
                              (long long) i, err.c_str());
                 return 1;
             }
             ++prefilled;
-            fill_bytes += (uint64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first);
+            fill_bytes += (uint64_t) dacan::kernels::cpu::expert_layout().blob_bytes(profile[(size_t) i].first);
         }
         const double fill_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tfill).count();
-        std::fprintf(stderr, "strata generate: profile fill: %.2f GiB in %.1f s (%.2f GB/s, %s)\n",
+        std::fprintf(stderr, "dacan generate: profile fill: %.2f GiB in %.1f s (%.2f GB/s, %s)\n",
                      (double) fill_bytes / 1073741824.0, fill_s, fill_s > 0 ? (double) fill_bytes / 1e9 / fill_s : 0.0,
                      piped ? "pipelined" : "serial");
         // **AND ONE SLOT IS READ BACK AND COMPARED.**  A residency table that is right about indices and wrong
@@ -4754,19 +4754,19 @@ int main(int argc, char **argv) try {
         // cache's own `verify_slot` is the check and it costs one 1.38 MB D2H at startup.
         if (prefilled > 0 && !xcache.verify_slot(xcache.slot_of(profile[0].first, profile[0].second),
                                 srcp->blob(profile[0].first, profile[0].second), err,
-                                (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile[0].first))) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                                (int64_t) dacan::kernels::cpu::expert_layout().blob_bytes(profile[0].first))) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         mem_mark("the profile fill");
-        std::fprintf(stderr, "strata generate: pre-filled %lld of %lld slots from the profile in %.1f s (%.0f MB/s); "
+        std::fprintf(stderr, "dacan generate: pre-filled %lld of %lld slots from the profile in %.1f s (%.0f MB/s); "
                              "slot 0 verified\n",
                      (long long) prefilled, (long long) (per_layer ? xcache.slots() : want), fill_s,
                      fill_s > 0 ? (double) fill_bytes / 1e6 / fill_s : 0.0);
     }
     // SYCL port, plan item 2: the experts that did not fit VRAM, mirrored once in pinned host memory the GPU reads
     // over PCIe (--stream-experts has no host copy otherwise: each routed miss was an SSD read). The share of misses
-    // the GPU takes is --pcie-frac; STRATA_MIRROR_MIB caps the mirror (default: MemAvailable less 4 GiB), 0 = off.
+    // the GPU takes is --pcie-frac; DACAN_MIRROR_MIB caps the mirror (default: MemAvailable less 4 GiB), 0 = off.
     unsigned long long* mirror_table_d = nullptr;   // [n_layers][n_expert] device-readable mirror addresses (0 = none)
     int64_t unmirrored_misses = 0;
     if (o.stream_experts && srcp == &gguf_src && o.expert_cache > 0) {
@@ -4776,11 +4776,11 @@ int main(int argc, char **argv) try {
         const int64_t mirror_end = multi_gpu && !split_at.empty() ? split_at[0] : g.n_layers;
         std::vector<std::pair<int64_t, int64_t>> miss;
         for (const auto& pr : profile)   // the profile's order: the most-routed misses first, if the cap is reached
-            if (pr.first < mirror_end && xcache.slot_of(pr.first, pr.second) == strata::core::kNotResident)
+            if (pr.first < mirror_end && xcache.slot_of(pr.first, pr.second) == dacan::core::kNotResident)
                 miss.push_back({pr.first, pr.second});
         for (int64_t l = 0; l < mirror_end; ++l)                     // pairs the profile does not list at all
             for (int64_t e = 0; e < g.n_expert; ++e)
-                if (xcache.slot_of(l, e) == strata::core::kNotResident &&
+                if (xcache.slot_of(l, e) == dacan::core::kNotResident &&
                     std::find(miss.begin(), miss.end(), std::pair<int64_t, int64_t>{l, e}) == miss.end())
                     miss.push_back({l, e});
         uint64_t avail = 0;
@@ -4790,17 +4790,17 @@ int main(int argc, char **argv) try {
                 if (std::strcmp(key, "MemAvailable:") == 0) { avail = kb << 10; break; }
             std::fclose(f);
         }
-        const char* mv = std::getenv("STRATA_MIRROR_MIB");
+        const char* mv = std::getenv("DACAN_MIRROR_MIB");
         const uint64_t cap = mv ? (uint64_t) std::atoll(mv) << 20 : (avail > (4ull << 30) ? avail - (4ull << 30) : 0);
         if (!miss.empty() && cap > 0) {
             const auto tm = Clock::now();
             const int64_t got = gguf_src.mirror(miss, cap, 8, err);
             if (got < 0) {
-                std::fprintf(stderr, "strata generate: mirroring the experts missing from VRAM: %s (they stay on the SSD)\n",
+                std::fprintf(stderr, "dacan generate: mirroring the experts missing from VRAM: %s (they stay on the SSD)\n",
                              err.c_str());
                 err.clear();
             } else {
-                std::fprintf(stderr, "strata generate: %lld of %zu experts missing from VRAM mirrored in pinned host memory "
+                std::fprintf(stderr, "dacan generate: %lld of %zu experts missing from VRAM mirrored in pinned host memory "
                                      "(%.2f GiB, %.1f s); the GPU reads them over PCIe\n", (long long) got, miss.size(),
                              (double) gguf_src.mirrored_bytes() / 1073741824.0,
                              std::chrono::duration<double>(Clock::now() - tm).count());
@@ -4816,18 +4816,18 @@ int main(int argc, char **argv) try {
         }
         unmirrored_misses = (int64_t) miss.size() - (int64_t) (gguf_src.mirrored_bytes() ? std::count_if(miss.begin(), miss.end(),
             [&](const std::pair<int64_t, int64_t>& pr) { return gguf_src.pinned(pr.first, pr.second); }) : 0);
-        const bool no_host = [] { const char* v = std::getenv("STRATA_VERIFY_NO_HOST"); return v && *v && std::strcmp(v, "0") != 0; }();
+        const bool no_host = [] { const char* v = std::getenv("DACAN_VERIFY_NO_HOST"); return v && *v && std::strcmp(v, "0") != 0; }();
         if (unmirrored_misses > 0 && no_host) {
-            std::fprintf(stderr, "strata generate: REFUSED: %lld experts are neither in VRAM nor mirrored; with STRATA_VERIFY_NO_HOST "
+            std::fprintf(stderr, "dacan generate: REFUSED: %lld experts are neither in VRAM nor mirrored; with DACAN_VERIFY_NO_HOST "
                                  "the device plan cannot run them and generation would lack a safe host fallback - raise "
-                                 "STRATA_MIRROR_MIB or the free RAM, or lower --max-context\n", (long long) unmirrored_misses);
+                                 "DACAN_MIRROR_MIB or the free RAM, or lower --max-context\n", (long long) unmirrored_misses);
             return 2;
         }
         // The same rule after the start: the mirror holds the start's misses only, so an expert an adaptive swap moves
         // out of VRAM would be in neither, and the device plan would wait for a host that never serves it (every token
         // 0 after a --batch window had counted misses and the tier swapped).
         if (!miss.empty() && no_host && o.adapt_every > 0 && o.adapt_swaps > 0) {
-            std::fprintf(stderr, "strata generate: adaptive swaps off: with STRATA_VERIFY_NO_HOST an expert they move out of "
+            std::fprintf(stderr, "dacan generate: adaptive swaps off: with DACAN_VERIFY_NO_HOST an expert they move out of "
                                  "VRAM would be neither there nor mirrored\n");
             o.adapt_every = 0;
         }
@@ -4835,11 +4835,11 @@ int main(int argc, char **argv) try {
 
     for (auto& stp : stages) {
         GpuStage& st = *stp;
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         // the drafter and the head are already allocated by now (they load above, before this), so what is left
         // to hold back is the windows - and `free_b` has already lost the drafter.
         const int64_t room = stage_room(st.dev, true, false);
-        const strata::core::OnDevice on(st.dev);
+        const dacan::core::OnDevice on(st.dev);
         {
             size_t fb = 0, tb = 0;
             /*
@@ -4848,7 +4848,7 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(fb, tb);
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d: %.2f GiB free of %.2f, room for experts %.2f GiB\n",
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d: %.2f GiB free of %.2f, room for experts %.2f GiB\n",
                          st.dev, (double) fb / 1073741824.0, (double) tb / 1073741824.0, (double) room / 1073741824.0);
         }
         std::vector<int64_t> sized;
@@ -4874,14 +4874,14 @@ int main(int argc, char **argv) try {
             */
             (void)0;
             const size_t keep = sized.size() * 9 / 10;
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s; trying %zu of %zu slots "
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d expert cache: %s; trying %zu of %zu slots "
                                  "(try %d of 3)\n", st.dev, err.c_str(), keep, sized.size(), attempt + 1);
             if (keep == 0) break;
             st.cache.close();
             sized.resize(keep);
         }
         if (!stage_open) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                          sized.empty() ? "no room" : err.c_str());
             return 1;
         }
@@ -4889,10 +4889,10 @@ int main(int argc, char **argv) try {
         for (const auto& pr : st.profile) {
             if (filled >= st.cache.slots()) break;
             const int32_t slot = st.cache.admit(pr.first, pr.second);
-            if (slot == strata::core::kNotResident) break;
+            if (slot == dacan::core::kNotResident) break;
             const uint8_t* b = srcp->blob(pr.first, pr.second);
             if (b == nullptr || !st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first))) {
-                std::fprintf(stderr, "strata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
+                std::fprintf(stderr, "dacan generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
                              st.dev, (long long) filled, err.c_str());
                 return 1;
             }
@@ -4901,25 +4901,25 @@ int main(int argc, char **argv) try {
         if (filled == 0 || !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
                                                  srcp->blob(st.profile[0].first, st.profile[0].second), err,
                                                  (int64_t) lay.blob_bytes(st.profile[0].first))) {
-            std::fprintf(stderr, "strata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+            std::fprintf(stderr, "dacan generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                          filled == 0 ? "nothing filled" : err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
+        std::fprintf(stderr, "dacan generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
                              "(%.2f GiB), %lld of its %zu profiled pairs; slot 0 verified\n",
                      st.dev, (long long) st.lb, (long long) (st.le - 1), (long long) st.cache.slots(), st.cache.gib(),
                      (long long) filled, st.profile.size());
     }
     if (multi_gpu)
-        std::fprintf(stderr, "strata generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
+        std::fprintf(stderr, "dacan generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
 
-    std::array<strata::core::RemoteExperts, 3> remote_experts;
-    std::unique_ptr<strata::core::RemoteExpertOpt> remote_opt;
-    if (o.remote_expert_opt && o.expert_cache_remote[0] > 0) remote_opt = std::make_unique<strata::core::RemoteExpertOpt>();
+    std::array<dacan::core::RemoteExperts, 3> remote_experts;
+    std::unique_ptr<dacan::core::RemoteExpertOpt> remote_opt;
+    if (o.remote_expert_opt && o.expert_cache_remote[0] > 0) remote_opt = std::make_unique<dacan::core::RemoteExpertOpt>();
     const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
     if (o.expert_cache_remote[0] > 0) {
         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
-            std::fprintf(stderr, "strata generate: remote experts need --expert-profile, "
+            std::fprintf(stderr, "dacan generate: remote experts need --expert-profile, "
                                  "a CUDA0 expert cache and the expert pool\n");
             return 2;
         }
@@ -4942,7 +4942,7 @@ int main(int argc, char **argv) try {
                 for (int64_t l = 0; l < g.n_layers; ++l)
                     if (!seen[(size_t) l * (size_t) g.n_expert + (size_t) e])
                         ranked.emplace_back((int32_t) l, (int32_t) e);
-            std::fprintf(stderr, "strata generate: remote ranking: %zu profiled pairs, "
+            std::fprintf(stderr, "dacan generate: remote ranking: %zu profiled pairs, "
                                  "%zu other pairs to fill CUDA1..3\n", profile.size(), ranked.size() - profile.size());
         }
         std::array<std::vector<std::pair<int32_t, int32_t>>, 3> by_device;
@@ -4977,7 +4977,7 @@ int main(int argc, char **argv) try {
                 by_device[(size_t) target].push_back(pair);
                 next = (target + 1) % devices;
             }
-            std::fprintf(stderr, "strata generate: remote ranks %s across %d CUDA devices\n",
+            std::fprintf(stderr, "dacan generate: remote ranks %s across %d CUDA devices\n",
                          o.expert_cache_remote_placement == "layer" ? "grouped by layer" : "striped", devices);
         } else {
             by_device[0] = std::move(ranked);
@@ -4992,40 +4992,40 @@ int main(int argc, char **argv) try {
             if (!remote_experts[(size_t) r].open(remote_dev[r], o.expert_cache_remote[(size_t) r],
                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err,
                      o.expert_cache_remote_auto[(size_t) r])) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
-            std::fprintf(stderr, "strata generate: CUDA%d: %lld additional experts, %.2f GiB; "
+            std::fprintf(stderr, "dacan generate: CUDA%d: %lld additional experts, %.2f GiB; "
                                  "results return through pinned host rows\n", remote_dev[r],
                          (long long) remote_experts[(size_t) r].resident(), remote_experts[(size_t) r].gib());
         }
     }
 
     // ---- Multi-GPU: the second GPU's expert tier, filled with the ranked pairs the primary does not hold
-    strata::core::PeerExperts peer;
+    dacan::core::PeerExperts peer;
     if (o.peer_device >= 1) {
         if (profile.empty() || srcp == nullptr || o.expert_cache <= 0) {
-            std::fprintf(stderr, "strata generate: --peer-device needs --expert-profile and the expert cache\n");
+            std::fprintf(stderr, "dacan generate: --peer-device needs --expert-profile and the expert cache\n");
             return 1;
         }
         const auto tp0 = Clock::now();
         if (!peer.open(o.peer_device, profile, xcache, *srcp, g.n_layers, g.n_expert, o.peer_reserve_mib, o.peer_slots,
                        err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: peer GPU %d: %lld experts, %.2f GiB (filled in %.1f s); with the primary's "
+        std::fprintf(stderr, "dacan generate: peer GPU %d: %lld experts, %.2f GiB (filled in %.1f s); with the primary's "
                              "%lld that is %lld of %lld on the GPUs\n", o.peer_device, (long long) peer.resident(), peer.gib(),
                      std::chrono::duration<double>(Clock::now() - tp0).count(), (long long) xcache.slots(),
                      (long long) (peer.resident() + xcache.slots()), (long long) (g.n_layers * g.n_expert));
     }
 
-    if (remote_opt && !remote_opt->init(err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
+    if (remote_opt && !remote_opt->init(err)) { std::fprintf(stderr, "dacan generate: %s\n", err.c_str()); return 1; }
     Drive drive;
-    // #731 (opt-in, STRATA_DISJOINT_ADAPT=1): the adaptive tiers leave an expert a helper GPU holds out of the primary's
+    // #731 (opt-in, DACAN_DISJOINT_ADAPT=1): the adaptive tiers leave an expert a helper GPU holds out of the primary's
     // promotion candidates (it would sit in both caches).  Asked live, from the helper's own cache (RemoteExperts::holds,
     // #854), so an expert the helper's tier swaps in or out later is followed - never a copy taken at load.
-    const bool disjoint_adapt = [] { const char* v = std::getenv("STRATA_DISJOINT_ADAPT"); return v != nullptr && std::atoi(v) != 0; }();
+    const bool disjoint_adapt = [] { const char* v = std::getenv("DACAN_DISJOINT_ADAPT"); return v != nullptr && std::atoi(v) != 0; }();
     auto helper_holds = [&](int64_t l, int32_t e) -> bool {
         if (!disjoint_adapt) return false;
         for (int r = 0; r < drive.d.remote_count; ++r)
@@ -5042,15 +5042,15 @@ int main(int argc, char **argv) try {
     drive.d.n_expert = g.n_expert;
     drive.d.jobs.resize((size_t) K);
     // CS-T: routing-aware prefetch of the file tier (the GGUF in place): the next layer's router on this layer's MoE
-    // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; STRATA_LOOKAHEAD=0 is
-    // the A/B arm, STRATA_LOOKAHEAD_K the experts per token (default 10).
-    strata::core::RouterLookahead lookahead;
-    if (srcp == &src && src.warms() && [] { const char* v = std::getenv("STRATA_LOOKAHEAD"); return v == nullptr || std::atoi(v) != 0; }()) {
+    // input predicts its experts and their pages are warmed meanwhile.  It only warms pages; DACAN_LOOKAHEAD=0 is
+    // the A/B arm, DACAN_LOOKAHEAD_K the experts per token (default 10).
+    dacan::core::RouterLookahead lookahead;
+    if (srcp == &src && src.warms() && [] { const char* v = std::getenv("DACAN_LOOKAHEAD"); return v == nullptr || std::atoi(v) != 0; }()) {
         std::vector<std::vector<uint16_t>> routers((size_t) g.n_layers);
         bool ok = true;
         for (int64_t l = 0; l < g.n_layers && ok; ++l) {
-            const strata::core::WeightRef* w = wt.find("blk." + std::to_string(l) + ".ffn_gate_inp.weight");
-            ok = w != nullptr && w->kind == strata::core::WeightKind::Bf16InF32 &&
+            const dacan::core::WeightRef* w = wt.find("blk." + std::to_string(l) + ".ffn_gate_inp.weight");
+            ok = w != nullptr && w->kind == dacan::core::WeightKind::Bf16InF32 &&
                  w->bytes == (uint64_t) (g.n_expert * g.n_embd) * 2;
             if (!ok) break;
             routers[(size_t) l].resize((size_t) (g.n_expert * g.n_embd));
@@ -5059,10 +5059,10 @@ int main(int argc, char **argv) try {
                                               w->data, (size_t)w->bytes)
                                       .wait()) == 0;
         }
-        const char* kv = std::getenv("STRATA_LOOKAHEAD_K");
+        const char* kv = std::getenv("DACAN_LOOKAHEAD_K");
         if (ok && lookahead.start(std::move(routers), g.n_embd, g.n_expert, kv ? std::atoi(kv) : 10, &src, err)) {
             drive.d.lookahead = &lookahead;
-            std::fprintf(stderr, "strata generate: routing-aware prefetch of the file tier on (the next layer's router)\n");
+            std::fprintf(stderr, "dacan generate: routing-aware prefetch of the file tier on (the next layer's router)\n");
         } else {
             /*
             DPCT1010: SYCL uses exceptions to report errors and does not
@@ -5070,7 +5070,7 @@ int main(int argc, char **argv) try {
             with 0. You need to rewrite this code.
             */
             (void)0;
-            std::fprintf(stderr, "strata generate: routing-aware prefetch off (%s)\n",
+            std::fprintf(stderr, "dacan generate: routing-aware prefetch off (%s)\n",
                          ok ? err.c_str() : "the routers are not BF16 in the arena");
             err.clear();
         }
@@ -5085,7 +5085,7 @@ int main(int argc, char **argv) try {
     float* d_hit_q8_scale = nullptr;   ///< R4.2h: the fp32 activation scales the CPU path also uses
     float* d_hit_out = nullptr;
     if (o.expert_cache > 0 && !o.no_pool) {
-        const uint64_t sb = strata::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, strata::kernels::cpu::FF);
+        const uint64_t sb = dacan::kernels::moe_hit_grouped_scratch_bytes(K, g.n_embd, dacan::kernels::cpu::FF);
         if (DPCT_CHECK_ERROR(hit_scratch = (void *)sycl::malloc_device(
                                  (size_t)sb, dpct::get_in_order_queue())) !=
                 0 ||
@@ -5107,13 +5107,13 @@ int main(int argc, char **argv) try {
             DPCT_CHECK_ERROR(d_hit_out = (float *)sycl::malloc_device(
                                  (size_t)K * g.n_embd * 4,
                                  dpct::get_in_order_queue())) != 0) {
-            std::fprintf(stderr, "strata generate: the R4 hit path could not allocate its device buffers\n");
+            std::fprintf(stderr, "dacan generate: the R4 hit path could not allocate its device buffers\n");
             return 1;
         }
         drive.d.cache = &xcache;
         drive.d.cache_stream = main_cs;
         drive.d.cache_base = (const uint8_t*) xcache.device_slot(0);
-        drive.d.cache_blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        drive.d.cache_blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
         drive.d.cache_slot_off = xcache.slot_offsets();
         drive.d.hit_scratch = hit_scratch;
         drive.d.parts_out = d_parts;
@@ -5127,14 +5127,14 @@ int main(int argc, char **argv) try {
         drive.d.h_slot.resize((size_t) K);
         dpct::event_ptr hit_done = nullptr;
         if (DPCT_CHECK_ERROR(hit_done = new sycl::event()) != 0) {
-            std::fprintf(stderr, "strata generate: the hit path could not create its probe event\n");
+            std::fprintf(stderr, "dacan generate: the hit path could not create its probe event\n");
             return 1;
         }
         drive.d.hit_done = (void*) hit_done;
         drive.d.hit_poke = !o.no_hit_poke;
         drive.d.h_dst.resize((size_t) K);
         mem_mark("the R4 hit path");
-        std::fprintf(stderr, "strata generate: R4 hit path ON - resident experts are computed on the GPU\n");
+        std::fprintf(stderr, "dacan generate: R4 hit path ON - resident experts are computed on the GPU\n");
     }
     // ---- P0.S8: the routing trace.  Only meaningful with the pool running, because the ids arrive through
     // the doorbell that the pool consumes - so `--no-pool` is refused rather than silently producing an empty
@@ -5144,55 +5144,55 @@ int main(int argc, char **argv) try {
     // "every stage is free".  Refusing is the fix.
     if (o.stage_timing) {
         if (!o.no_capture) {
-            std::fprintf(stderr, "strata generate: --stage-timing records CUDA events inside the layer path, "
+            std::fprintf(stderr, "dacan generate: --stage-timing records CUDA events inside the layer path, "
                                  "and an event record inside a stream capture is silently dropped. Pass "
                                  "--no-capture as well.\n");
             return 2;
         }
-        if (!strata::core::stage_timing_enable()) {
-            std::fprintf(stderr, "strata generate: stage_timing_enable failed\n");
+        if (!dacan::core::stage_timing_enable()) {
+            std::fprintf(stderr, "dacan generate: stage_timing_enable failed\n");
             return 1;
         }
-        strata::core::stage_timing_name(0, "gr_read (attn)");
-        strata::core::stage_timing_name(1, "attention block");
-        strata::core::stage_timing_name(2, "gr_write (attn)");
-        strata::core::stage_timing_name(3, "gr_read (ffn)");
-        strata::core::stage_timing_name(4, "moe_route");
-        strata::core::stage_timing_name(5, "moe_finish");
-        strata::core::stage_timing_name(6, "gr_write (ffn)");
+        dacan::core::stage_timing_name(0, "gr_read (attn)");
+        dacan::core::stage_timing_name(1, "attention block");
+        dacan::core::stage_timing_name(2, "gr_write (attn)");
+        dacan::core::stage_timing_name(3, "gr_read (ffn)");
+        dacan::core::stage_timing_name(4, "moe_route");
+        dacan::core::stage_timing_name(5, "moe_finish");
+        dacan::core::stage_timing_name(6, "gr_write (ffn)");
         // The GDN block's internals.  It is 36 of the 48 layers, 0.96 ms each, and its entire weight traffic
         // is ~26 MB - so ~0.11 ms at the measured read rate.  ~13 tiny latency-bound launches live in it and
         // a single "attention block" number cannot say which one costs anything.
-        strata::core::stage_timing_name(8, "  gdn: quantize x");
-        strata::core::stage_timing_name(9, "  gdn: qkv gemv");
-        strata::core::stage_timing_name(10, "  gdn: conv+silu");
-        strata::core::stage_timing_name(11, "  gdn: l2 norms");
-        strata::core::stage_timing_name(12, "  gdn: alpha/beta/gate");
-        strata::core::stage_timing_name(13, "  gdn: gdn_step");
-        strata::core::stage_timing_name(14, "  gdn: z + out_norm");
-        strata::core::stage_timing_name(15, "  gdn: out gemv");
+        dacan::core::stage_timing_name(8, "  gdn: quantize x");
+        dacan::core::stage_timing_name(9, "  gdn: qkv gemv");
+        dacan::core::stage_timing_name(10, "  gdn: conv+silu");
+        dacan::core::stage_timing_name(11, "  gdn: l2 norms");
+        dacan::core::stage_timing_name(12, "  gdn: alpha/beta/gate");
+        dacan::core::stage_timing_name(13, "  gdn: gdn_step");
+        dacan::core::stage_timing_name(14, "  gdn: z + out_norm");
+        dacan::core::stage_timing_name(15, "  gdn: out gemv");
     }
     std::FILE* routing = nullptr;
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
-            std::fprintf(stderr, "strata generate: --dump-routing needs the expert pool; the routed ids reach "
+            std::fprintf(stderr, "dacan generate: --dump-routing needs the expert pool; the routed ids reach "
                                  "the host through the doorbell the pool reads. Drop --no-pool.\n");
             return 2;
         }
         routing = std::fopen(o.dump_routing.c_str(), "wb");
         if (routing == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_routing.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_routing.c_str());
             return 1;
         }
         drive.routing = routing;
     }
-    strata::core::PoolFn pool_fn = o.no_pool ? nullptr : &drive_pool;
+    dacan::core::PoolFn pool_fn = o.no_pool ? nullptr : &drive_pool;
     // The hit hook rides the same switch as the pool: with no pool there is no `parts` staging to
     // write into, and a hit path with nowhere to write is a wrong token rather than an error.
-    strata::core::HitFn hit_fn =
-        (o.no_pool || o.expert_cache <= 0) ? nullptr : &strata::core::expert_hit_run;
+    dacan::core::HitFn hit_fn =
+        (o.no_pool || o.expert_cache <= 0) ? nullptr : &dacan::core::expert_hit_run;
     void* pool_user = o.no_pool ? nullptr : (void*) &drive;
-    std::fprintf(stderr, "strata generate: %d expert-pool workers%s%s\n", pool.workers(),
+    std::fprintf(stderr, "dacan generate: %d expert-pool workers%s%s\n", pool.workers(),
                  pool.host_works() ? " + the host thread" : "",
                  o.no_pool ? " (UNUSED: --no-pool)" : "");
 
@@ -5211,14 +5211,14 @@ int main(int argc, char **argv) try {
     // residual chain; the CPU term is answered by Phase 3's VRAM expert cache, not by this pipeline.
 
     // ---- the graphs
-    strata::core::SessionGraphs gr;
+    dacan::core::SessionGraphs gr;
     if (!o.no_capture && !native_pack) {   // plan v0.3 P6: a native pack runs verify windows only
         // a layer split's CUDA0 session owns only [0, split_at[0]), so its graphs cover that range; the
         // whole-model replay paths (`session_loop`, the plain generate loop) refuse rather than read another
         // stage's state - a split runs its layers on the stages' verifiers (serve) or prefill stage chain
-        if (!strata::core::session_capture(wt, g, ss, d_parts, gr, err, /*split=*/o.gpu_stages, 0,
+        if (!dacan::core::session_capture(wt, g, ss, d_parts, gr, err, /*split=*/o.gpu_stages, 0,
                                            multi_gpu ? split_at[0] : -1)) {
-            std::fprintf(stderr, "strata generate: session_capture: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: session_capture: %s\n", err.c_str());
             return 1;
         }
     }
@@ -5234,7 +5234,7 @@ int main(int argc, char **argv) try {
     // Refusing is the fix.  `--no-pool` is the explicit way to say "I want the GPU-only floor".
     if (o.no_capture && !o.no_pool) {
         std::fprintf(stderr,
-                     "strata generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
+                     "dacan generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
                      "the routed experts would silently contribute nothing. Pass --no-pool as well if the "
                      "GPU-only floor is what you want.\n");
         return 2;
@@ -5244,31 +5244,31 @@ int main(int argc, char **argv) try {
     // than as a mistake.  `--no-capture` without `--no-pool` is already refused above, so this catches the pair.
     if (o.no_capture && !o.dump_layers.empty()) {
         std::fprintf(stderr,
-                     "strata generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
+                     "dacan generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
                      "`session_token` instead, which never fills the staging buffer. Drop one of the two.\n");
         return 2;
     }
     if (o.no_capture && !o.dump_halves.empty()) {
         std::fprintf(stderr,
-                     "strata generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
+                     "dacan generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
                      "captured path; `--no-capture` never records it. Drop one of the two.\n");
         return 2;
     }
 
     mem_mark("the expert cache and the graphs");
-    std::fprintf(stderr, "strata generate: session is up (engine %s)\n", STRATA_VERSION);
+    std::fprintf(stderr, "dacan generate: session is up (engine %s)\n", DACAN_VERSION);
     if (verify_all_slots) verify_all_slots("session up");
     auto run_head = [&](void* stream) -> bool {
         if (!native_head.loaded())
-            return strata::core::lm_head(wt, g, ss.block, d_logits, stream, err);
-        return strata::core::lm_head_mix(wt, g, ss.block, stream, err) &&
+            return dacan::core::lm_head(wt, g, ss.block, d_logits, stream, err);
+        return dacan::core::lm_head_mix(wt, g, ss.block, stream, err) &&
                native_head.run(ss.block.mixed, d_logits, stream, err);
     };
     float* d_emb = nullptr;
     if (DPCT_CHECK_ERROR(
             d_emb = (float *)sycl::malloc_device(
                 (size_t)g.n_embd * 4, dpct::get_in_order_queue())) != 0) {
-        std::fprintf(stderr, "strata generate: the embedding buffer failed\n");
+        std::fprintf(stderr, "dacan generate: the embedding buffer failed\n");
         return 1;
     }
     // **`sample_tokens` TAKES DEVICE POINTERS.**  It is a kernel launch; `logits` and `out` are both read and
@@ -5278,7 +5278,7 @@ int main(int argc, char **argv) try {
     int* d_next = nullptr;
     if (DPCT_CHECK_ERROR(d_next = sycl::malloc_device<int>(
                              1, dpct::get_in_order_queue())) != 0) {
-        std::fprintf(stderr, "strata generate: the sampler output buffer failed\n");
+        std::fprintf(stderr, "dacan generate: the sampler output buffer failed\n");
         return 1;
     }
 
@@ -5289,12 +5289,12 @@ int main(int argc, char **argv) try {
     void* token_stream = o.stream_token ? main_cs : nullptr;
     auto put_input = [&](int64_t tok, int64_t pos) -> bool {
         try {
-    if (!strata::core::embed_row(wt, g, tok, d_emb, token_stream, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+    if (!dacan::core::embed_row(wt, g, tok, d_emb, token_stream, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return false;
         }
         if (pos == 0) {
-            strata::core::session_zero(ss, g, d_emb, token_stream);
+            dacan::core::session_zero(ss, g, d_emb, token_stream);
         } else {
             for (int64_t c = 0; c < g.hc; ++c)
                 /*
@@ -5304,10 +5304,10 @@ int main(int argc, char **argv) try {
                 wait() on event return by memcpy API to ensure synchronization
                 behavior.
                 */
-                if (DPCT_CHECK_ERROR(strata::q_of(token_stream)->memcpy(
+                if (DPCT_CHECK_ERROR(dacan::q_of(token_stream)->memcpy(
                         ss.R + (size_t)c * g.n_embd, d_emb,
                         (size_t)g.n_embd * 4)) != 0) {
-                    std::fprintf(stderr, "strata generate: the residual broadcast failed\n");
+                    std::fprintf(stderr, "dacan generate: the residual broadcast failed\n");
                     return false;
                 }
         }
@@ -5322,7 +5322,7 @@ int main(int argc, char **argv) try {
     }
     };
 
-    strata::kernels::SamplerParams sp;
+    dacan::kernels::SamplerParams sp;
     sp.greedy = o.greedy;
     sp.seed = o.seed;
     sp.top_k = o.top_k;
@@ -5332,9 +5332,9 @@ int main(int argc, char **argv) try {
     // per request instead
     if (!o.serve) {
         if (sp.greedy || sp.temperature <= 0.0f)
-            std::fprintf(stderr, "strata generate: sampling greedy\n");
+            std::fprintf(stderr, "dacan generate: sampling greedy\n");
         else
-            std::fprintf(stderr, "strata generate: sampling temperature=%g top_k=%d top_p=%g seed=%llu\n",
+            std::fprintf(stderr, "dacan generate: sampling temperature=%g top_k=%d top_p=%g seed=%llu\n",
                          (double) sp.temperature, sp.top_k > 0 && sp.top_k < 64 ? sp.top_k : 64, (double) sp.top_p,
                          (unsigned long long) sp.seed);
     }
@@ -5347,12 +5347,12 @@ int main(int argc, char **argv) try {
     const int64_t dump_positions = (int64_t) o.tokens.size() - 1 + o.max_new;
     if (!o.dump_logits.empty()) {
         if (dump_positions > INT32_MAX || n_vocab > INT32_MAX) {
-            std::fprintf(stderr, "strata generate: logits dump dimensions exceed int32\n");
+            std::fprintf(stderr, "dacan generate: logits dump dimensions exceed int32\n");
             return 2;
         }
         dump = std::fopen(o.dump_logits.c_str(), "wb");
         if (dump == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_logits.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_logits.c_str());
             return 1;
         }
         // **THE COUNT IS `n_prompt - 1 + max_new`, NOT `n_prompt + max_new`.**  The loop writes one row per
@@ -5362,7 +5362,7 @@ int main(int argc, char **argv) try {
         // class of defect as a self-check that verifies the wrong invariant: anything reading the count instead
         // of the size gets a wrong answer that looks authoritative.  `tools/logits_identical.py` caught it by
         // parsing the header and refusing the file.
-        const int32_t n_rows = (int32_t) strata::program::logits_selection::row_count(dump_positions, o.logits_stride);
+        const int32_t n_rows = (int32_t) dacan::program::logits_selection::row_count(dump_positions, o.logits_stride);
         hdr[0] = n_vocab; hdr[1] = n_rows;
     }
 
@@ -5376,7 +5376,7 @@ int main(int argc, char **argv) try {
     if (!o.dump_layers.empty()) {
         layer_dump = std::fopen(o.dump_layers.c_str(), "wb");
         if (layer_dump == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_layers.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_layers.c_str());
             return 1;
         }
         /*
@@ -5387,7 +5387,7 @@ int main(int argc, char **argv) try {
         if (DPCT_CHECK_ERROR(layer_stage = sycl::malloc_host<float>(
                                  layer_floats, dpct::get_in_order_queue())) !=
             0) {
-            std::fprintf(stderr, "strata generate: cannot pin the layer-dump staging buffer\n");
+            std::fprintf(stderr, "dacan generate: cannot pin the layer-dump staging buffer\n");
             return 1;
         }
     }
@@ -5423,22 +5423,22 @@ int main(int argc, char **argv) try {
     // kernels, looks like 55% of the token there.
     // ---- R0.9: THE PER-STAGE TABLE ON THE CAPTURED GRAPH.
     if (o.gpu_stages) {
-        strata::core::doorbell_reset(db);
+        dacan::core::doorbell_reset(db);
         double mix = 0, ffn = 0, post = 0;
-        if (!strata::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
+        if (!dacan::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
             // #610: a native (IQ) pack captures no per-layer graphs; the serve path times its window's stages
-            std::fprintf(stderr, "strata generate: %s%s\n", err.c_str(),
+            std::fprintf(stderr, "dacan generate: %s%s\n", err.c_str(),
                          native_pack ? " - a native (IQ) pack has no per-layer graphs to replay. Its decode window's GPU "
-                                       "stages are printed per request by the serve path instead: STRATA_VERIFY_PROFILE=1 "
-                                       "STRATA_DECODE_TIMING=1 with --serve (docs/DETAILS.md, \"Where a decode window's "
+                                       "stages are printed per request by the serve path instead: DACAN_VERIFY_PROFILE=1 "
+                                       "DACAN_DECODE_TIMING=1 with --serve (docs/DETAILS.md, \"Where a decode window's "
                                        "time goes\")" : "");
             return 1;
         }
         const int reps = 20;
         double t_mix = 0, t_ffn = 0, t_post = 0;
         for (int r = 0; r < reps; ++r) {
-            if (!strata::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            if (!dacan::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
             t_mix += mix;
@@ -5468,8 +5468,8 @@ int main(int argc, char **argv) try {
             std::vector<double> acc((size_t) g.n_layers, 0.0), per;
             double f2 = 0, p2 = 0;
             for (int r = 0; r < reps; ++r) {
-                if (!strata::core::session_replay_stages_per_layer(g, 0, 0, ss, gr, main_cs, per, f2, p2, err)) {
-                    std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                if (!dacan::core::session_replay_stages_per_layer(g, 0, 0, ss, gr, main_cs, per, f2, p2, err)) {
+                    std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                     return 1;
                 }
                 for (int64_t l = 0; l < g.n_layers; ++l) acc[(size_t) l] += per[(size_t) l];
@@ -5478,7 +5478,7 @@ int main(int argc, char **argv) try {
             int64_t ng = 0, nq = 0, worst_l = 0;
             for (int64_t l = 0; l < g.n_layers; ++l) {
                 const double v = acc[(size_t) l] / reps;
-                if (strata::core::is_qsa_layer(g, l)) { qsa += v; ++nq; }
+                if (dacan::core::is_qsa_layer(g, l)) { qsa += v; ++nq; }
                 else { gdn += v; ++ng; }
                 if (v > worst) { worst = v; worst_l = l; }
             }
@@ -5500,8 +5500,8 @@ int main(int argc, char **argv) try {
         {
             std::vector<double> acc5(5, 0.0), per, s5;
             for (int r = 0; r < reps; ++r) {
-                if (!strata::core::session_replay_stage_prefixes(g, 0, 0, ss, gr, main_cs, s5, per, err)) {
-                    std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                if (!dacan::core::session_replay_stage_prefixes(g, 0, 0, ss, gr, main_cs, s5, per, err)) {
+                    std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                     return 1;
                 }
                 for (int k = 0; k < 5; ++k) acc5[(size_t) k] += s5[(size_t) k];
@@ -5541,8 +5541,8 @@ int main(int argc, char **argv) try {
                 for (int k = 1; k <= 5; ++k) {
                     double acc = 0, one = 0;
                     for (int r = 0; r < reps; ++r) {
-                        if (!strata::core::session_replay_stage_sweep(g, 0, 0, ss, gr, main_cs, k, one, err)) {
-                            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                        if (!dacan::core::session_replay_stage_sweep(g, 0, 0, ss, gr, main_cs, k, one, err)) {
+                            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                             return 1;
                         }
                         acc += one;
@@ -5564,29 +5564,29 @@ int main(int argc, char **argv) try {
         }
         std::printf("\n  compare `--gpu-only-full`, which replays the same work as TWO graphs per layer.  The\n");
         std::printf("  three sum slightly above it because each launch carries the driver's gap.\n");
-        strata::core::session_graphs_free(gr);
-        strata::core::doorbell_free(db);
+        dacan::core::session_graphs_free(gr);
+        dacan::core::doorbell_free(db);
         sycl::free(d_next, dpct::get_in_order_queue());
         return 0;
     }
 
     if (o.graph_only) {
-        strata::core::doorbell_reset(db);
+        dacan::core::doorbell_reset(db);
         // one warm pass so the first launch does not pay for page mapping
-        if (!strata::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
-            std::fprintf(stderr, "strata generate: session_replay warm: %s\n", err.c_str());
+        if (!dacan::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
+            std::fprintf(stderr, "dacan generate: session_replay warm: %s\n", err.c_str());
             return 1;
         }
         if (DPCT_CHECK_ERROR(
                 dpct::get_current_device().queues_wait_and_throw()) != 0) {
-            std::fprintf(stderr, "strata generate: session_replay warm faulted\n");
+            std::fprintf(stderr, "dacan generate: session_replay warm faulted\n");
             return 1;
         }
         const int reps = 20;
         const Clock::time_point t0 = Clock::now();
         for (int r = 0; r < reps; ++r) {
-            if (!strata::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
-                std::fprintf(stderr, "strata generate: session_replay: %s\n", err.c_str());
+            if (!dacan::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
+                std::fprintf(stderr, "dacan generate: session_replay: %s\n", err.c_str());
                 return 1;
             }
         }
@@ -5603,7 +5603,7 @@ int main(int argc, char **argv) try {
             with 0. You need to rewrite this code.
             */
             std::fprintf(stderr,
-                         "strata generate: session_replay faulted: %s\n",
+                         "dacan generate: session_replay faulted: %s\n",
                          dpct::get_error_string_dummy(0));
             return 1;
         }
@@ -5625,20 +5625,20 @@ int main(int argc, char **argv) try {
     // This flag is what "pure GPU" has to mean, and it replaces that number everywhere.  No pool runs, so
     // `parts` keeps whatever the buffer holds and the timing is GPU work alone.
     if (o.gpu_only_full) {
-        strata::core::doorbell_reset(db);
+        dacan::core::doorbell_reset(db);
         const int reps = 20;
         double ms_layers = 0, ms_head = 0;
         for (int r = -1; r < reps; ++r) {          // r == -1 is the warm pass, not counted
             const Clock::time_point t0 = Clock::now();
-            if (!strata::core::session_replay_full(g, 0, 0, ss, gr, main_cs, err)) {
-                std::fprintf(stderr, "strata generate: session_replay_full: %s\n", err.c_str());
+            if (!dacan::core::session_replay_full(g, 0, 0, ss, gr, main_cs, err)) {
+                std::fprintf(stderr, "dacan generate: session_replay_full: %s\n", err.c_str());
                 return 1;
             }
             // The sync is INSIDE the interval on purpose: it is the wait for the GPU, so t1 - t0 is GPU time.
-            if (DPCT_CHECK_ERROR(strata::q_of(main_cs)->wait()) != 0) {
+            if (DPCT_CHECK_ERROR(dacan::q_of(main_cs)->wait()) != 0) {
                 std::fprintf(
                     stderr,
-                    "strata generate: gpu-only-full layers faulted: %s\n",
+                    "dacan generate: gpu-only-full layers faulted: %s\n",
                     /*
                     DPCT1009: SYCL reports errors using exceptions and does
                     not use error codes. Please replace the
@@ -5655,12 +5655,12 @@ int main(int argc, char **argv) try {
             }
             const Clock::time_point t1 = Clock::now();
             if (!run_head(main_cs)) {
-                std::fprintf(stderr, "strata generate: gpu-only-full lm_head: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: gpu-only-full lm_head: %s\n", err.c_str());
                 return 1;
             }
-            if (DPCT_CHECK_ERROR(strata::q_of(main_cs)->wait()) != 0) {
+            if (DPCT_CHECK_ERROR(dacan::q_of(main_cs)->wait()) != 0) {
                 std::fprintf(
-                    stderr, "strata generate: gpu-only-full head faulted: %s\n",
+                    stderr, "dacan generate: gpu-only-full head faulted: %s\n",
                     /*
                     DPCT1009: SYCL reports errors using exceptions and does
                     not use error codes. Please replace the
@@ -5697,24 +5697,24 @@ int main(int argc, char **argv) try {
     // TOKEN, and `cudaFreeHost` at the end of each call implicitly synchronises the device - so every token
     // finished with a device-wide sync nobody asked for.  The scratch is created once here and reused; it also
     // owns the host pin for the whole session rather than taking and releasing it per token.
-    strata::core::SessionLoopScratch loop_scratch;
+    dacan::core::SessionLoopScratch loop_scratch;
     struct ScratchFree {
-        strata::core::SessionLoopScratch* p;
+        dacan::core::SessionLoopScratch* p;
         ~ScratchFree() { if (p != nullptr) p->free(); }
     } scratch_free{&loop_scratch};
     // Initialised unconditionally, including under --no-pool: the loop validates the scratch it is handed, so
     // passing a default-constructed one is an error rather than a fallback.  (It was, and the guard caught it -
     // which is the point of the guard.)  One allocation at setup either way.
     if (!loop_scratch.init((size_t) K * g.n_embd * 4, err)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
         return 1;
     }
     // Plan v0.3 P3: the whole token as ONE graph whenever nothing needs a host step between the ring and post[l]
     // (the VRAM expert tier and the per-layer dumps do).  `--no-token-graph` keeps two graphs per layer.
-    strata::core::TokenGraph tgraph;
+    dacan::core::TokenGraph tgraph;
     struct TokenGraphFree {
-        strata::core::TokenGraph* p;
-        ~TokenGraphFree() { strata::core::token_graph_free(*p); }
+        dacan::core::TokenGraph* p;
+        ~TokenGraphFree() { dacan::core::token_graph_free(*p); }
     } tgraph_free{&tgraph};
     // Plan v0.3 P4: with a PROFILE-filled cache the residency is static, so the hit decision moves onto the
     // device and the token graph keeps it.  (A cache filled on demand still needs the per-layer host path.)
@@ -5734,17 +5734,17 @@ int main(int argc, char **argv) try {
     };
     int32_t* d_res = nullptr;
     int32_t* d_hit_count = nullptr;
-    strata::core::TokenHits thits;
+    dacan::core::TokenHits thits;
     const bool graph_hits = hit_fn != nullptr && !profile.empty() && !o.no_pool;
     if (graph_hits && !o.no_capture && !o.no_token_graph && layer_dump == nullptr && half_dump == nullptr) {
-        host_res.assign((size_t) (g.n_layers * g.n_expert), strata::core::kNotResident);
+        host_res.assign((size_t) (g.n_layers * g.n_expert), dacan::core::kNotResident);
         int64_t resident = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e) {
                 const int st = multi_gpu ? stage_of(l) : 0;
                 const int32_t slot = st > 0 ? stages[(size_t) st - 1]->cache.slot_of(l, e) : xcache.slot_of(l, e);
                 host_res[(size_t) (l * g.n_expert + e)] = slot;
-                if (slot != strata::core::kNotResident) ++resident;
+                if (slot != dacan::core::kNotResident) ++resident;
             }
         if (DPCT_CHECK_ERROR(
                 d_res = sycl::malloc_device<int32_t>(
@@ -5752,30 +5752,30 @@ int main(int argc, char **argv) try {
             DPCT_CHECK_ERROR(d_hit_count = sycl::malloc_device<int32_t>(
                                  1, dpct::get_in_order_queue())) != 0 ||
             res_put(d_res) != 0) {
-            std::fprintf(stderr, "strata generate: the device residency table could not be staged\n");
+            std::fprintf(stderr, "dacan generate: the device residency table could not be staged\n");
             return 1;
         }
         thits.d_res = d_res;
         thits.n_expert = g.n_expert;
-        // a file-backed arena (STRATA_ARENA_MMAP): the experts no GPU holds are the ones the CPU pool and the
+        // a file-backed arena (DACAN_ARENA_MMAP): the experts no GPU holds are the ones the CPU pool and the
         // prompt path will read - start reading them now instead of faulting them in 4 KB at a time mid-request
-        // ... and the ones a GPU holds are handed back first (STRATA_ARENA_RELEASE=0 keeps them): the fill read the
+        // ... and the ones a GPU holds are handed back first (DACAN_ARENA_RELEASE=0 keeps them): the fill read the
         // whole arena, and left mapped and referenced it crowds every other allocation into swap
         {
-            static const bool keep = std::getenv("STRATA_ARENA_RELEASE") && std::getenv("STRATA_ARENA_RELEASE")[0] == '0';
+            static const bool keep = std::getenv("DACAN_ARENA_RELEASE") && std::getenv("DACAN_ARENA_RELEASE")[0] == '0';
             rss_probe("before the release");
             uint64_t released = 0;
             if (!keep)
                 for (size_t i = 0; i < host_res.size(); ++i)
-                    if (host_res[i] != strata::core::kNotResident)
+                    if (host_res[i] != dacan::core::kNotResident)
                         released += srcp->release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
             if (released > 0)
-                std::fprintf(stderr, "strata generate: expert arena: %.2f GiB of VRAM-held experts handed back to the OS\n",
+                std::fprintf(stderr, "dacan generate: expert arena: %.2f GiB of VRAM-held experts handed back to the OS\n",
                              (double) released / (1024.0 * 1024.0 * 1024.0));
             rss_probe("after the release");
             int64_t pf = 0;
             for (size_t i = 0; i < host_res.size(); ++i)
-                if (host_res[i] == strata::core::kNotResident) {
+                if (host_res[i] == dacan::core::kNotResident) {
                     srcp->prefetch((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
                     ++pf;
                 }
@@ -5783,12 +5783,12 @@ int main(int argc, char **argv) try {
             rss_probe("after the prefetch hints");
         }
         for (auto& st : stages) {   // layer split across GPUs: the same table on every device
-            const strata::core::OnDevice on(st->dev);
+            const dacan::core::OnDevice on(st->dev);
             if (DPCT_CHECK_ERROR(
                     st->d_res = sycl::malloc_device<int32_t>(
                         host_res.size(), dpct::get_in_order_queue())) != 0 ||
                 res_put(st->d_res) != 0) {
-                std::fprintf(stderr, "strata generate: layer split: CUDA%d residency table failed\n", st->dev);
+                std::fprintf(stderr, "dacan generate: layer split: CUDA%d residency table failed\n", st->dev);
                 return 1;
             }
         }
@@ -5802,17 +5802,17 @@ int main(int argc, char **argv) try {
         thits.scratch = drive.d.hit_scratch;
         thits.hit_out = drive.d.hit_out;
         drive.d.host_res = host_res.data();
-        std::fprintf(stderr, "strata generate: token graph hit path: %lld resident experts, decided on the device\n",
+        std::fprintf(stderr, "dacan generate: token graph hit path: %lld resident experts, decided on the device\n",
                      (long long) resident);
     }
     if (!o.no_capture && !o.no_token_graph && layer_dump == nullptr && half_dump == nullptr &&
         (hit_fn == nullptr || thits.on()) && !native_pack && !multi_gpu) {   // a split's token graph cannot span stages
-        if (!strata::core::session_capture_token(wt, g, ss, d_parts, loop_scratch.y_miss, loop_scratch.parts_bytes,
+        if (!dacan::core::session_capture_token(wt, g, ss, d_parts, loop_scratch.y_miss, loop_scratch.parts_bytes,
                                                  tgraph, err, thits.on() ? &thits : nullptr)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "strata generate: token graph captured (48 layers, one launch per token)\n");
+        std::fprintf(stderr, "dacan generate: token graph captured (48 layers, one launch per token)\n");
     }
 
     // ================================ WHERE THE HOST TERM GOES, PER TOKEN ================================
@@ -5853,23 +5853,23 @@ int main(int argc, char **argv) try {
     // the share of expert bytes the arena could pin (sizes the prompt path's streamed ring and its lend cap)
     if (srcp != nullptr && o.prefill_chunk > 0) {
         uint64_t pinned = 0, total = 0;
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e) {
                 const uint64_t b = lay.blob_bytes(l);
                 total += b;
                 if (srcp->pinned(l, e)) pinned += b;
             }
-        strata::prefill::Prefill::set_pinned_share(total ? (double) pinned / (double) total : 1.0);
+        dacan::prefill::Prefill::set_pinned_share(total ? (double) pinned / (double) total : 1.0);
         // SYCL port: the pairs outside the VRAM cache decide the prompt path's stream-all walk (prefill.cpp ring_slots)
         int64_t nonres = 0;
         for (const int32_t r : host_res) nonres += r < 0;
-        strata::prefill::set_nonresident_share(host_res.empty() ? 1.0 : (double) nonres / (double) host_res.size());
+        dacan::prefill::set_nonresident_share(host_res.empty() ? 1.0 : (double) nonres / (double) host_res.size());
     }
     // bytes -> slots for CUDA0's cache: exact when it knows its per-slot offsets (a native pack's blobs differ
     // per layer), otherwise max_blob each.
     auto slots_from_bytes = [&](uint64_t need) -> int64_t {
-        const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        const int64_t blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
         int64_t k = (int64_t) ((need + (uint64_t) blob - 1) / (uint64_t) blob);
         if (xcache.slot_offsets() != nullptr) {   // sized slots: take slots from the end until they hold `need`
             k = 0;
@@ -5885,10 +5885,10 @@ int main(int argc, char **argv) try {
         if (k <= 0) return 0;
         if (xcache.slot_offsets() != nullptr)
             return (uint64_t) (xcache.bytes() - (int64_t) xcache.slot_offsets()[xcache.slots() - k]);
-        return (uint64_t) k * (uint64_t) strata::kernels::cpu::expert_layout().max_blob;
+        return (uint64_t) k * (uint64_t) dacan::kernels::cpu::expert_layout().max_blob;
     };
     auto lend_slots = [&](int64_t c) -> int64_t {
-        return slots_from_bytes(strata::prefill::Prefill::bytes_needed(g, ss, c));
+        return slots_from_bytes(dacan::prefill::Prefill::bytes_needed(g, ss, c));
     };
     // `lend_bytes` went with the single-cache serve loan: a participant's loan is priced by `part_bytes` from its
     // OWN cache, and the only other user of the old helper was the serve path's own relayout.
@@ -5899,20 +5899,20 @@ int main(int argc, char **argv) try {
                                     : ((tokens + 255) / 256) * 256;
         return std::min(max_chunk, rounded);
     };
-    // STRATA_PREFILL_EQUAL=1 (opt-in, PR #693): a segment of `tokens` reads in n = ceil(tokens / max_chunk) chunks of EQUAL
+    // DACAN_PREFILL_EQUAL=1 (opt-in, PR #693): a segment of `tokens` reads in n = ceil(tokens / max_chunk) chunks of EQUAL
     // size (ceil(tokens / n) rounded up to 256) instead of full chunks and a short last one.  A chunk of
     // stream_all_min_tokens() or more streams every expert the GPU does not hold, whatever its length, so a prompt's cost
     // is its number of such chunks and equal chunks borrow no more slots than that count needs.  A last chunk below
     // stream_all_min_tokens() stays as it is (it moves only the experts its own tokens route to).  Used ONLY where a
     // segment's chunk is chosen (the serve lend, generate's prompt); `request_chunk` is unchanged because
-    // STRATA_SPLIT_SMALL_OWN uses it too.  The chunk geometry changes the rounding, so it is off by default.
-    static const bool equal_chunks = [] { const char* e = std::getenv("STRATA_PREFILL_EQUAL"); return e != nullptr && e[0] == '1'; }();
+    // DACAN_SPLIT_SMALL_OWN uses it too.  The chunk geometry changes the rounding, so it is off by default.
+    static const bool equal_chunks = [] { const char* e = std::getenv("DACAN_PREFILL_EQUAL"); return e != nullptr && e[0] == '1'; }();
     auto equal_chunk = [&](int64_t tokens, int64_t max_chunk) -> int64_t {
         const int64_t plain = request_chunk(tokens, max_chunk);
         if (!equal_chunks || tokens <= 0 || max_chunk <= 0) return plain;
         const int64_t n = tokens / max_chunk + (tokens % max_chunk != 0);
         const int64_t last = tokens - (n - 1) * max_chunk;
-        if (n <= 1 || last < strata::prefill::Prefill::stream_all_min_tokens()) return plain;
+        if (n <= 1 || last < dacan::prefill::Prefill::stream_all_min_tokens()) return plain;
         const int64_t per = tokens / n + (tokens % n != 0);
         const int64_t rounded = per > std::numeric_limits<int64_t>::max() - 255 ? per : ((per + 255) / 256) * 256;
         return std::min(max_chunk, rounded);
@@ -5924,12 +5924,12 @@ int main(int argc, char **argv) try {
     // prompt needs (Prefill::relayout), so a big chunk costs short prompts nothing.  0 = none fits.
     // at 8192-token chunks nearly every expert streams anyway, so a lent slot costs little: 90% when the
     // copies are DMA from pinned RAM (Q2_0 8192 + a 384-slot ring: 1283 tok/s), 85% when host copies are the
-    // limit (lending more only streams more through them).  STRATA_PREFILL_LEND_PCT overrides (tuning).
+    // limit (lending more only streams more through them).  DACAN_PREFILL_LEND_PCT overrides (tuning).
     // Hoisted out of plan_lend: the serve path's per-stage loans obey the same cap, one participant at a time.
     const int64_t kAutoLendPct = [] {
-        const char* v = std::getenv("STRATA_PREFILL_LEND_PCT");
+        const char* v = std::getenv("DACAN_PREFILL_LEND_PCT");
         return v ? (int64_t) std::atoi(v)
-                 : (int64_t) (strata::prefill::Prefill::pinned_share() >= 0.9 ? 90 : 85);
+                 : (int64_t) (dacan::prefill::Prefill::pinned_share() >= 0.9 ? 90 : 85);
     }();
     // The largest chunk --prefill auto may pick: the operator's ceiling (--prefill auto:N) and never past the
     // context, but a bare `auto` always reaches 8192.  32768 and 16384 stay opt-in (#282): a 32K prompt with
@@ -5955,7 +5955,7 @@ int main(int argc, char **argv) try {
         auto slots_for = lend_slots;
         // 0.1.39's list with its ring (also the size up to which a prompt keeps that ring under #583)
         auto old_rule = [&]() -> int64_t {
-            strata::prefill::Prefill::set_ring_budget(0, 0);
+            dacan::prefill::Prefill::set_ring_budget(0, 0);
             static constexpr int64_t kAutoChunks[] = {32768, 16384, 8192, 6144, 4096, 3072, 2048, 1024, 512, 256};
             for (const int64_t c : kAutoChunks) {
                 // above 8192: only when asked for, and only when a prompt of the context can use it
@@ -5965,7 +5965,7 @@ int main(int argc, char **argv) try {
             }
             return 0;
         };
-        if (o.prefill_auto && !strata::prefill::Prefill::ring_bytes_enabled()) {   // STRATA_RING_BYTES=0: 0.1.39's list
+        if (o.prefill_auto && !dacan::prefill::Prefill::ring_bytes_enabled()) {   // DACAN_RING_BYTES=0: 0.1.39's list
             const int64_t c = old_rule();
             if (c > 0) { chunk = c; return slots_for(c); }
             return 0;
@@ -5982,7 +5982,7 @@ int main(int argc, char **argv) try {
             // value at or below which ring_slots() returns STAGE and streaming is off).
             constexpr int64_t kRingMin = 16;
             const int64_t small = old_rule();   // 0.1.39's chunk (and its ring for the prompts that fit it)
-            const int64_t ring_max = strata::prefill::Prefill::ring_cap_for(small);
+            const int64_t ring_max = dacan::prefill::Prefill::ring_cap_for(small);
             const int64_t budget = std::min(xcache.slots() - 128, kAutoLendPct * xcache.slots() / 100);
             // The room is a BYTE budget.  A ring slot is max_blob bytes (`carve` lays out one whole blob each),
             // while these cache slots hold their own layer's blob, which is smaller than max_blob unless the cache
@@ -5990,10 +5990,10 @@ int main(int argc, char **argv) try {
             // 2.54 MiB max_blob.  Counting the room in slots priced the ring at 0.85x what it costs, `fits` then
             // rejected the whole chunk instead of shrinking the ring, and the scan stopped a step short: measured
             // against chunk 6144/ring 199, 8192 was refused where the same bytes afford a ~87-slot ring.
-            const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+            const int64_t blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
             const uint64_t avail = bytes_from_slots(budget);
             auto room_of = [&](int64_t t) -> int64_t {
-                const uint64_t nonring = strata::prefill::Prefill::bytes_needed_no_ring(g, ss, t);
+                const uint64_t nonring = dacan::prefill::Prefill::bytes_needed_no_ring(g, ss, t);
                 return std::min((int64_t) ((avail - std::min(avail, nonring)) / (uint64_t) blob), ring_max);
             };
             // `room_of` is capped at ring_max, so "the ring is full" is exactly room == ring_max, and both that
@@ -6002,22 +6002,22 @@ int main(int argc, char **argv) try {
                 return biggest_chunk(auto_ceiling, [&](int64_t t) -> bool {
                     const int64_t room = room_of(t);
                     if (room < floor) return false;
-                    strata::prefill::Prefill::set_ring_budget((int) room, 0);
-                    // ring_slots() now returns `room` - unless STRATA_PREFILL_RING overrides it, in which case the
+                    dacan::prefill::Prefill::set_ring_budget((int) room, 0);
+                    // ring_slots() now returns `room` - unless DACAN_PREFILL_RING overrides it, in which case the
                     // chunk has to fit THAT ring, which is the pre-fix rule and the A/B arm
                     const int64_t k = slots_for(t);
                     return k + 128 <= xcache.slots() && k * 100 <= kAutoLendPct * xcache.slots();
                 });
             };
             int64_t c = scan(ring_max);
-            if (c == 0 && ring_max < strata::prefill::Prefill::ring_default_slots()) c = scan(kRingMin);
+            if (c == 0 && ring_max < dacan::prefill::Prefill::ring_default_slots()) c = scan(kRingMin);
             // a prompt that fits 0.1.39's chunk keeps 0.1.39's ring (one chunk: the smaller ring only slowed it)
             if (small >= c) {   // the scan bought nothing: 0.1.39's choice
-                strata::prefill::Prefill::set_ring_budget(0, 0);
+                dacan::prefill::Prefill::set_ring_budget(0, 0);
                 if (small > 0) { chunk = small; return slots_for(small); }
                 return 0;
             }
-            strata::prefill::Prefill::set_ring_budget((int) room_of(c), small);
+            dacan::prefill::Prefill::set_ring_budget((int) room_of(c), small);
             chunk = c;
             return slots_for(c);
         }
@@ -6040,23 +6040,23 @@ int main(int argc, char **argv) try {
         int64_t floor = 128;              // the cache keeps at least these slots
         int64_t step = 8192;              // the K/V grows in whole steps of cells
         int64_t cells = 0;                // what every K/V pool holds now
-        std::vector<strata::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
+        std::vector<dacan::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
         int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
     } kvg;
     auto kvg_start = [&](int64_t top) {
-        kvg.on = strata::core::qsa_kv_elastic() && xcache.vmm_range() != nullptr && d_res != nullptr &&
+        kvg.on = dacan::core::qsa_kv_elastic() && xcache.vmm_range() != nullptr && d_res != nullptr &&
                  !host_res.empty() && srcp != nullptr && top > kvg.floor;
         if (!kvg.on) return;
         kvg.top = kvg.lo = top;
-        kvg.cells = strata::core::qsa_kv_elastic_cells();
-        if (const char* v = std::getenv("STRATA_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
+        kvg.cells = dacan::core::qsa_kv_elastic_cells();
+        if (const char* v = std::getenv("DACAN_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
         // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
-        if (const char* v = std::getenv("STRATA_KV_GROW_FLOOR"); v != nullptr && std::atoll(v) > 0) kvg.floor = std::atoll(v);
-        std::fprintf(stderr, "strata generate: elastic K/V: %lld of %lld cells in VRAM (%.2f of %.2f GiB); the expert "
+        if (const char* v = std::getenv("DACAN_KV_GROW_FLOOR"); v != nullptr && std::atoll(v) > 0) kvg.floor = std::atoll(v);
+        std::fprintf(stderr, "dacan generate: elastic K/V: %lld of %lld cells in VRAM (%.2f of %.2f GiB); the expert "
                              "cache (%lld slots) gives the K/V room below slot %lld as the context grows\n",
                      (long long) kvg.cells, (long long) o.max_context,
-                     (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
-                     (double) strata::core::qsa_kv_elastic_full_bytes() / 1073741824.0, (long long) xcache.slots(),
+                     (double) dacan::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
+                     (double) dacan::core::qsa_kv_elastic_full_bytes() / 1073741824.0, (long long) xcache.slots(),
                      (long long) top);
     };
     // Room for `cells` cells (rounded up to a step).  `quiesce` must leave nothing running on the device and land
@@ -6064,11 +6064,11 @@ int main(int argc, char **argv) try {
     auto kvg_ensure = [&](int64_t cells, const std::function<void()>& quiesce) -> bool {
         if (!kvg.on || cells <= kvg.cells) return true;
         const int64_t target = std::min<int64_t>(o.max_context, (cells + kvg.step - 1) / kvg.step * kvg.step);
-        const int64_t need = strata::core::qsa_kv_elastic_need(target);
-        if (need == 0) { kvg.cells = strata::core::qsa_kv_elastic_cells(); return true; }
+        const int64_t need = dacan::core::qsa_kv_elastic_need(target);
+        if (need == 0) { kvg.cells = dacan::core::qsa_kv_elastic_cells(); return true; }
         quiesce();
-        strata::core::VmmRange& r = *xcache.vmm_range();
-        const uint64_t G = strata::core::vmm_granularity();
+        dacan::core::VmmRange& r = *xcache.vmm_range();
+        const uint64_t G = dacan::core::vmm_granularity();
         std::vector<int32_t> owner;   // slot -> residency index
         // The slots given up are the ones just below the prompt path's loan, and the loan is most of the cache: they
         // hold experts of middling heat.  So an expert there that is hotter than the coldest one in the loan region
@@ -6080,7 +6080,7 @@ int main(int argc, char **argv) try {
             const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[(size_t) i];
             return u * 1048576.0f - (float) rank[(size_t) i];
         };
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         int64_t gave = 0, moved = 0;
         auto freeable = [&]() -> int64_t {   // mapped chunks wholly inside [lo, top): a chunk a live slot shares stays
             const int64_t c0 = (int64_t) ((xcache.slot_offset(kvg.lo) + G - 1) / G);
@@ -6119,11 +6119,11 @@ int main(int argc, char **argv) try {
                     else {
                         cold.pop_back();
                         host_res[(size_t) oi] = vs;
-                        host_res[(size_t) vi] = strata::core::kNotResident;
+                        host_res[(size_t) vi] = dacan::core::kNotResident;
                         ++moved;
                     }
                 }
-                if (vi < 0) host_res[(size_t) oi] = strata::core::kNotResident;
+                if (vi < 0) host_res[(size_t) oi] = dacan::core::kNotResident;
                 ++kvg.evicted;
             }
         }
@@ -6143,7 +6143,7 @@ int main(int argc, char **argv) try {
             with 0. You need to rewrite this code.
             */
             std::fprintf(stderr,
-                         "strata: moving experts for the K/V failed: %s\n",
+                         "dacan: moving experts for the K/V failed: %s\n",
                          dpct::get_error_string_dummy(0));
             return false;
         }
@@ -6152,7 +6152,7 @@ int main(int argc, char **argv) try {
             const int64_t c1 = (int64_t) (xcache.slot_offset(kvg.top) / G);
             for (int64_t c = c0; c < c1; ++c)
                 if (r.mapped(c))
-                    if (const strata::core::VmmChunk h = r.unmap(c)) kvg.spare.push_back(h);
+                    if (const dacan::core::VmmChunk h = r.unmap(c)) kvg.spare.push_back(h);
         }
         if (gave > 0 &&
             /*
@@ -6175,29 +6175,29 @@ int main(int argc, char **argv) try {
             with 0. You need to rewrite this code.
             */
             std::fprintf(stderr,
-                         "strata: the residency table upload failed: %s\n",
+                         "dacan: the residency table upload failed: %s\n",
                          dpct::get_error_string_dummy(0));
             return false;
         }
         int64_t fresh = 0;
-        const bool ok = strata::core::qsa_kv_elastic_grow(target, [&]() -> strata::core::VmmChunk {
+        const bool ok = dacan::core::qsa_kv_elastic_grow(target, [&]() -> dacan::core::VmmChunk {
             if (kvg.spare.empty()) { ++fresh; return 0; }   // the cache is at its floor: new memory
-            const strata::core::VmmChunk h = kvg.spare.back();
+            const dacan::core::VmmChunk h = kvg.spare.back();
             kvg.spare.pop_back();
             return h;
         });
         kvg.fresh += fresh;
-        kvg.cells = strata::core::qsa_kv_elastic_cells();
+        kvg.cells = dacan::core::qsa_kv_elastic_cells();
         ++kvg.grows;
-        std::fprintf(stderr, "strata: K/V grown to %lld cells (%.2f GiB); the expert cache gave %lld slots for it, "
+        std::fprintf(stderr, "dacan: K/V grown to %lld cells (%.2f GiB); the expert cache gave %lld slots for it, "
                              "%lld hotter experts moved to colder ones' slots (%lld of %lld slots hold experts)%s\n",
-                     (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
+                     (long long) kvg.cells, (double) dacan::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
                      (long long) gave, (long long) moved, (long long) (kvg.lo + (xcache.slots() - kvg.top)),
                      (long long) xcache.slots(),
                      fresh > 0 ? " - and new VRAM, the cache being at its floor" : "");
         if (!ok)
             std::fprintf(
-                stderr, "strata: the K/V could not grow to %lld cells (%s)\n",
+                stderr, "dacan: the K/V could not grow to %lld cells (%s)\n",
                 (long long)target,
                 /*
                 DPCT1009: SYCL reports errors using exceptions and does not
@@ -6219,22 +6219,22 @@ int main(int argc, char **argv) try {
         if (!kvg.on) return true;
         const int64_t target = std::max<int64_t>(kvg.step, (cells + kvg.step - 1) / kvg.step * kvg.step);
         if (kvg.cells < target + 2 * kvg.step || kvg.lo >= kvg.top) return true;
-        strata::core::qsa_kv_elastic_shrink(target, [&](strata::core::VmmChunk h) { kvg.spare.push_back(h); });
-        kvg.cells = strata::core::qsa_kv_elastic_cells();
-        strata::core::VmmRange& r = *xcache.vmm_range();
-        const uint64_t G = strata::core::vmm_granularity();
+        dacan::core::qsa_kv_elastic_shrink(target, [&](dacan::core::VmmChunk h) { kvg.spare.push_back(h); });
+        kvg.cells = dacan::core::qsa_kv_elastic_cells();
+        dacan::core::VmmRange& r = *xcache.vmm_range();
+        const uint64_t G = dacan::core::vmm_granularity();
         const int64_t c1 = (int64_t) (xcache.slot_offset(kvg.top) / G);
         {   // one run from the lowest unmapped chunk, as long as the chunks handed back last (one access call)
             const int64_t c0 = (int64_t) (xcache.slot_offset(kvg.lo) / G);
             int64_t cend = c0, need = (int64_t) kvg.spare.size();
             while (cend < c1 && need > 0) need -= r.mapped(cend++) ? 0 : 1;
-            if (!r.map_range(c0, cend, [&]() -> strata::core::VmmChunk {
+            if (!r.map_range(c0, cend, [&]() -> dacan::core::VmmChunk {
                     if (kvg.spare.empty()) return 0;
-                    const strata::core::VmmChunk h = kvg.spare.back();
+                    const dacan::core::VmmChunk h = kvg.spare.back();
                     kvg.spare.pop_back();
                     return h;
                 }))
-                std::fprintf(stderr, "strata: the expert cache could not take its VRAM back from the K/V\n");
+                std::fprintf(stderr, "dacan: the expert cache could not take its VRAM back from the K/V\n");
         }
         const int64_t lo0 = kvg.lo;
         while (kvg.lo < kvg.top) {   // a slot whose chunks are all mapped again holds an expert again
@@ -6246,7 +6246,7 @@ int main(int argc, char **argv) try {
             ++kvg.lo;
         }
         // the refills on one stream and one sync (a blocking copy each was a driver round trip per expert)
-        const auto& lay = strata::kernels::cpu::expert_layout();
+        const auto& lay = dacan::kernels::cpu::expert_layout();
         std::vector<std::pair<size_t, int32_t>> filled;   // (residency index, slot), resident once the copies landed
         size_t pi = 0;
         for (int64_t s = lo0; s < kvg.lo; ++s) {
@@ -6285,7 +6285,7 @@ int main(int argc, char **argv) try {
             with 0. You need to rewrite this code.
             */
             std::fprintf(stderr,
-                         "strata: refilling the expert cache failed: %s\n",
+                         "dacan: refilling the expert cache failed: %s\n",
                          dpct::get_error_string_dummy(0));
             return false;
         }
@@ -6301,10 +6301,10 @@ int main(int argc, char **argv) try {
                 d_res, host_res.data(), host_res.size() * sizeof(int32_t)).wait()) !=
             0)
             return false;
-        for (const strata::core::VmmChunk h : kvg.spare) strata::core::vmm_chunk_free(h);   // new ones, if any
+        for (const dacan::core::VmmChunk h : kvg.spare) dacan::core::vmm_chunk_free(h);   // new ones, if any
         kvg.spare.clear();
         ++kvg.trims;
-        std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
+        std::fprintf(stderr, "dacan: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
                              "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
         return true;
     };
@@ -6321,7 +6321,7 @@ int main(int argc, char **argv) try {
     // tier or the helper GPUs' tier, which pick their swaps from the same table.  (A pipelined decode loop that
     // adapts beside windows in flight needs the blocking tier too: such a mode belongs on this list.)
     auto adapt_async_off = [&](const char* why) {
-        std::fprintf(stderr, "strata generate: --adapt-async 1 is off (%s): the blocking adaptive tier\n", why);
+        std::fprintf(stderr, "dacan generate: --adapt-async 1 is off (%s): the blocking adaptive tier\n", why);
         o.adapt_async = 0;
     };
     if (o.adapt_async) {
@@ -6359,9 +6359,9 @@ int main(int argc, char **argv) try {
             // the mmap fallback reads, so the answers are unchanged.  Nothing pinned: the old fallback below.
             whole_err = err;
             resident_ok = src.pin_cache_complement(xcache, err, o.resident_pin, stage_pairs, -1, o.resident_headroom,
-                                                   strata::core::FileExpertSource::kResidentWhatFits, &rank_all);
+                                                   dacan::core::FileExpertSource::kResidentWhatFits, &rank_all);
             if (resident_ok)
-                std::fprintf(stderr, "strata generate: WARNING: the whole resident RAM mode does not fit (%s); %.2f "
+                std::fprintf(stderr, "dacan generate: WARNING: the whole resident RAM mode does not fit (%s); %.2f "
                                      "GiB of the experts the GPU does not hold, the hottest by the expert profile, are "
                                      "kept in RAM and the rest are read from the model folder through the OS file "
                                      "cache\n",
@@ -6380,10 +6380,10 @@ int main(int argc, char **argv) try {
                 adapt_async_off("the exchange buffers could not be page-locked");
             if (o.adapt_every > 0 && o.adapt_swaps > 0 &&
                 !src.reserve_exchanges(std::min<int64_t>(o.adapt_swaps, 96), err)) {
-                std::fprintf(stderr, "strata generate: CPU expert residency: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: CPU expert residency: %s\n", err.c_str());
                 return 1;
             }
-            std::fprintf(stderr, "strata generate: resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
+            std::fprintf(stderr, "dacan generate: resident RAM mode: %.2f GiB of experts in RAM (%s), %lld in the GPU "
                                  "cache; adaptive swaps %s\n",
                          (double) src.resident_bytes() / 1073741824.0,
                          src.complement_pinned() ? "page-locked" : src.locked_bytes() > 0 ? "locked" : "pageable",
@@ -6391,18 +6391,18 @@ int main(int argc, char **argv) try {
                          o.adapt_every > 0 && o.adapt_swaps > 0 ? "exchange them with the GPU cache (no file reads)"
                                                                 : "off");
         } else if (o.resident_soft) {
-            std::fprintf(stderr, "strata generate: WARNING: the resident RAM mode does not fit (%s); the experts the "
+            std::fprintf(stderr, "dacan generate: WARNING: the resident RAM mode does not fit (%s); the experts the "
                                  "GPU does not hold are read from the model folder through the OS file cache "
                                  "(--mmap-experts), which is slower when the RAM cannot keep them\n", err.c_str());
         } else if (o.resident_budget > 0) {
             // #403: a RAM budget that cannot be kept is not a reason to stop - the experts it would have held are
             // read from the files like the ones outside it (pin_cache_complement leaves nothing half-built)
-            std::fprintf(stderr, "strata generate: WARNING: the RAM budget (--resident-budget-gib) cannot be kept (%s); "
+            std::fprintf(stderr, "dacan generate: WARNING: the RAM budget (--resident-budget-gib) cannot be kept (%s); "
                                  "every expert the GPU does not hold is read from the model files %s "
                                  "(--mmap-experts), which is slower\n", err.c_str(),
                          src.unbuffered() ? "with unbuffered I/O" : "through the OS file cache");
         } else {
-            std::fprintf(stderr, "strata generate: CPU expert residency: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: CPU expert residency: %s\n", err.c_str());
             return 1;
         }
         // #577: the unbuffered choice above was made before the RAM copy existed, from the budget asked for; now the
@@ -6414,7 +6414,7 @@ int main(int argc, char **argv) try {
             std::string why;
             const bool was = src.unbuffered();
             const bool ub = src.recheck_unbuffered(why);
-            std::fprintf(stderr, "strata generate: the file tier reads %s%s (%s)\n",
+            std::fprintf(stderr, "dacan generate: the file tier reads %s%s (%s)\n",
                          ub ? "unbuffered" : "through the file cache", ub == was ? "" : " (changed)", why.c_str());
         }
 #endif
@@ -6423,17 +6423,17 @@ int main(int argc, char **argv) try {
     if (o.serve) {
         if (o.spec < 2 || o.prefill_chunk <= 0 ||
             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
-            std::fprintf(stderr, "strata serve: needs --spec T and --prefill CHUNK (and a fillable "
+            std::fprintf(stderr, "dacan serve: needs --spec T and --prefill CHUNK (and a fillable "
                                  "--expert-cache; the graphed hit path additionally needs --expert-profile P)\n");
             return 2;
         }
-        // STRATA_VOLTA_BUILD backport (see docs/ and ninfer-flash-next-v100-backport): --mtp is optional here,
+        // DACAN_VOLTA_BUILD backport (see docs/ and ninfer-flash-next-v100-backport): --mtp is optional here,
         // mirroring the plain `generate` command's own use_mtp handling below. Without it, drafting falls back
         // to the suffix/prompt-lookup drafter (DraftPolicy still picks Lookup vs plain per round) or, when
         // neither fires, plain one-token-per-round decoding - slower, never wrong: the verify window still
         // confirms every emitted token against the real model regardless of where the draft came from.
         const bool use_mtp = !o.mtp.empty();
-        strata::prefill::Prefill sp;
+        dacan::prefill::Prefill sp;
         void* borrow = nullptr;
         uint64_t borrow_bytes = 0;
         int32_t lend_first = -1;          // the first slot the prompt path may borrow (its largest chunk)
@@ -6448,9 +6448,9 @@ int main(int argc, char **argv) try {
         // slot values are indices into whichever cache owns the layer, so a loan that marked rows by slot number
         // alone would hand CUDA0 a slot belonging to another stage's cache.
         struct PfPart {
-            strata::core::ExpertCache* cache = nullptr;
-            const strata::core::SessionState* ses = nullptr;
-            strata::prefill::Prefill* sp = nullptr;
+            dacan::core::ExpertCache* cache = nullptr;
+            const dacan::core::SessionState* ses = nullptr;
+            dacan::prefill::Prefill* sp = nullptr;
             int dev = -1;                  // -1: leave the device alone (CUDA0)
             int64_t lb = 0, le = 0;        // the layers whose rows this cache holds - the only rows it may lend
             int32_t first = -1;            // the first slot it may lend, for the chunk that was chosen
@@ -6460,38 +6460,38 @@ int main(int argc, char **argv) try {
         };
         // bytes -> slots for one cache: exact when it knows its per-slot offsets (a native pack's blobs differ
         // per layer), otherwise max_blob each.
-        auto cache_slots_for = [&](const strata::core::ExpertCache& xc, uint64_t need) -> int64_t {
+        auto cache_slots_for = [&](const dacan::core::ExpertCache& xc, uint64_t need) -> int64_t {
             if (xc.slot_offsets() != nullptr) {   // sized slots: from the end until they hold `need`
                 int64_t k = 0;
                 while (k < xc.slots() &&
                        (uint64_t) (xc.bytes() - (int64_t) xc.slot_offsets()[xc.slots() - k]) < need) ++k;
                 return k;
             }
-            const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+            const int64_t blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
             return (int64_t) ((need + (uint64_t) blob - 1) / (uint64_t) blob);
         };
         auto part_slots = [&](const PfPart& p, int64_t c) -> int64_t {
-            return cache_slots_for(*p.cache, strata::prefill::Prefill::bytes_needed(g, *p.ses, c));
+            return cache_slots_for(*p.cache, dacan::prefill::Prefill::bytes_needed(g, *p.ses, c));
         };
         auto part_bytes = [&](const PfPart& p, int32_t first) -> uint64_t {
-            strata::core::ExpertCache& xc = *p.cache;
+            dacan::core::ExpertCache& xc = *p.cache;
             return xc.slot_offsets() ? (uint64_t) (xc.bytes() - (int64_t) xc.slot_offsets()[first])
                                      : (uint64_t) (xc.slots() - first) *
-                                           (uint64_t) strata::kernels::cpu::expert_layout().max_blob;
+                                           (uint64_t) dacan::kernels::cpu::expert_layout().max_blob;
         };
         // #340: a layer split whose caches already hold most experts streams few of them through the prompt path, so
         // the 384-slot ring (sized for a card that streams nearly every expert of a chunk) only makes every stage's
         // loan bigger: 96 slots (0.1.30's ring here) when >= 75% of the (layer, expert) pairs are resident.  One GPU
-        // keeps the pinned-share rule.  STRATA_SPLIT_RING=N: N slots on a split; 0: the pinned-share rule.
+        // keeps the pinned-share rule.  DACAN_SPLIT_RING=N: N slots on a split; 0: the pinned-share rule.
         if (multi_gpu && !host_res.empty()) {
             int64_t res_n = 0;
             for (const int32_t r : host_res) res_n += r >= 0;
             const double res_share = (double) res_n / (double) host_res.size();
-            const char* v = std::getenv("STRATA_SPLIT_RING");
+            const char* v = std::getenv("DACAN_SPLIT_RING");
             const int ring = v ? std::atoi(v) : (res_share >= 0.75 ? 96 : 0);
             if (ring > 0) {
-                strata::prefill::Prefill::set_ring_override(ring);
-                std::fprintf(stderr, "strata serve: layer split: %.0f%% of the experts resident, the prompt path's "
+                dacan::prefill::Prefill::set_ring_override(ring);
+                std::fprintf(stderr, "dacan serve: layer split: %.0f%% of the experts resident, the prompt path's "
                                      "streamed ring %d slots\n", 100.0 * res_share, ring);
             }
         }
@@ -6533,7 +6533,7 @@ int main(int argc, char **argv) try {
             // its own layer's blob, which on this rig averages 0.85 of it.  In slots the ring looked 18% cheaper
             // than it is, and a chunk whose ring only fitted after that discount was refused outright - the scan
             // stopped one step short while the chunk it did take had room to spare for the cap-sized ring.
-            const int64_t kBlob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+            const int64_t kBlob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
             auto ring_room = [&](int64_t c, const PfPart* only, int64_t cap) -> int64_t {
                 int64_t room = cap;
                 for (const PfPart& p : pf_parts) {
@@ -6544,7 +6544,7 @@ int main(int argc, char **argv) try {
                     const int64_t budget = std::max<int64_t>(0, std::min(p.cache->slots() - 128,
                                                                         kAutoLendPct * p.cache->slots() / 100));
                     const uint64_t avail = part_bytes(p, (int32_t) (p.cache->slots() - budget));
-                    const uint64_t nonring = strata::prefill::Prefill::bytes_needed_no_ring(g, *p.ses, c);
+                    const uint64_t nonring = dacan::prefill::Prefill::bytes_needed_no_ring(g, *p.ses, c);
                     room = std::min(room, (int64_t) ((avail - std::min(avail, nonring)) / (uint64_t) kBlob));
                 }
                 return room;
@@ -6555,7 +6555,7 @@ int main(int argc, char **argv) try {
             // largest chunk whose ring clears kRingMin.
             // 0.1.39's list with its ring: the chunk it would pick, and the size up to which a prompt keeps that ring
             auto old_pick = [&](const PfPart* only) -> int64_t {
-                strata::prefill::Prefill::set_ring_budget(0, 0);
+                dacan::prefill::Prefill::set_ring_budget(0, 0);
                 static constexpr int64_t kAutoChunks[] = {32768, 16384, 8192, 6144, 4096, 3072, 2048, 1024, 512, 256};
                 for (const int64_t c : kAutoChunks) {
                     if (c > 8192 && (c > o.prefill_auto_max || c > o.max_context)) continue;   // #282, as plan_lend
@@ -6569,21 +6569,21 @@ int main(int argc, char **argv) try {
                         if (fits(c, false, only)) return c;
                     return 0;
                 }
-                if (!strata::prefill::Prefill::ring_bytes_enabled()) return old_pick(only);   // STRATA_RING_BYTES=0
+                if (!dacan::prefill::Prefill::ring_bytes_enabled()) return old_pick(only);   // DACAN_RING_BYTES=0
                 const int64_t small = old_pick(only);
-                const int64_t cap = strata::prefill::Prefill::ring_cap_for(small);
+                const int64_t cap = dacan::prefill::Prefill::ring_cap_for(small);
                 auto probe = [&](int64_t floor) -> int64_t {
                     return biggest_chunk(auto_ceiling, [&](int64_t t) -> bool {
                         const int64_t room = ring_room(t, only, cap);
                         if (room < floor) return false;
-                        strata::prefill::Prefill::set_ring_budget((int) room, 0);
-                        // ring_slots() now returns `room` - unless STRATA_PREFILL_RING overrides it, in which
+                        dacan::prefill::Prefill::set_ring_budget((int) room, 0);
+                        // ring_slots() now returns `room` - unless DACAN_PREFILL_RING overrides it, in which
                         // case the chunk has to fit THAT ring, which is the pre-fix rule and the A/B arm
                         return fits(t, true, only);
                     });
                 };
                 int64_t c = probe(cap);
-                if (c == 0 && cap < strata::prefill::Prefill::ring_default_slots()) c = probe(kRingMin);
+                if (c == 0 && cap < dacan::prefill::Prefill::ring_default_slots()) c = probe(kRingMin);
                 return std::max(c, small);   // never a smaller chunk than 0.1.39's
             };
             const int64_t chunk = scan(nullptr);
@@ -6593,12 +6593,12 @@ int main(int argc, char **argv) try {
             const int64_t alone = pf_parts.size() > 1 ? scan(&pf_parts[0]) : chunk;
             // both scans left the ring override on their own last trial: put it back on the chunk that won, which
             // is what `init` lays out and what the INFO line reports
-            if (chunk > 0 && o.prefill_auto && strata::prefill::Prefill::ring_bytes_enabled()) {
+            if (chunk > 0 && o.prefill_auto && dacan::prefill::Prefill::ring_bytes_enabled()) {
                 // a prompt that fits 0.1.39's chunk keeps 0.1.39's ring (one chunk: the smaller ring only slowed
                 // it); the byte-budget ring is for the chunks past it
                 const int64_t small = old_pick(nullptr);
-                strata::prefill::Prefill::set_ring_budget(
-                    small >= chunk ? 0 : (int) ring_room(chunk, nullptr, strata::prefill::Prefill::ring_cap_for(small)),
+                dacan::prefill::Prefill::set_ring_budget(
+                    small >= chunk ? 0 : (int) ring_room(chunk, nullptr, dacan::prefill::Prefill::ring_cap_for(small)),
                     small);
             }
             if (chunk > 0 && alone > chunk) {
@@ -6621,7 +6621,7 @@ int main(int argc, char **argv) try {
                     const std::string pct =
                         o.prefill_auto ? ", and lend at most " + std::to_string(kAutoLendPct) + "%" : "";
                     std::fprintf(stderr,
-                                 "strata serve: WARNING: prompt chunk %lld "
+                                 "dacan serve: WARNING: prompt chunk %lld "
                                  "tokens, not %lld: CUDA%d (%s) "
                                  "has %lld expert-cache slots, and a "
                                  "%lld-token chunk borrows %lld of them "
@@ -6632,7 +6632,7 @@ int main(int argc, char **argv) try {
                                  (long long)alone,
                                  (long long)part_slots(p, alone), pct.c_str());
                     // the helper tiers start at CUDA1 without a split (and are enabled in order)
-                    std::fprintf(stderr, "strata serve:   a card this small can serve as a helper expert cache "
+                    std::fprintf(stderr, "dacan serve:   a card this small can serve as a helper expert cache "
                                          "instead of a split stage: without --layer-split, with %s "
                                          "(docs/SECOND_GPU.md)\n",
                                  dev == 1 ? "--expert-cache-device1 N" : "--expert-cache-device1..3 N, in order");
@@ -6641,13 +6641,13 @@ int main(int argc, char **argv) try {
             if (chunk > 0) {
                 if (o.prefill_auto)
                     // the RESOLVED ring, not the room offered: ring_slots() clamps to [16, RING_MAX] and a chunk
-                    // under stream_all_min() gets STAGE, and STRATA_PREFILL_RING overrides both.  This is what
+                    // under stream_all_min() gets STAGE, and DACAN_PREFILL_RING overrides both.  This is what
                     // `init` lays out, and what the INFO line reports to the Monitor tab.
-                    std::fprintf(stderr, "strata serve: prompt chunk auto: %lld tokens, a %lld-slot ring\n",
+                    std::fprintf(stderr, "dacan serve: prompt chunk auto: %lld tokens, a %lld-slot ring\n",
                                  (long long) chunk,
-                                 (long long) strata::prefill::Prefill::ring_slots_for(chunk));
+                                 (long long) dacan::prefill::Prefill::ring_slots_for(chunk));
                 else if (chunk != o.prefill_chunk)
-                    std::fprintf(stderr, "strata serve: prompt chunk %lld -> %lld tokens so its buffers fit in "
+                    std::fprintf(stderr, "dacan serve: prompt chunk %lld -> %lld tokens so its buffers fit in "
                                          "every expert cache\n", (long long) o.prefill_chunk, (long long) chunk);
                 o.prefill_chunk = chunk;
                 for (PfPart& p : pf_parts) {
@@ -6659,14 +6659,14 @@ int main(int argc, char **argv) try {
                 // borrowing cache slots: nothing of it is lent, streamed during the prompt or refilled after it.
                 // Room = the buffers + 1.5 GiB (the verify windows, the draft head, hipBLAS/cuBLAS workspaces made
                 // after this).  Layer splits only - one GPU keeps its loan exactly as before.
-                // STRATA_SPLIT_OWN_BUFFERS=0: every stage borrows (0.1.30/0.1.31).
+                // DACAN_SPLIT_OWN_BUFFERS=0: every stage borrows (0.1.30/0.1.31).
                 static const bool own_ok = [] {
-                    const char* v = std::getenv("STRATA_SPLIT_OWN_BUFFERS");
+                    const char* v = std::getenv("DACAN_SPLIT_OWN_BUFFERS");
                     return v == nullptr || v[0] != '0';
                 }();
                 if (pf_parts.size() > 1 && own_ok) {
                     for (PfPart& p : pf_parts) {
-                        const strata::core::OnDevice on(p.dev);
+                        const dacan::core::OnDevice on(p.dev);
                         size_t fb = 0, tb = 0;
                         /*
                         DPCT1010: SYCL uses exceptions to report errors and
@@ -6685,9 +6685,9 @@ int main(int argc, char **argv) try {
                                     fb, tb)) != 0) {
                             (void)0; continue;
                         }
-                        const uint64_t need = strata::prefill::Prefill::bytes_needed(g, *p.ses, chunk);
+                        const uint64_t need = dacan::prefill::Prefill::bytes_needed(g, *p.ses, chunk);
                         if ((uint64_t) fb >= need + (3ull << 29)) {
-                            std::fprintf(stderr, "strata serve:   CUDA%d keeps its own prompt buffers (%.2f GiB of "
+                            std::fprintf(stderr, "dacan serve:   CUDA%d keeps its own prompt buffers (%.2f GiB of "
                                                  "%.2f GiB free): no loan\n", p.dev < 0 ? 0 : p.dev,
                                          (double) need / 1073741824.0, (double) fb / 1073741824.0);
                             p.first = -1;
@@ -6705,10 +6705,10 @@ int main(int argc, char **argv) try {
                 // here and so do we, rather than refusing to start - but say what every stage has, because a split
                 // stage that has to allocate these on top of a cache that already filled its VRAM will not fit,
                 // and `init` would otherwise report only that the buffers do not fit.
-                std::fprintf(stderr, "strata serve: no stage can lend the prompt path its %lld-token buffers, so "
+                std::fprintf(stderr, "dacan serve: no stage can lend the prompt path its %lld-token buffers, so "
                                      "each stage allocates its own:\n", (long long) o.prefill_chunk);
                 for (const PfPart& p : pf_parts)
-                    std::fprintf(stderr, "strata serve:   CUDA%d has %lld slots, and a %lld-token chunk needs "
+                    std::fprintf(stderr, "dacan serve:   CUDA%d has %lld slots, and a %lld-token chunk needs "
                                          "the last %lld of them\n", p.dev < 0 ? 0 : p.dev,
                                  (long long) p.cache->slots(), (long long) o.prefill_chunk,
                                  (long long) part_slots(p, o.prefill_chunk));
@@ -6720,15 +6720,15 @@ int main(int argc, char **argv) try {
         for (size_t i = 1; i < pf_parts.size(); ++i) any_loan = any_loan || pf_parts[i].first >= 0;
         if (any_loan) {
             if (borrow != nullptr)
-                std::fprintf(stderr, "strata serve: the prompt path borrows %lld CUDA0 cache slots (%.2f GiB)\n",
+                std::fprintf(stderr, "dacan serve: the prompt path borrows %lld CUDA0 cache slots (%.2f GiB)\n",
                              (long long) (xcache.slots() - lend_first), (double) borrow_bytes / 1073741824.0);
             for (size_t i = 1; i < pf_parts.size(); ++i)   // one loan per stage, from that stage's own cache
-                if (pf_parts[i].first >= 0) std::fprintf(stderr, "strata serve:   CUDA%d prompt path borrows %lld of its %lld slots (%.2f GiB)\n",
+                if (pf_parts[i].first >= 0) std::fprintf(stderr, "dacan serve:   CUDA%d prompt path borrows %lld of its %lld slots (%.2f GiB)\n",
                              pf_parts[i].dev, (long long) (pf_parts[i].cache->slots() - pf_parts[i].first),
                              (long long) pf_parts[i].cache->slots(),
                              (double) part_bytes(pf_parts[i], pf_parts[i].first) / 1073741824.0);
         } else {
-            std::fprintf(stderr, "strata serve: the prompt path allocates its own buffers (too few cache slots to borrow)\n");
+            std::fprintf(stderr, "dacan serve: the prompt path allocates its own buffers (too few cache slots to borrow)\n");
         }
         rss_probe("the prompt path set up");
         // layer split across GPUs: a prompt path per stage, each handing its chunk's rows to the next.
@@ -6740,7 +6740,7 @@ int main(int argc, char **argv) try {
             for (size_t i = 0; i < stages.size(); ++i) {
                 GpuStage& st = *stages[i];
                 st.sp.set_stage(st.lb, i + 1 < stages.size() ? st.le : -1, i + 1 < stages.size() ? &stages[i + 1]->sp : nullptr);
-                const strata::core::OnDevice on(st.dev);
+                const dacan::core::OnDevice on(st.dev);
                 void* sb = nullptr;              // this stage's own loan, out of its own cache
                 uint64_t sbb = 0;
                 // `first < 0`: no loan was taken (nothing was lendable), so this stage allocates its own buffers
@@ -6772,7 +6772,7 @@ int main(int argc, char **argv) try {
                     const bool loan = i == 0 ? borrow != nullptr : (i < pf_parts.size() && pf_parts[i].first >= 0);
                     if (loan) continue;
                     const int dev = i == 0 ? -1 : stages[i - 1]->dev;
-                    const strata::core::OnDevice on(dev);
+                    const dacan::core::OnDevice on(dev);
                     size_t fb = 0, tb = 0;
                     /*
                     DPCT1106: 'cudaMemGetInfo' was migrated with the Intel
@@ -6781,7 +6781,7 @@ int main(int argc, char **argv) try {
                     code.
                     */
                     dpct::get_current_device().get_memory_info(fb, tb);
-                    const int64_t need = (int64_t) strata::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
+                    const int64_t need = (int64_t) dacan::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c);
                     if (need + kHeadroom > (int64_t) fb) {
                         dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;
                         return false;
@@ -6805,7 +6805,7 @@ int main(int argc, char **argv) try {
                     if (s < o.prefill_chunk && own_fits(s, d2, n2, f2)) { c = s; break; }
                 }
                 if (c > 0) {
-                    std::fprintf(stderr, "strata serve: a %lld-token chunk's prompt buffers need %lld MiB on CUDA%d, "
+                    std::fprintf(stderr, "dacan serve: a %lld-token chunk's prompt buffers need %lld MiB on CUDA%d, "
                                          "%lld MiB free: %lld-token chunks\n", (long long) o.prefill_chunk,
                                  (long long) (need >> 20), dev, (long long) (fb >> 20), (long long) c);
                     o.prefill_chunk = c;
@@ -6819,11 +6819,11 @@ int main(int argc, char **argv) try {
             for (const int64_t c : kStepChunks)
                 if (c < o.prefill_chunk) { next = c; break; }
             if (r == 2 && next > 0) {
-                std::fprintf(stderr, "strata serve: %s: trying a %lld-token chunk\n", err.c_str(), (long long) next);
+                std::fprintf(stderr, "dacan serve: %s: trying a %lld-token chunk\n", err.c_str(), (long long) next);
                 // start the prompt paths over (a failed init may hold buffers), and consume the failed allocation's
                 // error: it is sticky, and the next launch check would report "out of memory" for a kernel
                 for (auto& stp : stages) {
-                    const strata::core::OnDevice on(stp->dev);
+                    const dacan::core::OnDevice on(stp->dev);
                     stp->sp.reset();
                     /*
                     DPCT1010: SYCL uses exceptions to report errors and
@@ -6853,9 +6853,9 @@ int main(int argc, char **argv) try {
                 err.clear();
                 continue;
             }
-            std::fprintf(stderr, "strata serve: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan serve: %s\n", err.c_str());
             if (err.find("fit") != std::string::npos)   // #85: say what frees VRAM
-                std::fprintf(stderr, "strata serve: the GPU has too little free VRAM for the prompt path: turn images "
+                std::fprintf(stderr, "dacan serve: the GPU has too little free VRAM for the prompt path: turn images "
                                      "off (setup: --vision no), close other programs using the GPU, use a shorter "
                                      "context, or read prompts in smaller chunks (--prefill 512)\n");
             return 1;
@@ -6863,35 +6863,35 @@ int main(int argc, char **argv) try {
         if (peer.valid() && o.peer_prefill_rows != 0) {
             const int64_t rows = o.peer_prefill_rows > 0 ? o.peer_prefill_rows : o.prefill_chunk * K / 2;
             if (!sp.set_peer(&peer, rows, err)) {
-                std::fprintf(stderr, "strata serve: %s - the prompt path stays on the primary GPU\n", err.c_str());
+                std::fprintf(stderr, "dacan serve: %s - the prompt path stays on the primary GPU\n", err.c_str());
                 err.clear();
             }
         }
         // a layer split: a one-chunk prompt runs the stages one after the other, so each stage's prompt path gets the
         // next stage's GPU (the last one the first's) to stream and compute a share of its experts meanwhile
         if (multi_gpu && !stages.empty()) {
-            std::vector<std::pair<strata::prefill::Prefill*, int>> paths{{&sp, 0}};
+            std::vector<std::pair<dacan::prefill::Prefill*, int>> paths{{&sp, 0}};
             for (const auto& st : stages) paths.emplace_back(&st->sp, st->dev);
             for (size_t i = 0; i < paths.size(); ++i) {
-                const strata::core::OnDevice on(paths[i].second);
+                const dacan::core::OnDevice on(paths[i].second);
                 if (!paths[i].first->set_stage_helper(paths[(i + 1) % paths.size()].first, err)) {
-                    std::fprintf(stderr, "strata serve: %s - stage %zu reads its prompts alone\n", err.c_str(), i);
+                    std::fprintf(stderr, "dacan serve: %s - stage %zu reads its prompts alone\n", err.c_str(), i);
                     err.clear();
                 }
             }
         }
         mem_mark("the head and the prompt path");
-        // #340: STRATA_SPLIT_SMALL_OWN=S (tokens): on a layer split, every stage that borrows keeps the slots for an
+        // #340: DACAN_SPLIT_SMALL_OWN=S (tokens): on a layer split, every stage that borrows keeps the slots for an
         // S-token chunk's buffers for the whole session (0.1.29's own buffers, carved from the tail of its cache):
         // a request of at most S prompt tokens then lends, streams and refills nothing, a longer one lends (and
         // refills) only the slots above them.  Their experts stay non-resident (the CPU / PCIe path computes them).
-        // STRATA_SPLIT_SMALL_MAX=M: a request of at most M prompt tokens reads in S-token chunks on those stages
+        // DACAN_SPLIT_SMALL_MAX=M: a request of at most M prompt tokens reads in S-token chunks on those stages
         // (several chunks, still nothing lent) instead of borrowing for a bigger one.
         int64_t split_small = 0, split_small_max = 0;
         if (multi_gpu && !pf_parts.empty() && !host_res.empty()) {
-            const char* v = std::getenv("STRATA_SPLIT_SMALL_OWN");
+            const char* v = std::getenv("DACAN_SPLIT_SMALL_OWN");
             const int64_t S = v ? request_chunk(std::atoll(v), o.prefill_chunk) : 0;
-            const char* vm = std::getenv("STRATA_SPLIT_SMALL_MAX");
+            const char* vm = std::getenv("DACAN_SPLIT_SMALL_MAX");
             split_small = S;
             split_small_max = S > 0 ? std::max<int64_t>(S, vm ? std::atoll(vm) : S) : 0;
             int64_t evicted = 0;
@@ -6902,10 +6902,10 @@ int main(int argc, char **argv) try {
                 for (int64_t l = p.lb; l < p.le; ++l)
                     for (int64_t ex = 0; ex < g.n_expert; ++ex) {
                         int32_t& r = host_res[(size_t) (l * g.n_expert + ex)];
-                        if (r >= first_s) { r = strata::core::kNotResident; ++n; }
+                        if (r >= first_s) { r = dacan::core::kNotResident; ++n; }
                     }
                 evicted += n;
-                std::fprintf(stderr, "strata serve:   CUDA%d keeps %lld slots for %lld-token prompts (%lld experts "
+                std::fprintf(stderr, "dacan serve:   CUDA%d keeps %lld slots for %lld-token prompts (%lld experts "
                                      "no longer resident)\n", p.dev < 0 ? 0 : p.dev,
                              (long long) (p.cache->slots() - first_s), (long long) S, (long long) n);
             }
@@ -6913,7 +6913,7 @@ int main(int argc, char **argv) try {
                 if (d_res != nullptr)
                     res_put(d_res);
                 for (auto& st : stages) {
-                    const strata::core::OnDevice on(st->dev);
+                    const dacan::core::OnDevice on(st->dev);
                     res_put(st->d_res);
                 }
             }
@@ -6924,21 +6924,21 @@ int main(int argc, char **argv) try {
         // the widest window; a request without penalties gets a null buffer and takes the byte-for-byte
         // neutral path (no upload, no buffer handed to the sampler).
         constexpr int kPenaltyWindowCap = 4096;
-        constexpr size_t kHistSlots = (size_t) kPenaltyWindowCap * (size_t) strata::kernels::kVerifyMaxT;
+        constexpr size_t kHistSlots = (size_t) kPenaltyWindowCap * (size_t) dacan::kernels::kVerifyMaxT;
         int32_t* d_hist = nullptr;
         std::vector<int32_t> hist_stage(kHistSlots, -1);
         const int hist_dev = last_st ? last_st->dev : -1;   // with the head: the last stage's device
-        if (const strata::core::OnDevice on_h(hist_dev);
+        if (const dacan::core::OnDevice on_h(hist_dev);
             DPCT_CHECK_ERROR(d_hist = sycl::malloc_device<int32_t>(
                                  kHistSlots, dpct::get_in_order_queue())) !=
             0) {
-            std::fprintf(stderr, "strata serve: the penalty-history allocation failed\n");
+            std::fprintf(stderr, "dacan serve: the penalty-history allocation failed\n");
             return 1;
         }
-        strata::core::Verifier ver;
-        strata::core::VerifyHits vh;
+        dacan::core::Verifier ver;
+        dacan::core::VerifyHits vh;
         vh.d_res = thits.d_res;
-        if (mirror_table_d) strata::kernels::resident_plan_set_mirror(thits.d_res, mirror_table_d);
+        if (mirror_table_d) dacan::kernels::resident_plan_set_mirror(thits.d_res, mirror_table_d);
         vh.h_res = host_res.empty() ? nullptr : host_res.data();
         vh.cache_base = thits.cache_base;
         vh.blob = thits.blob;
@@ -6947,9 +6947,9 @@ int main(int argc, char **argv) try {
         // Layer split: `ver` runs layers [0, K1) and hands its residual to the next stage's verifier, and so on; the
         // last runs the head.  The hand-offs are mapped pinned memory, portable: a stage on another GPU reads it.
         // (--split-device 0: the second stage on this GPU, sharing its weights, session and cache - the A/B.)
-        strata::core::Verifier ver_same;
+        dacan::core::Verifier ver_same;
         SplitDrive split_drive;
-        auto stage_ver = [&](int st) -> strata::core::Verifier& {
+        auto stage_ver = [&](int st) -> dacan::core::Verifier& {
             return st == 0 ? ver : split_same ? ver_same : stages[(size_t) st - 1]->ver;
         };
         auto pcie_num_of = [](double f) { return std::max(0, std::min(256, (int) (f * 256.0 + 0.5))); };
@@ -6958,7 +6958,7 @@ int main(int argc, char **argv) try {
         // for the odd ones, sharing one stream of their card, and a hand-off per parity - so stage 0 can run window
         // K+1 while stage 1 still reads window K's hand-off
         const bool pipe = o.pipeline_windows > 0 && n_stages == 2 && !split_same && stages.size() == 1;
-        strata::core::Verifier ver_b;
+        dacan::core::Verifier ver_b;
         SplitDrive split_drive_b;
         dpct::queue_ptr pl_stream[2] = {&dpct::get_in_order_queue(),
                                         &dpct::get_in_order_queue()};
@@ -6972,7 +6972,7 @@ int main(int argc, char **argv) try {
                     pl_stream[0] =
                         dpct::get_current_device().create_queue(true)) == 0;
             {
-                const strata::core::OnDevice on(stages[0]->dev);
+                const dacan::core::OnDevice on(stages[0]->dev);
                 /*
                 DPCT1025: The SYCL queue is created ignoring the flag and
                 priority options.
@@ -6983,19 +6983,19 @@ int main(int argc, char **argv) try {
                         pl_stream[1] =
                             dpct::get_current_device().create_queue(true)) == 0;
             }
-            if (!ok_p) { std::fprintf(stderr, "strata serve: --pipeline-windows: stream creation failed\n"); return 1; }
-            for (strata::core::Verifier* v : {&ver, &ver_b}) {
+            if (!ok_p) { std::fprintf(stderr, "dacan serve: --pipeline-windows: stream creation failed\n"); return 1; }
+            for (dacan::core::Verifier* v : {&ver, &ver_b}) {
                 v->set_stream(pl_stream[0]);
                 v->set_always_publish(true);
             }
-            for (strata::core::Verifier* v : {&stages[0]->ver, &stages[0]->ver_b}) {
+            for (dacan::core::Verifier* v : {&stages[0]->ver, &stages[0]->ver_b}) {
                 v->set_stream(pl_stream[1]);
                 v->set_always_publish(true);
             }
         }
         if (n_stages > 1) {
-            const size_t hb = (size_t) strata::kernels::kVerifyMaxT *
-                              (size_t) strata::core::Verifier::handoff_floats(g) * sizeof(float);
+            const size_t hb = (size_t) dacan::kernels::kVerifyMaxT *
+                              (size_t) dacan::core::Verifier::handoff_floats(g) * sizeof(float);
             std::vector<float*> hand((size_t) n_stages - 1, nullptr);
             for (float*& h : hand) {
                 float* hh = nullptr;
@@ -7013,7 +7013,7 @@ int main(int argc, char **argv) try {
                                          hb, dpct::get_in_order_queue())) !=
                         0 ||
                     DPCT_CHECK_ERROR(*(void **)&h = (float *)hh) != 0) {
-                    std::fprintf(stderr, "strata serve: the layer-split hand-off allocation failed\n");
+                    std::fprintf(stderr, "dacan serve: the layer-split hand-off allocation failed\n");
                     return 1;
                 }
                 std::memset(hh, 0, hb);
@@ -7034,8 +7034,8 @@ int main(int argc, char **argv) try {
                     ok_s = ver_same.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max(o.spec, o.batch), err);
                 } else {
                     GpuStage& gs = *stages[(size_t) st - 1];
-                    const strata::core::OnDevice on(gs.dev);
-                    strata::core::VerifyHits vs;
+                    const dacan::core::OnDevice on(gs.dev);
+                    dacan::core::VerifyHits vs;
                     vs.d_res = gs.d_res;
                     vs.h_res = host_res.empty() ? nullptr : host_res.data();
                     vs.cache_base = gs.cache.device_slot(0);
@@ -7049,7 +7049,7 @@ int main(int argc, char **argv) try {
                     split_drive.pcie_num[st] = pcie_num_of(gs.pcie_frac);
                 }
                 if (!ok_s) {
-                    std::fprintf(stderr, "strata serve: layer split, stage %d: %s\n", st + 1, err.c_str());
+                    std::fprintf(stderr, "dacan serve: layer split, stage %d: %s\n", st + 1, err.c_str());
                     return 1;
                 }
             }
@@ -7058,14 +7058,14 @@ int main(int argc, char **argv) try {
             for (int st = 1; st < n_stages; ++st)
                 plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
                           " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
-            std::fprintf(stderr, "strata serve: layer split: layers %s, one hand-off per window\n", plan_s.c_str());
+            std::fprintf(stderr, "dacan serve: layer split: layers %s, one hand-off per window\n", plan_s.c_str());
         }
         // --pipeline-windows: the odd windows' verifiers and their hand-off (initialized before `ver`, which stays the
         // watchdog's verifier), and the drafter's own row buffer, which either parity's rows are copied into
         float* pl_mtp_R = nullptr;
         if (pipe) {
-            const size_t hb = (size_t) strata::kernels::kVerifyMaxT *
-                              (size_t) strata::core::Verifier::handoff_floats(g) * sizeof(float);
+            const size_t hb = (size_t) dacan::kernels::kVerifyMaxT *
+                              (size_t) dacan::core::Verifier::handoff_floats(g) * sizeof(float);
             float *hh = nullptr, *hand_b = nullptr;
             /*
             DPCT1048: The original value cudaHostAllocMapped is not
@@ -7080,7 +7080,7 @@ int main(int argc, char **argv) try {
             if (DPCT_CHECK_ERROR(hh = (float *)sycl::malloc_host(
                                      hb, dpct::get_in_order_queue())) != 0 ||
                 DPCT_CHECK_ERROR(*(void **)&hand_b = (float *)hh) != 0) {
-                std::fprintf(stderr, "strata serve: --pipeline-windows: the second hand-off allocation failed\n");
+                std::fprintf(stderr, "dacan serve: --pipeline-windows: the second hand-off allocation failed\n");
                 return 1;
             }
             std::memset(hh, 0, hb);
@@ -7088,8 +7088,8 @@ int main(int argc, char **argv) try {
             ver_b.set_stage(0, split_at[0], nullptr, hand_b);
             gs.ver_b.set_stage(split_at[0], -1, hand_b, nullptr);
             {
-                const strata::core::OnDevice on(gs.dev);
-                strata::core::VerifyHits vs;
+                const dacan::core::OnDevice on(gs.dev);
+                dacan::core::VerifyHits vs;
                 vs.d_res = gs.d_res;
                 vs.h_res = host_res.empty() ? nullptr : host_res.data();
                 vs.cache_base = gs.cache.device_slot(0);
@@ -7097,21 +7097,21 @@ int main(int argc, char **argv) try {
                 vs.slot_off = gs.cache.slot_offsets();
                 vs.n_slots = gs.cache.slots();
                 if (!gs.ver_b.init(gs.wt, g, gs.ss, vs, gs.head.loaded() ? &gs.head : nullptr, o.spec, err)) {
-                    std::fprintf(stderr, "strata serve: --pipeline-windows: the second verifier on CUDA%d (the later "
+                    std::fprintf(stderr, "dacan serve: --pipeline-windows: the second verifier on CUDA%d (the later "
                                          "card): %s (raise --vram-reserve-mib by ~200, or --pipeline-windows 0)\n",
                                  gs.dev, err.c_str());
                     return 1;
                 }
                 if (DPCT_CHECK_ERROR(pl_mtp_R = sycl::malloc_device<float>(
-                                         (size_t)strata::kernels::kVerifyMaxT *
+                                         (size_t)dacan::kernels::kVerifyMaxT *
                                              (size_t)(g.hc * g.n_embd),
                                          dpct::get_in_order_queue())) != 0) {
-                    std::fprintf(stderr, "strata serve: --pipeline-windows: the drafter's row buffer does not fit\n");
+                    std::fprintf(stderr, "dacan serve: --pipeline-windows: the drafter's row buffer does not fit\n");
                     return 1;
                 }
             }
             if (!ver_b.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
-                std::fprintf(stderr, "strata serve: --pipeline-windows: the second verifier on CUDA0 (the first card): "
+                std::fprintf(stderr, "dacan serve: --pipeline-windows: the second verifier on CUDA0 (the first card): "
                                      "%s (raise --vram-reserve-mib by ~200, or --pipeline-windows 0)\n", err.c_str());
                 return 1;
             }
@@ -7120,10 +7120,10 @@ int main(int argc, char **argv) try {
         ver.set_remote_expert_opt(remote_opt.get());
         if (batch_mtp) ver.set_batch_graph_limit(64);   // --batch-mtp only: slot rotation makes many layouts (LRU); 0.1.39 keeps all
         if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr,
-                      batch_mtp ? strata::kernels::kVerifyMaxT : std::max(o.spec, o.batch), err) ||
+                      batch_mtp ? dacan::kernels::kVerifyMaxT : std::max(o.spec, o.batch), err) ||
             (use_mtp && !mtp.bind(last_st ? last_st->wt : wt, last_st ? &last_st->head : &native_head,
                                   pipe ? pl_mtp_R : ver.final_R_all(), err))) {
-            std::fprintf(stderr, "strata serve: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan serve: %s\n", err.c_str());
             return 1;
         }
         if (pipe) mtp.set_source_R(ver.final_R_all());   // the serial decode's rows (the last stage's even verifier)
@@ -7144,13 +7144,13 @@ int main(int argc, char **argv) try {
                 if (DPCT_CHECK_ERROR(r = (float *)sycl::malloc_device(
                                          bytes, dpct::get_in_order_queue())) !=
                     0) {
-                    std::fprintf(stderr, "strata serve: batch MTP slot %d residual buffer does not fit%s\n",
+                    std::fprintf(stderr, "dacan serve: batch MTP slot %d residual buffer does not fit%s\n",
                                  b, vram_free_note().c_str());
                     return 1;
                 }
                 slot_mtp_rows.emplace_back(r, free_slot_mtp_rows);
                 if (!slot_mtp[(size_t) b]->bind(wt, &native_head, r, err, &mtp)) {
-                    std::fprintf(stderr, "strata serve: batch MTP slot %d: %s%s\n", b, err.c_str(),
+                    std::fprintf(stderr, "dacan serve: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
                     return 1;
                 }
@@ -7159,12 +7159,12 @@ int main(int argc, char **argv) try {
         // each stage's verifier gets its stage's slot sessions
         if (o.batch > 0) {
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
-                std::vector<strata::core::SessionState*> ptrs;
+                std::vector<dacan::core::SessionState*> ptrs;
                 for (auto& u : bslot_ss[k]) ptrs.push_back(u.get());
-                strata::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
-                const strata::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
+                dacan::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
+                const dacan::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
                 if (!vk.init_slots(ptrs, err)) {
-                    std::fprintf(stderr, "strata serve: --batch, stage %zu: %s\n", k + 1, err.c_str());
+                    std::fprintf(stderr, "dacan serve: --batch, stage %zu: %s\n", k + 1, err.c_str());
                     return 1;
                 }
             }
@@ -7186,7 +7186,7 @@ int main(int argc, char **argv) try {
             ver_b.set_pcie_mode(o.pcie_mode == "dma" ? 0 : o.pcie_mode == "direct" ? 1 : 2);
         }
         // the pool the verify windows call: with a layer split, the wrapper that routes each layer to its stage
-        const strata::core::PoolMultiFn win_pool_fn = n_stages > 1 ? &drive_pool_split : &drive_pool_multi;
+        const dacan::core::PoolMultiFn win_pool_fn = n_stages > 1 ? &drive_pool_split : &drive_pool_multi;
         void* const win_pool_user = n_stages > 1 ? (void*) &split_drive : (void*) &drive;
         mem_mark("the verifier and the drafter's binding");
         ver.set_split(o.spec_split);
@@ -7198,7 +7198,7 @@ int main(int argc, char **argv) try {
         // --pipeline-windows 2: stage 0's GDN state before a speculative commit, restored when the guess was wrong.
         // Window W reads the state its snapshot must hold and no window writes it (only commits do), so it is copied
         // on a side stream while W runs, into the buffer of W's parity, and only W's speculative commit waits for it
-        // (STRATA_PIPELINE_SNAP_OVERLAP=0: one buffer, copied on the critical path).
+        // (DACAN_PIPELINE_SNAP_OVERLAP=0: one buffer, copied on the critical path).
         const size_t pl_snap_bytes = pipe ? gdn_snapshot_bytes(ss) : 0;
         float* pl_snap2[2] = {nullptr, nullptr};
         dpct::queue_ptr pl_snap_stream = &dpct::get_in_order_queue();
@@ -7209,14 +7209,14 @@ int main(int argc, char **argv) try {
             if (DPCT_CHECK_ERROR(
                     pl_snap2[0] = (float *)sycl::malloc_device(
                         pl_snap_bytes, dpct::get_in_order_queue())) != 0) {
-                std::fprintf(stderr, "strata serve: --pipeline-windows 2: the GDN snapshot (%.1f MiB) does not fit; the "
+                std::fprintf(stderr, "dacan serve: --pipeline-windows 2: the GDN snapshot (%.1f MiB) does not fit; the "
                                      "decode stays serial\n", (double) pl_snap_bytes / 1048576.0);
                 /*
                 DPCT1026: The call to cudaGetLastError was removed because
                 this functionality is redundant in SYCL.
                 */
                 pl_snap2[0] = nullptr;
-            } else if ([] { const char* v = pipe_dbg_env("STRATA_PIPELINE_SNAP_OVERLAP"); return v == nullptr || std::atoi(v) != 0; }()) {
+            } else if ([] { const char* v = pipe_dbg_env("DACAN_PIPELINE_SNAP_OVERLAP"); return v == nullptr || std::atoi(v) != 0; }()) {
                 pl_snap_overlap =
                     DPCT_CHECK_ERROR(
                         pl_snap2[1] = (float *)sycl::malloc_device(
@@ -7243,13 +7243,13 @@ int main(int argc, char **argv) try {
             }
         }
         if (pipe)
-            std::fprintf(stderr, "strata serve: --pipeline-windows %d: two verifiers per stage, the stages overlap across "
+            std::fprintf(stderr, "dacan serve: --pipeline-windows %d: two verifiers per stage, the stages overlap across "
                                  "windows%s\n", o.pipeline_windows,
                          pl_snap2[0] == nullptr ? "" : pl_snap_overlap ? " (decode too; the GDN snapshots beside the window)"
                                                                        : " (decode too; the GDN snapshot on the critical path)");
         // the verifiers by [stage][parity], their pool routing, and the drafter's events (in a pipelined prompt read, a
         // stage-1 window waits until the drafter has read the rows of the same parity's previous window)
-        strata::core::Verifier* PV[2][2] = {{&ver, &ver_b}, {pipe ? &stages[0]->ver : nullptr, pipe ? &stages[0]->ver_b : nullptr}};
+        dacan::core::Verifier* PV[2][2] = {{&ver, &ver_b}, {pipe ? &stages[0]->ver : nullptr, pipe ? &stages[0]->ver_b : nullptr}};
         SplitDrive* PSD[2] = {&split_drive, &split_drive_b};
         dpct::event_ptr pl_mtp_ev[2] = {nullptr, nullptr};
         bool pl_mtp_live[2] = {false, false};
@@ -7260,12 +7260,12 @@ int main(int argc, char **argv) try {
         if (pl_prepared) return true;
             for (int st = 0; st < 2; ++st)
                 for (int par = 0; par < 2; ++par) {
-                    const strata::core::OnDevice on(PV[st][par]->device());
+                    const dacan::core::OnDevice on(PV[st][par]->device());
                     if (!PV[st][par]->capture_all(e)) return false;
                 }
             if (!mtp.prepare_prefill(e)) return false;
             if (o.pipeline_windows >= 2 && pl_snap2[0] != nullptr && !mtp.prepare_chain(e)) return false;
-            const strata::core::OnDevice on(mtp.device());
+            const dacan::core::OnDevice on(mtp.device());
             for (dpct::event_ptr &ev : pl_mtp_ev)
                 if (ev == nullptr &&
                     DPCT_CHECK_ERROR(ev = new sycl::event()) != 0) {
@@ -7291,7 +7291,7 @@ int main(int argc, char **argv) try {
                 bool any = false;
                 for (int st = 0; st < 2; ++st)
                     for (int par = 0; par < 2; ++par) {
-                        strata::core::Verifier& v = *PV[st][par];
+                        dacan::core::Verifier& v = *PV[st][par];
                         if (!v.in_flight()) continue;
                         any = true;
                         if (v.service(&drive_pool_split, PSD[par], e2) < 0) return;
@@ -7301,10 +7301,10 @@ int main(int argc, char **argv) try {
                 if (!any) break;
             }
             for (int st = 0; st < 2; ++st) {
-                const strata::core::OnDevice on(PV[st][0]->device());
+                const dacan::core::OnDevice on(PV[st][0]->device());
                 PV[st][0]->stream()->wait();
             }
-            const strata::core::OnDevice on(mtp.device());
+            const dacan::core::OnDevice on(mtp.device());
             mtp.stream()->wait();
         }
         catch (sycl::exception const &exc) {
@@ -7330,7 +7330,7 @@ int main(int argc, char **argv) try {
         bool cvec_cached = true;   // the control vector's state the live session and the checkpoints were read with
         // without --mtp the conversation cache stays on: a parked image carries the draft layer's K/V only when there is one
         // (the snapshots accept a null draft)
-        strata::core::ConversationCache conversations(
+        dacan::core::ConversationCache conversations(
             o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
             (size_t) o.conversation_cache_slots);
         // Disk sessions: what a session file is bound to.  The model fingerprint samples every model input this
@@ -7338,12 +7338,12 @@ int main(int argc, char **argv) try {
         // that change what the saved bytes mean - the rope (K is cached post-RoPE), the loaded control vector, the
         // K/V format and the arithmetic switches.  Sampling, seeds, draft tuning and the expert tier are not in it.
         std::optional<uint64_t> model_fp, config_fp;
-        auto session_identity = [&](strata::core::SessionFileIdentity& id, std::string& e,
+        auto session_identity = [&](dacan::core::SessionFileIdentity& id, std::string& e,
                                     const std::function<void()>& next_file) -> bool {
             if (!model_fp) {
                 // what the loaders actually resolved: the CLI inputs, the pack's files and - from the expert source
                 // itself - every file its experts were read from (native_experts.txt can name GGUFs per layer/role)
-                strata::core::SessionInputs in;
+                dacan::core::SessionInputs in;
                 in.native_shards = o.native_shards;
                 in.native_dense = o.native_dense_gguf;
                 in.native_head = o.native_head_shards;
@@ -7352,7 +7352,7 @@ int main(int argc, char **argv) try {
                 in.pack = o.pack;
                 in.mtp = o.mtp.empty() ? std::string() : o.mtp + "/dense.bin";
                 if (srcp != nullptr) in.experts = srcp->model_inputs();
-                std::vector<strata::core::SessionModelFile> files = strata::core::session_model_inputs(in);
+                std::vector<dacan::core::SessionModelFile> files = dacan::core::session_model_inputs(in);
                 // the pack's other files the loader reads (weights.cpp, expert_layout.cpp)
                 if (!o.pack.empty()) {
                     for (const char* n : {"index.txt", "dense.bin"}) files.push_back({std::string("pack ") + n, o.pack + "/" + n});
@@ -7367,14 +7367,14 @@ int main(int argc, char **argv) try {
                 uint64_t fp = 0;
                 // each file is one blocking read of at most 2 MiB (head and tail): announced before it starts
                 if (next_file) next_file();
-                if (!strata::core::session_model_fingerprint(files, fp, e, next_file))
+                if (!dacan::core::session_model_fingerprint(files, fp, e, next_file))
                     return false;
                 model_fp = fp;
             }
             if (!config_fp) {
-                strata::core::SessionConfig c;
-                c.engine_version = STRATA_VERSION;
-#if defined(STRATA_USE_HIP)
+                dacan::core::SessionConfig c;
+                c.engine_version = DACAN_VERSION;
+#if defined(DACAN_USE_HIP)
                 c.backend = "hip";
 #else
                 c.backend = "cuda";
@@ -7383,7 +7383,7 @@ int main(int argc, char **argv) try {
                 c.max_context = o.max_context;
                 c.kv_resident = o.kv_resident;
                 c.mtp_window = o.mtp.empty() ? -1 : o.mtp_window;
-                const char* rot = std::getenv("STRATA_KV_ROT");
+                const char* rot = std::getenv("DACAN_KV_ROT");
                 c.kv_rot = rot != nullptr && rot[0] == '1';
                 c.rope = {(int64_t) rope_cfg.type, rope_cfg.freq_base, rope_cfg.factor, rope_cfg.freq_scale(),
                           rope_cfg.orig_ctx, rope_cfg.ext_factor, rope_cfg.attn_factor, rope_cfg.beta_fast,
@@ -7401,7 +7401,7 @@ int main(int argc, char **argv) try {
                     {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                     {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
                     {"no_fast_select", o.no_fast_select}, {"vision", o.vision}};
-                config_fp = strata::core::session_config_fingerprint(c);
+                config_fp = dacan::core::session_config_fingerprint(c);
             }
             id.model = *model_fp;
             id.config = *config_fp;
@@ -7414,7 +7414,7 @@ int main(int argc, char **argv) try {
             // #342: before make_room evicts oldest-first, the copies of this conversation a turn back go (they hold
             // nothing the outgoing chain does not, apart from the tail this conversation rewrote)
             if (const size_t dropped = conversations.drop_superseded(live, live_imgs, checks, cvec_cached))
-                std::fprintf(stderr, "strata serve: conversation cache: dropped %zu superseded cop%s of this "
+                std::fprintf(stderr, "dacan serve: conversation cache: dropped %zu superseded cop%s of this "
                              "conversation; parked=%zu\n", dropped, dropped == 1 ? "y" : "ies", conversations.size());
             // A layer split parks one image per stage: the first stage's (with the draft layer's K/V) and one per
             // later stage (without it - the draft ring is saved once).  The checkpoints are MOVED apart into their
@@ -7422,35 +7422,35 @@ int main(int argc, char **argv) try {
             const size_t n_st = stages.size();
             // the draft layer's K/V lives on the last stage's GPU (the drafter is loaded there): with a split it is
             // saved with that stage's image, under its device; stage 0's image holds none
-            const strata::core::QsaState* draft0 = n_st > 0 || !use_mtp ? nullptr : &mtp.kv_state();   // no --mtp: no draft K/V (snapshots accept null)
-            auto draft_of = [&](size_t k) -> const strata::core::QsaState* { return use_mtp && k + 1 == n_st ? &mtp.kv_state() : nullptr; };
-            strata::core::ConversationCheckpointSplit cs;
-            if (n_st > 0) cs = strata::core::conversation_checkpoints_split(std::move(checks), n_st);   // #752: two-phase; a bad_alloc leaves `checks` whole
+            const dacan::core::QsaState* draft0 = n_st > 0 || !use_mtp ? nullptr : &mtp.kv_state();   // no --mtp: no draft K/V (snapshots accept null)
+            auto draft_of = [&](size_t k) -> const dacan::core::QsaState* { return use_mtp && k + 1 == n_st ? &mtp.kv_state() : nullptr; };
+            dacan::core::ConversationCheckpointSplit cs;
+            if (n_st > 0) cs = dacan::core::conversation_checkpoints_split(std::move(checks), n_st);   // #752: two-phase; a bad_alloc leaves `checks` whole
             struct MergeBack {
-                strata::core::ConversationCheckpointSplit& cs; std::vector<ConvCheckpoint>& checks; bool on;
-                ~MergeBack() { if (on && !strata::core::conversation_checkpoints_merge(std::move(cs), checks)) checks.clear(); }
+                dacan::core::ConversationCheckpointSplit& cs; std::vector<ConvCheckpoint>& checks; bool on;
+                ~MergeBack() { if (on && !dacan::core::conversation_checkpoints_merge(std::move(cs), checks)) checks.clear(); }
             } merge_back{cs, checks, n_st > 0};
-            const strata::core::ConversationView view{live, live_imgs, n_st > 0 ? cs.stage0 : checks, cvec_cached};
+            const dacan::core::ConversationView view{live, live_imgs, n_st > 0 ? cs.stage0 : checks, cvec_cached};
             auto reuse = conversations.take_reuse();
-            std::vector<strata::core::ConversationKvReuse> stage_reuse = std::move(reuse.stages);
+            std::vector<dacan::core::ConversationKvReuse> stage_reuse = std::move(reuse.stages);
             stage_reuse.resize(n_st);
             reuse.stages.clear();
             // the later stages' estimates, each with its own retained K/V when it still fits
             size_t stage_estimate = 0, stage_retained = 0;
             for (size_t k = 0; k < n_st; ++k) {
                 auto& st = stages[k];
-                const strata::core::OnDevice on(st->dev);
-                const strata::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
+                const dacan::core::OnDevice on(st->dev);
+                const dacan::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
                 size_t b = 0;
-                if (!strata::core::conversation_snapshot_bytes(view_k, st->ss, g, draft_of(k), b, err)) {
-                    std::fprintf(stderr, "strata serve: conversation cache: skip parking (stage CUDA%d: %s)\n",
+                if (!dacan::core::conversation_snapshot_bytes(view_k, st->ss, g, draft_of(k), b, err)) {
+                    std::fprintf(stderr, "dacan serve: conversation cache: skip parking (stage CUDA%d: %s)\n",
                                  st->dev, err.c_str());
                     err.clear();
                     return true;
                 }
                 if (!stage_reuse[k].kv.empty()) {
                     size_t r = 0;
-                    if (strata::core::conversation_snapshot_capture_bytes(stage_reuse[k], view_k, st->ss, g, draft_of(k),
+                    if (dacan::core::conversation_snapshot_capture_bytes(stage_reuse[k], view_k, st->ss, g, draft_of(k),
                                                                           r, err)) {
                         b = r;
                         stage_retained += stage_reuse[k].bytes();
@@ -7462,13 +7462,13 @@ int main(int argc, char **argv) try {
                 stage_estimate += b;
             }
             size_t estimate = 0;
-            if (!strata::core::conversation_snapshot_bytes(view, ss, g, draft0, estimate, err)) {
-                std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", err.c_str());
+            if (!dacan::core::conversation_snapshot_bytes(view, ss, g, draft0, estimate, err)) {
+                std::fprintf(stderr, "dacan serve: conversation cache: skip parking (%s)\n", err.c_str());
                 err.clear(); // A recoverable miss must not poison the batched draft prefill's error channel.
                 return true;
             }
             const size_t fresh_estimate = estimate;
-            if (!reuse.kv.empty() && !strata::core::conversation_snapshot_capture_bytes(
+            if (!reuse.kv.empty() && !dacan::core::conversation_snapshot_capture_bytes(
                     reuse, view, ss, g, draft0, estimate, err)) {
                 reuse = {};
                 estimate = fresh_estimate;
@@ -7482,7 +7482,7 @@ int main(int argc, char **argv) try {
             // capacity and directories, and put() charges that same true size -
             // a capped figure would under-evict and overfill the budget.
             if (!conversations.make_room(estimate, held)) {
-                std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot %zu MiB exceeds available budget)\n",
+                std::fprintf(stderr, "dacan serve: conversation cache: skip parking (snapshot %zu MiB exceeds available budget)\n",
                              estimate >> 20);
                 return true;
             }
@@ -7491,44 +7491,44 @@ int main(int argc, char **argv) try {
                 const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
                 const size_t retained = reuse.bytes() + stage_retained;
                 const size_t additional = estimate > retained ? estimate - retained : 0;
-                if (!strata::core::conversation_memory_admit(strata::core::available_host_bytes(),
+                if (!dacan::core::conversation_memory_admit(dacan::core::available_host_bytes(),
                         additional, floor)) {
-                    std::fprintf(stderr, "strata serve: conversation cache: skip parking (physical RAM admission; need %zu MiB plus %lld MiB floor, or telemetry unavailable)\n",
+                    std::fprintf(stderr, "dacan serve: conversation cache: skip parking (physical RAM admission; need %zu MiB plus %lld MiB floor, or telemetry unavailable)\n",
                                  additional >> 20, (long long) o.conversation_cache_min_free_mib);
                     return true;
                 }
-                strata::core::SavedConversation image;
+                dacan::core::SavedConversation image;
                 size_t reused_bytes = 0;
-                if (!strata::core::conversation_snapshot_save(image, view, ss, g, draft0, err,
+                if (!dacan::core::conversation_snapshot_save(image, view, ss, g, draft0, err,
                         std::move(reuse), &reused_bytes)) return false;
                 for (size_t k = 0; k < n_st; ++k) {   // the later stages (the last one with the draft layer's K/V)
                     auto& st = stages[k];
-                    const strata::core::OnDevice on(st->dev);
+                    const dacan::core::OnDevice on(st->dev);
                     if (DPCT_CHECK_ERROR(dpct::get_current_device()
                                              .queues_wait_and_throw()) != 0) {
                         err = "stage sync failed"; return false;
                     }
-                    const strata::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
-                    strata::core::SavedConversation part;
-                    if (!strata::core::conversation_snapshot_save(part, view_k, st->ss, g, draft_of(k), err,
+                    const dacan::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
+                    dacan::core::SavedConversation part;
+                    if (!dacan::core::conversation_snapshot_save(part, view_k, st->ss, g, draft_of(k), err,
                             std::move(stage_reuse[k]), &reused_bytes))
                         return false;
                     image.stage_images.push_back(std::move(part));
                 }
-                if (!strata::core::conversation_memory_admit(strata::core::available_host_bytes(), 0, floor)) {
-                    std::fprintf(stderr, "strata serve: conversation cache: skip parking (physical RAM floor after capture, or telemetry unavailable)\n");
+                if (!dacan::core::conversation_memory_admit(dacan::core::available_host_bytes(), 0, floor)) {
+                    std::fprintf(stderr, "dacan serve: conversation cache: skip parking (physical RAM floor after capture, or telemetry unavailable)\n");
                     return true;
                 }
                 const size_t snapshot_bytes = image.bytes();
                 const bool stored = conversations.put(std::move(image), held);
-                std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens in %.1f ms; parked=%zu bytes=%zu evictions=%zu snapshot_bytes=%zu reused_kv_bytes=%zu\n",
+                std::fprintf(stderr, "dacan serve: conversation cache: %s %zu tokens in %.1f ms; parked=%zu bytes=%zu evictions=%zu snapshot_bytes=%zu reused_kv_bytes=%zu\n",
                              stored ? "parked" : "skipped", live.size(),
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes(), conversations.evictions(), snapshot_bytes, reused_bytes);
             } catch (const std::bad_alloc&) {
                 // The active state has not been touched. Continue with normal
                 // prompt processing rather than killing a serving process.
-                std::fprintf(stderr, "strata serve: conversation cache: allocation failed; skip parking\n");
+                std::fprintf(stderr, "dacan serve: conversation cache: allocation failed; skip parking\n");
             }
             return true;
         };
@@ -7537,7 +7537,7 @@ int main(int argc, char **argv) try {
         auto park_current = [&](size_t held) -> bool {
             try { return park_current_body(held); }
             catch (const std::bad_alloc&) {
-                std::fprintf(stderr, "strata serve: conversation cache: allocation failed; skip parking\n");
+                std::fprintf(stderr, "dacan serve: conversation cache: allocation failed; skip parking\n");
                 return true;
             }
         };
@@ -7608,7 +7608,7 @@ int main(int argc, char **argv) try {
             } else {
                 if (!gpu_sync_ok() || !checkpoint_save(c, ss, g)) return false;
                 for (auto& st : stages) {   // a layer split's later stages: their sessions' part
-                    const strata::core::OnDevice on(st->dev);
+                    const dacan::core::OnDevice on(st->dev);
                     ConvCheckpoint part;
                     part.ids = c.ids;
                     if (!gpu_sync_ok() || !checkpoint_save(part, st->ss, g)) return false;
@@ -7637,7 +7637,7 @@ int main(int argc, char **argv) try {
                 // the tail checkpoint serves only a branch of the last request: it leaves before a periodic one
                 std::unique_ptr<bool[]> tail_flags(new bool[is_tail.size()]);
                 for (size_t i = 0; i < is_tail.size(); ++i) tail_flags[i] = is_tail[i] != 0;
-                const size_t victim = strata::program::conv_cache::eviction_victim(
+                const size_t victim = dacan::program::conv_cache::eviction_victim(
                     stamps.data(), stamps.size(), o.prompt_cache, tail_flags.get());
                 checks.erase(checks.begin() + (std::ptrdiff_t) victim);
             }
@@ -7649,8 +7649,8 @@ int main(int argc, char **argv) try {
             // E-9: batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
             const bool batched = use_mtp && !multi_gpu && sp.draft_kv(mtp, R_rows, nxt.data(), T, p0, e);
             if (!e.empty() || (use_mtp && !batched && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
-            if (use_mtp && std::getenv("STRATA_SNAPSHOT_VERIFY") != nullptr)
-                std::fprintf(stderr, "strata serve: DRAFT_PREFILL path=%s mode=%d cells=%lld\n",
+            if (use_mtp && std::getenv("DACAN_SNAPSHOT_VERIFY") != nullptr)
+                std::fprintf(stderr, "dacan serve: DRAFT_PREFILL path=%s mode=%d cells=%lld\n",
                              batched ? "batched" : "token", mtp.kv_state().kv_mode, (long long) T);
             // progress for the server window: PP <position reached> <prompt tokens> <ms> <fresh tokens/s>
             const int64_t done = p0 + T;
@@ -7658,8 +7658,8 @@ int main(int argc, char **argv) try {
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
             std::printf("PP %lld %lld %.0f %.1f\n", (long long) done, (long long) pp_total, ms,
                         ms > 0.0 ? 1000.0 * (double) (done - pp_from) / ms : 0.0);
-            strata::core::progress_at("reading the prompt (batched), done up to token", done);
-            strata::core::progress_beat();
+            dacan::core::progress_at("reading the prompt (batched), done up to token", done);
+            dacan::core::progress_beat();
             std::fflush(stdout);
             const bool periodic_checkpoint = o.prompt_cache_every > 0 && done >= pp_next_check;
             // Keep the prefill's existing chunk geometry. One extra near-tail checkpoint
@@ -7693,8 +7693,8 @@ int main(int argc, char **argv) try {
             stages.back()->sp.on_chunk = std::move(sp.on_chunk);
             sp.on_chunk = nullptr;
             for (size_t i = 0; i <= stages.size(); ++i) {
-                strata::prefill::Prefill& stage_sp = i == 0 ? sp : stages[i - 1]->sp;
-                strata::core::SessionState& stage_ss = i == 0 ? ss : stages[i - 1]->ss;
+                dacan::prefill::Prefill& stage_sp = i == 0 ? sp : stages[i - 1]->sp;
+                dacan::core::SessionState& stage_ss = i == 0 ? ss : stages[i - 1]->ss;
                 stage_sp.on_stage_chunk = [&, i](int64_t done, std::string& e) -> bool {
                     if (o.prompt_cache <= 0 || o.prompt_cache_every <= 0 || done < part_next[i]) return true;
                     part_next[i] = done + o.prompt_cache_every;
@@ -7720,7 +7720,7 @@ int main(int argc, char **argv) try {
         std::vector<double> heat;
         if (!o.expert_profile_save.empty() && !all_experts_resident) {
             if (drive.d.usage.empty() || host_res.empty())
-                std::fprintf(stderr, "strata serve: --expert-profile-save needs the adaptive tier (--adapt-every and "
+                std::fprintf(stderr, "dacan serve: --expert-profile-save needs the adaptive tier (--adapt-every and "
                                      "--adapt-swaps above 0) and --expert-profile: nothing will be saved\n");
             else
                 heat.assign(drive.d.usage.size(), 0.0);
@@ -7734,7 +7734,7 @@ int main(int argc, char **argv) try {
         if (DPCT_CHECK_ERROR(
                 adapt_stream = dpct::get_current_device().create_queue(true)) !=
             0) {
-            std::fprintf(stderr, "strata serve: cannot create the refill stream\n");
+            std::fprintf(stderr, "dacan serve: cannot create the refill stream\n");
             return 1;
         }
         // plan v0.3 P6: swaps in flight - (residency index, slot) admitted when adapt_ev has completed
@@ -7749,7 +7749,7 @@ int main(int argc, char **argv) try {
         if (d_res != nullptr)
                 res_put(d_res);
             for (auto& st : stages) {
-                const strata::core::OnDevice on(st->dev);
+                const dacan::core::OnDevice on(st->dev);
                 res_put(st->d_res);
             }
         }
@@ -7837,7 +7837,7 @@ int main(int argc, char **argv) try {
                 for (const Swap& s : swaps)
                     if (const uint8_t* b = srcp->blob(s.layer, s.in))
                         spans.emplace_back((uintptr_t) b,
-                                           (uintptr_t) b + strata::kernels::cpu::expert_layout().blob_bytes(s.layer));
+                                           (uintptr_t) b + dacan::kernels::cpu::expert_layout().blob_bytes(s.layer));
                 pin_blobs(std::move(spans), pin_live);
             }
             // --pipeline-windows: windows are in flight while the tier adapts.  The evicted experts stop being planned
@@ -7849,14 +7849,14 @@ int main(int argc, char **argv) try {
                 for (const Swap& s : swaps) {
                     const size_t out = (size_t) s.layer * g.n_expert + s.out;
                     fenced_slots.push_back(host_res[out]);
-                    host_res[out] = strata::core::kNotResident;
+                    host_res[out] = dacan::core::kNotResident;
                 }
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 adapt_fence();
             }
             bool main_live = false;
-            // STRATA_DMA_BATCH (F12): the main device's copies as one cudaMemcpyBatchAsync (mode 0: one each)
-            const int dma_mode = multi_gpu ? 0 : strata::core::dma_batch_mode();
+            // DACAN_DMA_BATCH (F12): the main device's copies as one cudaMemcpyBatchAsync (mode 0: one each)
+            const int dma_mode = multi_gpu ? 0 : dacan::core::dma_batch_mode();
             std::vector<void*> cp_dst;
             std::vector<const void*> cp_src;
             std::vector<size_t> cp_bytes;
@@ -7867,13 +7867,13 @@ int main(int argc, char **argv) try {
                 const uint8_t* b = srcp->blob(s.layer, s.in);
                 const int stn = multi_gpu ? stage_of(s.layer) : 0;   // the swap stays in the layer's own cache
                 GpuStage* gs = stn > 0 ? stages[(size_t) stn - 1].get() : nullptr;
-                const strata::core::OnDevice on(gs ? gs->dev : -1);
+                const dacan::core::OnDevice on(gs ? gs->dev : -1);
                 if (dma_mode != 0 && slot >= 0 && b != nullptr) {
                     cp_dst.push_back(xcache.device_slot(slot));
                     cp_src.push_back(b);
-                    cp_bytes.push_back((size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer));
+                    cp_bytes.push_back((size_t) dacan::kernels::cpu::expert_layout().blob_bytes(s.layer));
                     main_live = true;
-                    host_res[out] = strata::core::kNotResident;
+                    host_res[out] = dacan::core::kNotResident;
                     srcp->prefetch(s.layer, s.out);
                     pending.emplace_back((int32_t) in, slot);
                     continue;
@@ -7882,11 +7882,11 @@ int main(int argc, char **argv) try {
                     adapt_copy_h2d(gs ? gs->cache.device_slot(slot)
                                       : xcache.device_slot(slot),
                                    b,
-                                   (size_t)strata::kernels::cpu::expert_layout()
+                                   (size_t)dacan::kernels::cpu::expert_layout()
                                        .blob_bytes(s.layer),
                                    gs ? gs->adapt_stream : adapt_stream) != 0) {
                     std::fprintf(stderr,
-                                 "strata serve: adaptive swap copy failed "
+                                 "dacan serve: adaptive swap copy failed "
                                  "(layer %d, slot %d, pinned %d): %s\n",
                                  /*
                                  DPCT1009: SYCL reports errors using
@@ -7907,17 +7907,17 @@ int main(int argc, char **argv) try {
                 }
                 if (gs) gs->adapt_live = true;
                 else main_live = true;
-                host_res[out] = strata::core::kNotResident;   // evicted now: the CPU computes it meanwhile
+                host_res[out] = dacan::core::kNotResident;   // evicted now: the CPU computes it meanwhile
                 srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
                 pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
             }
             if (!cp_dst.empty() &&
-                strata::core::copy_blobs(cp_dst.data(), cp_src.data(),
+                dacan::core::copy_blobs(cp_dst.data(), cp_src.data(),
                                          cp_bytes.data(), cp_dst.size(),
                                          adapt_stream, dma_mode) != 0) {
                 std::fprintf(
                     stderr,
-                    "strata serve: adaptive swap copy failed (batched): %s\n",
+                    "dacan serve: adaptive swap copy failed (batched): %s\n",
                     /*
                     DPCT1009: SYCL reports errors using exceptions and does
                     not use error codes. Please replace the
@@ -7936,7 +7936,7 @@ int main(int argc, char **argv) try {
             (void) main_live;
             for (auto& st : stages)
                 if (st->adapt_live) {
-                    const strata::core::OnDevice on(st->dev);
+                    const dacan::core::OnDevice on(st->dev);
                     dpct::sync_barrier(st->adapt_ev, st->adapt_stream);
                 }
             // #477: the routing counted since the start (each count adds up to 1 / (1 - --adapt-decay) over its
@@ -7949,7 +7949,7 @@ int main(int argc, char **argv) try {
                 std::string perr;
                 if (!peer.adapt(drive.d.usage.data(), r0.data(),
                                 o.peer_adapt_swaps >= 0 ? o.peer_adapt_swaps : o.adapt_swaps, perr)) {
-                    std::fprintf(stderr, "strata serve: %s\n", perr.c_str());
+                    std::fprintf(stderr, "dacan serve: %s\n", perr.c_str());
                     return false;
                 }
             }
@@ -7976,7 +7976,7 @@ int main(int argc, char **argv) try {
         // copy lands.  `j`: the swap's exchange buffer (its copy back) and bounce buffer (a_cap + j).
         struct ASwap { int32_t layer, in, out, slot; int home; int64_t j; bool exchange; };
         struct AHome {
-            strata::core::ExpertCache *cache; dpct::queue_ptr stream;
+            dacan::core::ExpertCache *cache; dpct::queue_ptr stream;
             dpct::event_ptr ev;
             int dev;
             bool used;
@@ -7997,7 +7997,7 @@ int main(int argc, char **argv) try {
             ahomes.push_back({&xcache, adapt_stream, adapt_ev, 0, false});
             for (auto& st : stages) ahomes.push_back({&st->cache, st->adapt_stream, st->adapt_ev, st->dev, false});
             ajob = std::make_unique<JobThread>();
-            std::fprintf(stderr, "strata serve: adaptive tier asynchronous (--adapt-async 1): up to %lld swaps per round, "
+            std::fprintf(stderr, "dacan serve: adaptive tier asynchronous (--adapt-async 1): up to %lld swaps per round, "
                                  "a round every %d windows\n", (long long) a_cap, o.adapt_every);
         }
         auto a_flush = [&]() { // the job's copies: an event after them on every
@@ -8005,7 +8005,7 @@ int main(int argc, char **argv) try {
             try {
         for (AHome &h : ahomes)
                 if (h.used) {
-                    const strata::core::OnDevice on(h.dev);
+                    const dacan::core::OnDevice on(h.dev);
                     /*
                     DPCT1024: The original code returned the error code
                     that was further consumed by the program logic. This
@@ -8062,7 +8062,7 @@ int main(int argc, char **argv) try {
             for (const ASwap& w : aswaps) {
                 if (!w.exchange) continue;
                 AHome& h = ahomes[(size_t) w.home];
-                const strata::core::OnDevice on(h.dev);
+                const dacan::core::OnDevice on(h.dev);
                 /*
                 DPCT1000: Error handling if-stmt was detected but could not
                 be rewritten.
@@ -8076,11 +8076,11 @@ int main(int argc, char **argv) try {
                 */
                 if (const dpct::err0 e = DPCT_CHECK_ERROR(h.stream->memcpy(
                         src.exchange_buffer(w.j), h.cache->device_slot(w.slot),
-                        (size_t)strata::kernels::cpu::expert_layout()
+                        (size_t)dacan::kernels::cpu::expert_layout()
                             .blob_bytes(w.layer)));
                     e != 0) {
                     std::fprintf(stderr,
-                                 "strata serve: adaptive tier: copy back of "
+                                 "dacan serve: adaptive tier: copy back of "
                                  "layer %d slot %d (CUDA%d) failed: %s\n",
                                  /*
                                  DPCT1009: SYCL reports errors using
@@ -8110,19 +8110,19 @@ int main(int argc, char **argv) try {
         for (AHome &h : ahomes) h.used = false;
             for (const ASwap& w : aswaps) {
                 AHome& h = ahomes[(size_t) w.home];
-                const size_t nb = (size_t) strata::kernels::cpu::expert_layout().blob_bytes(w.layer);
+                const size_t nb = (size_t) dacan::kernels::cpu::expert_layout().blob_bytes(w.layer);
                 const uint8_t* b = src.pinned(w.layer, w.in) ? src.resident_blob(w.layer, w.in) : nullptr;
                 if (b == nullptr) {   // pageable, or not in the RAM copy: through a bounce buffer (an async copy)
                     uint8_t* bb = src.exchange_buffer(a_cap + w.j);
                     if (bb == nullptr || !src.copy_blob(w.layer, w.in, bb)) {
-                        std::fprintf(stderr, "strata serve: adaptive tier: layer %d expert %d could not be read\n",
+                        std::fprintf(stderr, "dacan serve: adaptive tier: layer %d expert %d could not be read\n",
                                      (int) w.layer, (int) w.in);
                         a_err = true;
                         continue;
                     }
                     b = bb;
                 }
-                const strata::core::OnDevice on(h.dev);
+                const dacan::core::OnDevice on(h.dev);
                 /*
                 DPCT1000: Error handling if-stmt was detected but could not
                 be rewritten.
@@ -8138,7 +8138,7 @@ int main(int argc, char **argv) try {
                         h.stream->memcpy(h.cache->device_slot(w.slot), b, nb));
                     e != 0) {
                     std::fprintf(stderr,
-                                 "strata serve: adaptive tier: copy of layer "
+                                 "dacan serve: adaptive tier: copy of layer "
                                  "%d into slot %d (CUDA%d) failed: %s\n",
                                  /*
                                  DPCT1009: SYCL reports errors using
@@ -8170,7 +8170,7 @@ int main(int argc, char **argv) try {
             else if (!ajob->idle()) return false;
             for (AHome& h : ahomes)
                 if (h.used) {
-                    const strata::core::OnDevice on(h.dev);
+                    const dacan::core::OnDevice on(h.dev);
                     if (wait) {
                         if (DPCT_CHECK_ERROR(h.ev->wait_and_throw()) != 0)
                             a_err = true;
@@ -8223,11 +8223,11 @@ int main(int argc, char **argv) try {
                         const size_t out = (size_t) w.layer * g.n_expert + w.out;
                         if (host_res[out] != w.slot) continue;   // the table moved since the snapshot: not this one
                         if (w.exchange && !src.stage_exchange(w.layer, w.in, w.out, w.j)) {
-                            std::fprintf(stderr, "strata serve: adaptive tier: stage_exchange refused layer %d in %d out %d\n",
+                            std::fprintf(stderr, "dacan serve: adaptive tier: stage_exchange refused layer %d in %d out %d\n",
                                          (int) w.layer, (int) w.in, (int) w.out);
                             return false;
                         }
-                        host_res[out] = strata::core::kNotResident;   // the CPU computes it from the next window on
+                        host_res[out] = dacan::core::kNotResident;   // the CPU computes it from the next window on
                         srcp->prefetch(w.layer, w.out);
                         aswaps[k++] = w;
                     }
@@ -8272,13 +8272,13 @@ int main(int argc, char **argv) try {
             if (astate == AState::SwapIn)   // --adapt-async: the same for a round past its step 2
                 for (const ASwap& w : aswaps) resident[(size_t) w.layer * g.n_expert + w.in] = 1;
             std::string e;
-            const auto ranked = strata::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
+            const auto ranked = dacan::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
                                                                    profile_loaded);
-            if (strata::core::write_expert_profile(o.expert_profile_save, g.n_layers, g.n_expert, ranked, e))
-                std::fprintf(stderr, "strata serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),
+            if (dacan::core::write_expert_profile(o.expert_profile_save, g.n_layers, g.n_expert, ranked, e))
+                std::fprintf(stderr, "dacan serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),
                              why);
             else
-                std::fprintf(stderr, "strata serve: the expert profile was not saved: %s\n", e.c_str());
+                std::fprintf(stderr, "dacan serve: the expert profile was not saved: %s\n", e.c_str());
             profile_saved_at = Clock::now();
         };
         // stdin is read on its own thread, so a STOP line reaches a request that is still running (the client went
@@ -8337,11 +8337,11 @@ int main(int argc, char **argv) try {
             return true;
         };
         sp.should_stop = [&] { return stop_req.load(); };
-        // STRATA_TRACE=1: one stderr line per step of a request (the log shows where a request stops)
-        const bool trace = std::getenv("STRATA_TRACE") != nullptr;
+        // DACAN_TRACE=1: one stderr line per step of a request (the log shows where a request stops)
+        const bool trace = std::getenv("DACAN_TRACE") != nullptr;
         auto tr = [&](const char* what, long long a = -1, long long b = -1) {
             if (!trace) return;
-            std::fprintf(stderr, "strata trace: %s %lld %lld\n", what, a, b);
+            std::fprintf(stderr, "dacan trace: %s %lld %lld\n", what, a, b);
             std::fflush(stderr);
         };
         {
@@ -8358,16 +8358,16 @@ int main(int argc, char **argv) try {
             // the driver page GPU memory, and a verify graph spinning on a host flag then never finishes
             const int64_t free_mib = (int64_t) (free_b >> 20);
             if (free_mib >= 256) {
-                std::fprintf(stderr, "strata serve: %lld MiB of VRAM free with everything loaded\n", (long long) free_mib);
+                std::fprintf(stderr, "dacan serve: %lld MiB of VRAM free with everything loaded\n", (long long) free_mib);
                 rss_probe("serving");
             } else if (reserve_adapted) {
                 // #496: the reserve was already lowered to make the cache fit - a bigger one would leave it no room
-                std::fprintf(stderr, "strata serve: WARNING: %lld MiB of VRAM free with everything loaded - this card "
+                std::fprintf(stderr, "dacan serve: WARNING: %lld MiB of VRAM free with everything loaded - this card "
                                      "only just fits the model (the VRAM reserve was lowered to %d MiB so the expert "
                                      "cache fits): requests may stall. Close other programs that use the GPU, or lower "
                                      "--max-context\n", (long long) free_mib, o.vram_reserve_mib);
             } else {
-                std::fprintf(stderr, "strata serve: %lld MiB of VRAM free with everything loaded - LOW: requests may stall;"
+                std::fprintf(stderr, "dacan serve: %lld MiB of VRAM free with everything loaded - LOW: requests may stall;"
                                      " add --vram-reserve-mib %lld to the config's args (or lower --max-context)\n",
                              (long long) free_mib, (long long) (o.vram_reserve_mib + 512 - free_mib));
             }
@@ -8401,7 +8401,7 @@ int main(int argc, char **argv) try {
                         "expert_slots_primary=%lld expert_cache_primary_mib=%lld spec=%d "
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
-                        "conversation_cache_min_free_mib=%lld tail_role_token=%lld vram_elastic=%d%s engine=" STRATA_VERSION "\n",
+                        "conversation_cache_min_free_mib=%lld tail_role_token=%lld vram_elastic=%d%s engine=" DACAN_VERSION "\n",
                         (long long) o.max_context, o.kv.c_str(),
                         (long long) (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1
                                          ? ss.qsa_states[ss.qsa_primary()].n_slots * 4 : 0),
@@ -8409,7 +8409,7 @@ int main(int argc, char **argv) try {
                         (long long) slots_primary, (long long) mib_primary,
                         o.spec, o.mtp_max_t,
                         o.suffix_draft, (long long) (free_b >> 20), cvec_summary.c_str(),
-                        (long long) ((o.mmap_experts ? src.resident_bytes() : strata::kernels::cpu::expert_layout().total) >> 20),
+                        (long long) ((o.mmap_experts ? src.resident_bytes() : dacan::kernels::cpu::expert_layout().total) >> 20),
                         pool.workers(), o.pcie_frac,
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
@@ -8418,14 +8418,14 @@ int main(int argc, char **argv) try {
         }
         // issue #29: a request whose heartbeat (tokens, prompt chunks, verify windows) stops for this long is stuck on
         // a flag nobody will raise - end the engine with where it was, so the server starts it again instead of the
-        // GPU spinning forever.  STRATA_WATCHDOG_S=0 turns it off.  Issue #31: before it does, it reports what every
+        // GPU spinning forever.  DACAN_WATCHDOG_S=0 turns it off.  Issue #31: before it does, it reports what every
         // part was doing (stall_report), so one occurrence says where the wait is.
         {
-            const char* ws = std::getenv("STRATA_WATCHDOG_S");
+            const char* ws = std::getenv("DACAN_WATCHDOG_S");
             const int limit = ws ? std::atoi(ws) : 60;   // one step (a prompt layer, a verify window) takes seconds
             if (limit > 0)
                 std::thread([limit] {
-                    strata::core::Progress& p = strata::core::progress();
+                    dacan::core::Progress& p = dacan::core::progress();
                     uint64_t last = p.beats.load(), ticks_at = p.ticks.load();
                     auto since = std::chrono::steady_clock::now();
                     for (;;) {
@@ -8435,12 +8435,12 @@ int main(int argc, char **argv) try {
                         if (!p.busy.load() || b != last) { last = b; ticks_at = p.ticks.load(); since = now; continue; }
                         if (now - since < std::chrono::seconds(limit)) continue;
                         // a blocking step's explicit allowance (session files): still within it, not yet stuck
-                        if (strata::core::progress_now_ms() < p.allow_until_ms.load()) continue;
-                        std::fprintf(stderr, "strata serve: no progress for %d s during a request (%s) - stopping "
+                        if (dacan::core::progress_now_ms() < p.allow_until_ms.load()) continue;
+                        std::fprintf(stderr, "dacan serve: no progress for %d s during a request (%s) - stopping "
                                              "the engine so the server starts it again (issue #29)\n",
                                      limit, stage_text().c_str());
                         stall_report(stderr, p.ticks.load() - ticks_at);
-                        strata::core::release_gpu_waits(stderr);   // #267: no spin kernel outlives the process
+                        dacan::core::release_gpu_waits(stderr);   // #267: no spin kernel outlives the process
                         std::fflush(stderr);
                         std::abort();
                     }
@@ -8455,10 +8455,10 @@ int main(int argc, char **argv) try {
         if (use_mtp && S_mtp < S) mtp.set_max_drafts(S_mtp - 1);
         // --pipeline-windows 2 loads the drafter with 8 rows: the serial loop's chain keeps its own length
         else if (use_mtp && mtp.max_t() > S_mtp) mtp.set_max_drafts(S_mtp - 1);
-        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
-        strata::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
+        dacan::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+        dacan::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
         // The vision path (--vision): GENI <max_new> <embeddings file> <id,id,...> carries images.  The file is one
-        // or more strata-vision records (int32 'SVE1', n, nx, ny, n_embd, then n x n_embd floats) in prompt order;
+        // or more dacan-vision records (int32 'SVE1', n, nx, ny, n_embd, then n x n_embd floats) in prompt order;
         // each image's rows go to its run of <|image_pad|> tokens, whose M-RoPE positions are mtmd's: t = p,
         // h = p + y, w = p + x, and the text after the image continues at p + max(nx, ny).
         constexpr int64_t kImagePad = 248056;   // qwen4exp.ple.image_token_id: the PLE hash reads it for image cells
@@ -8552,7 +8552,7 @@ int main(int argc, char **argv) try {
                 for (size_t i = 0; i < host_res.size(); ++i)
                     if (host_res[i] >= live) {
                         vram_evicted.emplace_back((int32_t) i, host_res[i]);
-                        host_res[i] = strata::core::kNotResident;
+                        host_res[i] = dacan::core::kNotResident;
                     }
                 res_upload();
             } else if (mapped < xcache.full_bytes()) {
@@ -8578,7 +8578,7 @@ int main(int argc, char **argv) try {
                     if (pick < 0) continue;
                     const uint8_t* b = srcp->blob(layer, pick % g.n_expert);
                     if (b == nullptr || !xcache.fill_slot_queued(slot, b, ferr,
-                            (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(layer))) {
+                            (int64_t) dacan::kernels::cpu::expert_layout().blob_bytes(layer))) {
                         e = "VRAM: refilling the cache failed: " + ferr;
                         return false;
                     }
@@ -8595,7 +8595,7 @@ int main(int argc, char **argv) try {
             compilers or runtimes. You may need to adjust the code.
             */
             dpct::get_current_device().get_memory_info(free_b, total_b);
-            std::fprintf(stderr, "strata serve: VRAM %lld MiB kept free: the expert cache %lld -> %lld of %lld slots "
+            std::fprintf(stderr, "dacan serve: VRAM %lld MiB kept free: the expert cache %lld -> %lld of %lld slots "
                                  "(%.2f of %.2f GiB), %lld MiB free now, prompt chunk %lld, in %.0f ms%s\n",
                          reserve, (long long) before, (long long) xcache.slots(), (long long) xcache.full_slots(),
                          (double) xcache.mapped_bytes() / 1073741824.0, (double) xcache.full_bytes() / 1073741824.0,
@@ -8618,7 +8618,7 @@ int main(int argc, char **argv) try {
         struct BSlot {
             bool active = false, stop = false;
             int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
-            std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
+            std::array<int32_t, dacan::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
             bool draft_ready = false;
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
@@ -8661,28 +8661,28 @@ int main(int argc, char **argv) try {
             try {
         const int64_t upto = (int64_t)ids.size();
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
-                strata::core::SessionState& from = k == 0 ? ss : stages[k - 1]->ss;
-                strata::core::SessionState& to = *bslot_ss[k][(size_t) b];
-                const strata::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
+                dacan::core::SessionState& from = k == 0 ? ss : stages[k - 1]->ss;
+                dacan::core::SessionState& to = *bslot_ss[k][(size_t) b];
+                const dacan::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
                 if (DPCT_CHECK_ERROR(
                         dpct::get_current_device().queues_wait_and_throw()) !=
                     0) {
                     e = "batch admission: device sync failed"; return false;
                 }
-                strata::core::ConversationCheckpoint ck;
+                dacan::core::ConversationCheckpoint ck;
                 ck.ids = ids;
-                if (!strata::core::conversation_checkpoint_save(ck, from, g, e) ||
-                    !strata::core::conversation_checkpoint_restore(ck, to, g, e))
+                if (!dacan::core::conversation_checkpoint_save(ck, from, g, e) ||
+                    !dacan::core::conversation_checkpoint_restore(ck, to, g, e))
                     return false;
                 for (int64_t j = 0; j < from.qsa_alloc; ++j) {
-                    strata::core::ConversationKv img;
-                    if (!strata::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
+                    dacan::core::ConversationKv img;
+                    if (!dacan::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
                         return false;
                     if (DPCT_CHECK_ERROR(dpct::get_current_device()
                                              .queues_wait_and_throw()) != 0) {
                         e = "batch admission: device sync failed"; return false;
                     }
-                    if (!strata::core::conversation_kv_restore(img, to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
+                    if (!dacan::core::conversation_kv_restore(img, to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
                         return false;
                 }
                 if (DPCT_CHECK_ERROR(
@@ -8693,12 +8693,12 @@ int main(int argc, char **argv) try {
             }
             if (batch_mtp) {
                 // Admission first builds the solo draft KV; copy it into the slot before drafting.
-                strata::core::ConversationKv image;
+                dacan::core::ConversationKv image;
                 if (!mtp.idle(e) || !slot_mtp[(size_t)b]->idle(e) ||
-                    !strata::core::conversation_kv_save(image, mtp.kv_state(),
+                    !dacan::core::conversation_kv_save(image, mtp.kv_state(),
                                                         draft_geometry, upto,
                                                         false, e) ||
-                    !strata::core::conversation_kv_restore(
+                    !dacan::core::conversation_kv_restore(
                         image, slot_mtp[(size_t)b]->kv_state(), draft_geometry,
                         upto, false, e) ||
                     DPCT_CHECK_ERROR(
@@ -8725,34 +8725,34 @@ int main(int argc, char **argv) try {
                                            : (int64_t)bs[(size_t)b].ids.size();
             if (at != nullptr && at->stage_parts.size() != stages.size()) { e = "a checkpoint without its stage parts"; return false; }
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
-                strata::core::SessionState& from = *bslot_ss[k][(size_t) b];
-                strata::core::SessionState& to = k == 0 ? ss : stages[k - 1]->ss;
-                const strata::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
+                dacan::core::SessionState& from = *bslot_ss[k][(size_t) b];
+                dacan::core::SessionState& to = k == 0 ? ss : stages[k - 1]->ss;
+                const dacan::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
                 if (DPCT_CHECK_ERROR(
                         dpct::get_current_device().queues_wait_and_throw()) !=
                     0) {
                     e = "batch slot restore: device sync failed"; return false;
                 }
                 if (at != nullptr) {
-                    if (!strata::core::conversation_checkpoint_restore(k == 0 ? *at : at->stage_parts[k - 1], to, g, e))
+                    if (!dacan::core::conversation_checkpoint_restore(k == 0 ? *at : at->stage_parts[k - 1], to, g, e))
                         return false;
                 } else {
-                    strata::core::ConversationCheckpoint ck;
+                    dacan::core::ConversationCheckpoint ck;
                     ck.ids = bs[(size_t) b].ids;
-                    if (!strata::core::conversation_checkpoint_save(ck, from, g, e) ||
-                        !strata::core::conversation_checkpoint_restore(ck, to, g, e))
+                    if (!dacan::core::conversation_checkpoint_save(ck, from, g, e) ||
+                        !dacan::core::conversation_checkpoint_restore(ck, to, g, e))
                         return false;
                 }
                 for (int64_t j = 0; j < from.qsa_alloc; ++j) {
-                    strata::core::ConversationKv img;
-                    if (!strata::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
+                    dacan::core::ConversationKv img;
+                    if (!dacan::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
                         return false;
                     if (DPCT_CHECK_ERROR(dpct::get_current_device()
                                              .queues_wait_and_throw()) != 0) {
                         e = "batch slot restore: device sync failed";
                         return false;
                     }
-                    if (!strata::core::conversation_kv_restore(img, to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
+                    if (!dacan::core::conversation_kv_restore(img, to.qsa_states[to.qsa_ord0 + j], g, upto, true, e))
                         return false;
                 }
                 if (DPCT_CHECK_ERROR(
@@ -8763,12 +8763,12 @@ int main(int argc, char **argv) try {
             }
             if (batch_mtp) {
                 // A returning solo request resumes from its slot's draft KV.
-                strata::core::ConversationKv image;
+                dacan::core::ConversationKv image;
                 if (!slot_mtp[(size_t)b]->idle(e) || !mtp.idle(e) ||
-                    !strata::core::conversation_kv_save(
+                    !dacan::core::conversation_kv_save(
                         image, slot_mtp[(size_t)b]->kv_state(), draft_geometry,
                         upto, false, e) ||
-                    !strata::core::conversation_kv_restore(
+                    !dacan::core::conversation_kv_restore(
                         image, mtp.kv_state(), draft_geometry, upto, false,
                         e) ||
                     DPCT_CHECK_ERROR(
@@ -8789,14 +8789,14 @@ int main(int argc, char **argv) try {
         // so it keeps the conversation it holds
         auto batch_step = [&]() -> bool {
             int S = 0;
-            int rows[strata::kernels::kVerifyMaxT] = {};
-            int32_t tok[strata::kernels::kVerifyMaxT] = {}, outb[strata::kernels::kVerifyMaxT] = {};
-            int64_t pos[strata::kernels::kVerifyMaxT] = {};
-            int first[strata::kernels::kVerifyMaxT] = {}, active[strata::kernels::kVerifyMaxT] = {};
+            int rows[dacan::kernels::kVerifyMaxT] = {};
+            int32_t tok[dacan::kernels::kVerifyMaxT] = {}, outb[dacan::kernels::kVerifyMaxT] = {};
+            int64_t pos[dacan::kernels::kVerifyMaxT] = {};
+            int first[dacan::kernels::kVerifyMaxT] = {}, active[dacan::kernels::kVerifyMaxT] = {};
             static size_t next_slot = 0;
             // Each MTP slot uses two rows; rotate slots when more than four are active.
             int A = 0;
-            for (size_t offset = 0; offset < bs.size() && S + (batch_mtp ? 2 : 1) <= strata::kernels::kVerifyMaxT; ++offset) {
+            for (size_t offset = 0; offset < bs.size() && S + (batch_mtp ? 2 : 1) <= dacan::kernels::kVerifyMaxT; ++offset) {
                 const int b = (int) ((next_slot + offset) % bs.size());
                 if (bs[(size_t) b].active) {
                     first[A] = S;
@@ -8819,8 +8819,8 @@ int main(int argc, char **argv) try {
             }
             if (batch_mtp && A > 0) next_slot = ((size_t) active[A - 1] + 1) % bs.size();
             if (S == 0) return true;
-            const bool was_busy = strata::core::progress().busy.load();
-            strata::core::progress().busy.store(true);
+            const bool was_busy = dacan::core::progress().busy.load();
+            dacan::core::progress().busy.store(true);
             drive.d.layers = 0;
             drive.d.experts = 0;
             drive.d.failed = false;
@@ -8893,11 +8893,11 @@ int main(int argc, char **argv) try {
             }
             std::fflush(stdout);
             bt_emit += msd(w2, Clock::now());
-            strata::core::progress().busy.store(was_busy);
+            dacan::core::progress().busy.store(was_busy);
             if (!batch_on() && bt_windows > 0) {
                 const double w = (double) bt_windows, wall = msd(bt_start, Clock::now());
                 const double L = (double) g.n_layers;
-                std::fprintf(stderr, "strata batch: %lld windows, avg %.2f rows, %.2f ms/window = run %.2f (CUDA0 GPU-reach "
+                std::fprintf(stderr, "dacan batch: %lld windows, avg %.2f rows, %.2f ms/window = run %.2f (CUDA0 GPU-reach "
                                      "wait %.2f + CPU experts %.2f) + commit %.2f + emit %.2f; per layer-window: CPU experts "
                                      "%.2f, VRAM hits %.2f, PCIe %.2f; %.1f rows/s over %.0f ms of wall time (admissions "
                                      "included)\n",
@@ -8907,7 +8907,7 @@ int main(int argc, char **argv) try {
                              (drive.d.pcie_experts - bt_pcie0) / (w * L), 1000.0 * bt_rows / std::max(wall, 1e-9), wall);
                 for (size_t k = 0; k <= stages.size(); ++k) {
                     const std::string pr = (k == 0 ? ver : stages[k - 1]->ver).profile_report();
-                    if (!pr.empty()) std::fprintf(stderr, "strata batch GPU stages, stage %zu (ms/window):%s\n", k + 1, pr.c_str());
+                    if (!pr.empty()) std::fprintf(stderr, "dacan batch GPU stages, stage %zu (ms/window):%s\n", k + 1, pr.c_str());
                 }
                 bt_run = bt_commit = bt_emit = 0;
                 bt_windows = bt_rows = bt_tokens = 0;
@@ -8921,14 +8921,14 @@ int main(int argc, char **argv) try {
         struct PGroup {
             bool inflight = false;
             int stage = 0;                  ///< the stage it runs on or waits for
-            int32_t tok[strata::kernels::kVerifyMaxT] = {};
-            int64_t pos[strata::kernels::kVerifyMaxT] = {};
+            int32_t tok[dacan::kernels::kVerifyMaxT] = {};
+            int64_t pos[dacan::kernels::kVerifyMaxT] = {};
             int64_t since = 0;              ///< tick it started waiting (fairness)
         };
         std::vector<PGroup> pg((size_t) (piped ? o.batch_groups : 0));
         std::vector<int> stage_group((size_t) n_pipe, -1);
         int64_t pipe_tick = 0, rr = 0;
-        auto stage_verifier = [&](int k) -> strata::core::Verifier& { return k == 0 ? ver : stages[(size_t) k - 1]->ver; };
+        auto stage_verifier = [&](int k) -> dacan::core::Verifier& { return k == 0 ? ver : stages[(size_t) k - 1]->ver; };
         auto pipe_inflight = [&] { for (const PGroup& x : pg) if (x.inflight) return true; return false; };
         auto group_active = [&](int gi) {
             for (int t = 0; t < GS; ++t) if (bs[(size_t) (gi * GS + t)].active) return true;
@@ -8945,7 +8945,7 @@ int main(int argc, char **argv) try {
             for (int k = 0; k < n_pipe; ++k) {
                 const int gi = stage_group[(size_t) k];
                 if (gi < 0) continue;
-                strata::core::Verifier& vk = stage_verifier(k);
+                dacan::core::Verifier& vk = stage_verifier(k);
                 const int r = vk.batch_poll(win_pool_fn, win_pool_user, err);
                 if (r < 0) { std::printf("ERR %s\n", err.c_str()); return false; }
                 if (r == 0) continue;
@@ -9010,7 +9010,7 @@ int main(int argc, char **argv) try {
                     apply_pending(false);
                 }
                 PGroup& G = pg[(size_t) pick];
-                strata::core::progress().busy.store(true);
+                dacan::core::progress().busy.store(true);
                 if (!stage_verifier(k).batch_launch(pick * GS, GS, G.tok, G.pos, err)) {
                     std::printf("ERR %s\n", err.c_str());
                     return false;
@@ -9020,15 +9020,15 @@ int main(int argc, char **argv) try {
             if (drive.d.failed) { std::printf("ERR %s\n", drive.d.fail ? drive.d.fail : "the expert pool failed"); return false; }
             if (!pipe_inflight() && !batch_on() && bt_windows > 0) {   // all idle: the timing line, as batch_step
                 const double w = (double) bt_windows, wall = std::chrono::duration<double, std::milli>(Clock::now() - bt_start).count();
-                std::fprintf(stderr, "strata batch (pipelined, %d groups of %d): %lld group-steps, %lld rows in %.0f ms = "
+                std::fprintf(stderr, "dacan batch (pipelined, %d groups of %d): %lld group-steps, %lld rows in %.0f ms = "
                                      "%.1f rows/s (admissions included)\n", o.batch_groups, GS, (long long) bt_windows,
                              (long long) bt_rows, wall, 1000.0 * bt_rows / std::max(wall, 1e-9));
                 for (int k = 0; k < n_pipe; ++k) {
                     const std::string pr = stage_verifier(k).profile_report();
-                    if (!pr.empty()) std::fprintf(stderr, "strata batch GPU stages, stage %d (ms/window):%s\n", k + 1, pr.c_str());
+                    if (!pr.empty()) std::fprintf(stderr, "dacan batch GPU stages, stage %d (ms/window):%s\n", k + 1, pr.c_str());
                 }
                 bt_windows = bt_rows = 0;
-                strata::core::progress().busy.store(false);
+                dacan::core::progress().busy.store(false);
             }
             return true;
         };
@@ -9088,14 +9088,14 @@ int main(int argc, char **argv) try {
             // the watchdog watches a request from here until this iteration ends, whichever way it ends
             struct BusyScope {
                 BusyScope() {
-                    strata::core::progress().allow_until_ms.store(0);
-                    strata::core::progress().busy.store(true);
-                    strata::core::progress_at("request");
+                    dacan::core::progress().allow_until_ms.store(0);
+                    dacan::core::progress().busy.store(true);
+                    dacan::core::progress_at("request");
                 }
                 ~BusyScope() {
-                    strata::core::progress().busy.store(false);
-                    strata::core::progress().allow_until_ms.store(0);
-                    strata::core::progress_at("idle");
+                    dacan::core::progress().busy.store(false);
+                    dacan::core::progress().allow_until_ms.store(0);
+                    dacan::core::progress_at("idle");
                 }
             } busy_scope;
             stop_req.store(false);   // a STOP that arrived between requests is stale
@@ -9115,32 +9115,32 @@ int main(int argc, char **argv) try {
                 const std::string path = line.substr(save ? 5 : 8);
                 const auto t0 = Clock::now();
                 auto ms = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); };
-                auto refuse = [&](const std::string& why, strata::core::SessionError kind = strata::core::SessionError::invalid,
+                auto refuse = [&](const std::string& why, dacan::core::SessionError kind = dacan::core::SessionError::invalid,
                                   bool published = false) {
-                    std::fprintf(stderr, "strata serve: session %s %s: %s\n", save ? "save" : "restore", path.c_str(),
+                    std::fprintf(stderr, "dacan serve: session %s %s: %s\n", save ? "save" : "restore", path.c_str(),
                                  why.c_str());
                     std::string one = why;   // one protocol line
                     for (char& c : one) if (c == '\n' || c == '\r') c = ' ';
-                    std::printf("SERR %s %d %s\n", strata::core::session_error_name(kind), published ? 1 : 0, one.c_str());
+                    std::printf("SERR %s %d %s\n", dacan::core::session_error_name(kind), published ? 1 : 0, one.c_str());
                     std::fflush(stdout);
                     err.clear();
                 };
                 auto moving = [&](uint64_t done, uint64_t total) {
-                    strata::core::progress_at(save ? "writing a session file, MiB" : "reading a session file, MiB",
+                    dacan::core::progress_at(save ? "writing a session file, MiB" : "reading a session file, MiB",
                                               (int64_t) (done >> 20));
-                    strata::core::progress_allow(0);   // a block moved: the ordinary watchdog limit again, and a beat
+                    dacan::core::progress_allow(0);   // a block moved: the ordinary watchdog limit again, and a beat
                     std::printf("SESSION %llu %llu\n", (unsigned long long) done, (unsigned long long) total);
                     std::fflush(stdout);
                 };
                 // a step that blocks in one call: its explicit allowance, on both sides, announced before it starts
                 auto blocking = [&](const char* phase, uint64_t bytes) {
-                    const int64_t s = strata::core::session_phase_limit_s(bytes);
-                    strata::core::progress_at(phase);
-                    strata::core::progress_allow(s);
+                    const int64_t s = dacan::core::session_phase_limit_s(bytes);
+                    dacan::core::progress_at(phase);
+                    dacan::core::progress_allow(s);
                     std::printf("SWAIT %s %lld\n", phase, (long long) s);
                     std::fflush(stdout);
                 };
-                strata::core::progress_at(save ? "saving a session" : "restoring a session");
+                dacan::core::progress_at(save ? "saving a session" : "restoring a session");
                 if (path.empty()) { refuse("missing path"); continue; }
                 if (!stages.empty() || multi_gpu) { refuse("session files do not support --layer-split"); continue; }
                 if (o.peer_device >= 1) { refuse("session files do not support --peer-device"); continue; }
@@ -9150,17 +9150,17 @@ int main(int argc, char **argv) try {
                     std::printf("ERR %s\n", err.c_str());
                     return 1;
                 }
-                strata::core::SessionFileIdentity id;
+                dacan::core::SessionFileIdentity id;
                 try {
                     if (!session_identity(id, err, [&] { blocking("fingerprint", 2u << 20); })) {
-                        refuse(err, strata::core::SessionError::io);
+                        refuse(err, dacan::core::SessionError::io);
                         continue;
                     }
                 } catch (const std::bad_alloc&) {
-                    refuse("session identity: out of memory", strata::core::SessionError::memory);
+                    refuse("session identity: out of memory", dacan::core::SessionError::memory);
                     continue;
                 } catch (const std::exception& e) {
-                    refuse(std::string("session identity: ") + e.what(), strata::core::SessionError::io);
+                    refuse(std::string("session identity: ") + e.what(), dacan::core::SessionError::io);
                     continue;
                 }
                 if (save) {
@@ -9174,12 +9174,12 @@ int main(int argc, char **argv) try {
                         // directory and the 16 MiB write buffer are asked for above the parking floor.  Only the
                         // deepest checkpoint goes to disk (the next turn's resume point); the K/V is streamed from
                         // the authoritative pools straight into the file, without a full host capture.
-                        strata::core::SessionSaveLive sl;
+                        dacan::core::SessionSaveLive sl;
                         {
-                            strata::core::ConversationStateSizes z;
+                            dacan::core::ConversationStateSizes z;
                             std::string why;
                             uint64_t state = UINT64_MAX;   // unknown sizes: the preflight refuses rather than guesses
-                            if (strata::core::conversation_session_sizes(g, ss, z, why)) {
+                            if (dacan::core::conversation_session_sizes(g, ss, z, why)) {
                                 const uint64_t q = (uint64_t) std::max<int64_t>(ss.qsa_alloc, 0);
                                 const uint64_t per = (uint64_t) z.tail + z.dead + z.block_pos;
                                 if (q == 0 || per <= (UINT64_MAX - z.gdn - z.ple) / q) state = z.gdn + z.ple + q * per;
@@ -9191,8 +9191,8 @@ int main(int argc, char **argv) try {
                         }
                         const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
                         auto admit = [&](uint64_t need, std::string& why) {
-                            const auto avail = strata::core::available_host_bytes();
-                            if (strata::core::conversation_memory_admit(avail, need, floor)) return true;
+                            const auto avail = dacan::core::available_host_bytes();
+                            if (dacan::core::conversation_memory_admit(avail, need, floor)) return true;
                             why = "not enough RAM to save the session (" +
                                   (need == UINT64_MAX ? std::string("unknown") : std::to_string(need >> 20)) +
                                   " MiB plus a floor of " + std::to_string((long long) o.conversation_cache_min_free_mib) +
@@ -9202,79 +9202,79 @@ int main(int argc, char **argv) try {
                         };
                         std::vector<ConvCheckpoint> disk_checks;
                         std::string why;
-                        if (!strata::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
-                            refuse(why, strata::core::SessionError::memory);
+                        if (!dacan::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
+                            refuse(why, dacan::core::SessionError::memory);
                             continue;
                         }
                         kept = disk_checks.size();
-                        const strata::core::ConversationView view{live, live_imgs, disk_checks, cvec_cached};
-                        strata::core::SavedConversation meta;
-                        std::vector<strata::core::SessionKvSource> sources;
+                        const dacan::core::ConversationView view{live, live_imgs, disk_checks, cvec_cached};
+                        dacan::core::SavedConversation meta;
+                        std::vector<dacan::core::SessionKvSource> sources;
                         // the live running state comes off the device in one synchronous copy
                         blocking("capture", sl.state_bytes == UINT64_MAX ? 0 : sl.state_bytes);
-                        if (!strata::core::conversation_snapshot_sources(meta, sources, view, ss, g, mtp.kv_state(),
+                        if (!dacan::core::conversation_snapshot_sources(meta, sources, view, ss, g, mtp.kv_state(),
                                                                          err)) {
-                            refuse(err, strata::core::SessionError::io);
+                            refuse(err, dacan::core::SessionError::io);
                             continue;
                         }
                         capture_ms = ms();
-                        strata::core::SessionWriteOptions wo;
+                        dacan::core::SessionWriteOptions wo;
                         wo.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                         wo.progress = moving;
                         wo.phase = blocking;
-                        strata::core::SessionStatus st;
-                        if (!strata::core::session_file_write(path, meta, sources, id, bytes, err, wo, &st)) {
+                        dacan::core::SessionStatus st;
+                        if (!dacan::core::session_file_write(path, meta, sources, id, bytes, err, wo, &st)) {
                             refuse(err, st.error, st.published);
                             continue;
                         }
                         if (st.dir_flush_unsupported)
-                            std::fprintf(stderr, "strata serve: session saved to %s; this filesystem cannot flush a "
+                            std::fprintf(stderr, "dacan serve: session saved to %s; this filesystem cannot flush a "
                                                  "folder, so the new name is not flushed\n", path.c_str());
                     } catch (const std::bad_alloc&) {
-                        refuse("not enough RAM to save the session", strata::core::SessionError::memory);
+                        refuse("not enough RAM to save the session", dacan::core::SessionError::memory);
                         continue;
                     }
-                    std::fprintf(stderr, "strata serve: session saved %zu tokens, %zu of %zu checkpoints, %zu bytes to %s "
+                    std::fprintf(stderr, "dacan serve: session saved %zu tokens, %zu of %zu checkpoints, %zu bytes to %s "
                                  "in %.1f ms (state %.1f ms)\n", live.size(), kept, checks.size(), bytes,
                                  path.c_str(), ms(), capture_ms);
                     std::printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
                 } else {
-                    strata::core::SavedConversation image;
+                    dacan::core::SavedConversation image;
                     size_t bytes = 0;
                     try {
                         // bounds this session can ever restore (geometry, layer range, tokens, checkpoints, every
                         // state and K/V part), checked as the file is parsed and before each array is allocated; the
                         // file size follows from them.  The RAM the parse needs at its peak is asked first.
-                        strata::core::SessionReadLimits limits;
+                        dacan::core::SessionReadLimits limits;
                         limits.progress = moving;
                         const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
                         limits.admit = [floor, &o](uint64_t need, std::string& why) {
-                            const auto avail = strata::core::available_host_bytes();
-                            if (strata::core::conversation_memory_admit(avail, need, floor)) return true;
+                            const auto avail = dacan::core::available_host_bytes();
+                            if (dacan::core::conversation_memory_admit(avail, need, floor)) return true;
                             why = "not enough RAM to read it (" + std::to_string(need >> 20) + " MiB plus a floor of " +
                                   std::to_string((long long) o.conversation_cache_min_free_mib) + " MiB needed, " +
                                   (avail ? std::to_string(*avail >> 20) + " MiB available)" : "RAM telemetry unavailable)");
                             return false;
                         };
-                        if (!strata::core::conversation_session_read_limits(
+                        if (!dacan::core::conversation_session_read_limits(
                                 limits, ss, g, mtp.kv_state(), (uint64_t) o.max_context,
                                 (uint64_t) std::max(o.prompt_cache, 1), err)) {
-                            refuse(err, strata::core::SessionError::io);
+                            refuse(err, dacan::core::SessionError::io);
                             continue;
                         }
-                        strata::core::SessionStatus st;
-                        if (!strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
+                        dacan::core::SessionStatus st;
+                        if (!dacan::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
                             refuse(err, st.error);
                             continue;
                         }
                     } catch (const std::bad_alloc&) {
-                        refuse("not enough RAM to read the session", strata::core::SessionError::memory);
+                        refuse("not enough RAM to read the session", dacan::core::SessionError::memory);
                         continue;
                     }
                     const double read_ms = ms();
                     // the whole image against this engine, still without any device write
                     blocking("validate", bytes);
-                    if (!strata::core::conversation_snapshot_validate(image, ss, g, mtp.kv_state(), err)) {
+                    if (!dacan::core::conversation_snapshot_validate(image, ss, g, mtp.kv_state(), err)) {
                         refuse(err);
                         continue;
                     }
@@ -9284,18 +9284,18 @@ int main(int argc, char **argv) try {
                                                                                      .queues_wait_and_throw();
                                                                                      apply_pending(
                                                                                          true); })) {
-                        refuse("the K/V cannot grow to the saved conversation: no VRAM is left", strata::core::SessionError::memory);
+                        refuse("the K/V cannot grow to the saved conversation: no VRAM is left", dacan::core::SessionError::memory);
                         continue;
                     }
                     conversations.take_reuse();   // retained K/V described the outgoing session
                     live_ok = false;
                     // host -> device in synchronous copies of the whole state: one bounded allowance
                     blocking("transfer", bytes);
-                    if (strata::core::conversation_snapshot_restore(image, ss, g, mtp.kv_state(), err) !=
-                        strata::core::ConversationRestore::restored) {
+                    if (dacan::core::conversation_snapshot_restore(image, ss, g, mtp.kv_state(), err) !=
+                        dacan::core::ConversationRestore::restored) {
                         // validated above: a failure here is a transfer failure, after device writes began - never
                         // decode from a partial state; the server starts the engine again
-                        std::fprintf(stderr, "strata serve: session restore %s: transfer failed: %s\n", path.c_str(),
+                        std::fprintf(stderr, "dacan serve: session restore %s: transfer failed: %s\n", path.c_str(),
                                      err.c_str());
                         std::printf("FATAL restoring the session file failed after the device state was changed: %s\n",
                                     err.c_str());
@@ -9308,7 +9308,7 @@ int main(int argc, char **argv) try {
                     for (const ConvCheckpoint& c : checks) check_clock = std::max(check_clock, c.used);
                     cvec_cached = image.cvec;
                     live_ok = true;
-                    std::fprintf(stderr, "strata serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
+                    std::fprintf(stderr, "dacan serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
                                  "in %.1f ms (read+check %.1f ms)\n", live.size(), checks.size(), bytes, path.c_str(),
                                  ms(), read_ms);
                     std::printf("RESTORED %zu %zu %.1f\n", live.size(), bytes, ms());
@@ -9412,7 +9412,7 @@ int main(int argc, char **argv) try {
                         if (got == 0) break;
                         if (got != 5 || hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[2] < 1 || hdr[3] < 1 ||
                             (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != (int32_t) g.n_embd) {
-                            ve = "bad embeddings file (expected strata-vision records of width " +
+                            ve = "bad embeddings file (expected dacan-vision records of width " +
                                  std::to_string((long long) g.n_embd) + ")";
                             break;
                         }
@@ -9462,7 +9462,7 @@ int main(int argc, char **argv) try {
                                           mrope_host.size() * sizeof(int32_t))
                                   .wait()) == 0;
                     for (auto& st : stages) {
-                        const strata::core::OnDevice on(st->dev);
+                        const dacan::core::OnDevice on(st->dev);
                         dpct::get_current_device().queues_wait_and_throw();
                         ok =
                             ok &&
@@ -9528,7 +9528,7 @@ int main(int argc, char **argv) try {
                     if ((int32_t) ids[(size_t) i] != pre[(size_t) i]) return false;
                 return imgs_below(req_imgs, L) == pre_imgs;
             };
-            const bool want_cvec = strata::kernels::cvec().loaded() ? req_cvec != 0 : true;
+            const bool want_cvec = dacan::kernels::cvec().loaded() ? req_cvec != 0 : true;
             // the last request's final commit may still be running on the verifier's stream (set_commit_async):
             // everything below reads, restores or zeroes the session from other streams and the host (the end of the
             // last request waited already; this covers a request that ended on an error path)
@@ -9586,29 +9586,29 @@ int main(int argc, char **argv) try {
                         }
                 }
             const auto parked = conversations.best(ids, req_imgs, want_cvec);
-            std::optional<strata::core::SavedConversation> incoming;
+            std::optional<dacan::core::SavedConversation> incoming;
             if (parked.tokens > std::max(resume, slot_tokens)) incoming.emplace(conversations.take(parked.index));
             if (incoming) slot_source = -1;
             // Reject the entire image before parking/overwriting the outgoing
             // state. Invalid entries can safely fall back to its existing prefix.
             if (incoming && incoming->stage_images.size() != stages.size()) {
-                std::fprintf(stderr, "strata serve: conversation cache: discard snapshot (stage count)\n");
+                std::fprintf(stderr, "dacan serve: conversation cache: discard snapshot (stage count)\n");
                 incoming.reset();
             }
             if (incoming) for (size_t i = 0; i < stages.size(); ++i) {
-                const strata::core::OnDevice on(stages[i]->dev);
-                if (!strata::core::conversation_snapshot_validate(incoming->stage_images[i], stages[i]->ss, g,
+                const dacan::core::OnDevice on(stages[i]->dev);
+                if (!dacan::core::conversation_snapshot_validate(incoming->stage_images[i], stages[i]->ss, g,
                         use_mtp && i + 1 == stages.size() ? &mtp.kv_state() : nullptr, err)) {   // the draft: the last stage's
-                    std::fprintf(stderr, "strata serve: conversation cache: discard invalid stage snapshot (%s)\n",
+                    std::fprintf(stderr, "dacan serve: conversation cache: discard invalid stage snapshot (%s)\n",
                                  err.c_str());
                     incoming.reset();
                     err.clear();
                     break;
                 }
             }
-            if (incoming && !strata::core::conversation_snapshot_validate(*incoming, ss, g,
+            if (incoming && !dacan::core::conversation_snapshot_validate(*incoming, ss, g,
                     use_mtp && stages.empty() ? &mtp.kv_state() : nullptr, err)) {
-                std::fprintf(stderr, "strata serve: conversation cache: discard invalid snapshot (%s)\n", err.c_str());
+                std::fprintf(stderr, "dacan serve: conversation cache: discard invalid snapshot (%s)\n", err.c_str());
                 incoming.reset();
                 err.clear();
             }
@@ -9622,7 +9622,7 @@ int main(int argc, char **argv) try {
                 const auto t0 = Clock::now();
                 if (!copy_from_slot(slot_source, slot_ck, err)) {
                     // the main session may be half written: read this prompt from the start
-                    std::fprintf(stderr, "strata batch: restoring slot %d failed (%s); reading the prompt\n",
+                    std::fprintf(stderr, "dacan batch: restoring slot %d failed (%s); reading the prompt\n",
                                  slot_source, err.c_str());
                     err.clear();
                     live.clear();
@@ -9649,7 +9649,7 @@ int main(int argc, char **argv) try {
                     live_imgs.clear();
                     resume = slot_tokens;
                     from_live = true;
-                    std::fprintf(stderr, "strata batch: slot %d gave back %lld tokens of this conversation (%s) in "
+                    std::fprintf(stderr, "dacan batch: slot %d gave back %lld tokens of this conversation (%s) in "
                                  "%.1f ms\n", slot_source, (long long) slot_tokens,
                                  slot_ck != nullptr ? "its turn checkpoint" : "all it holds",
                                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -9662,19 +9662,19 @@ int main(int argc, char **argv) try {
             }
             if (incoming) {
                 const auto t0 = Clock::now();
-                if (strata::core::conversation_snapshot_restore(*incoming, ss, g,
+                if (dacan::core::conversation_snapshot_restore(*incoming, ss, g,
                         use_mtp && stages.empty() ? &mtp.kv_state() : nullptr, err) !=
-                    strata::core::ConversationRestore::restored) {
+                    dacan::core::ConversationRestore::restored) {
                     // Already prevalidated above: a failure here is fatal, never
                     // permission to decode from a partially restored session.
                     std::printf("ERR restoring parked conversation: %s\n", err.c_str());
                     return 1;
                 }
                 for (size_t i = 0; i < stages.size(); ++i) {   // the later stages' parts
-                    const strata::core::OnDevice on(stages[i]->dev);
-                    if (strata::core::conversation_snapshot_restore(incoming->stage_images[i], stages[i]->ss, g,
+                    const dacan::core::OnDevice on(stages[i]->dev);
+                    if (dacan::core::conversation_snapshot_restore(incoming->stage_images[i], stages[i]->ss, g,
                             use_mtp && i + 1 == stages.size() ? &mtp.kv_state() : nullptr, err) !=
-                        strata::core::ConversationRestore::restored) {
+                        dacan::core::ConversationRestore::restored) {
                         std::printf("ERR restoring parked conversation (stage CUDA%d): %s\n", stages[i]->dev,
                                     err.c_str());
                         return 1;
@@ -9684,40 +9684,40 @@ int main(int argc, char **argv) try {
                         std::printf("ERR stage sync\n"); return 1;
                     }
                 }
-                if (use_mtp && std::getenv("STRATA_SNAPSHOT_VERIFY") != nullptr) {
+                if (use_mtp && std::getenv("DACAN_SNAPSHOT_VERIFY") != nullptr) {
                     uint64_t draft_hash = 0;
                     const auto& draft_kv = stages.empty() ? incoming->kv.back() : incoming->stage_images.back().kv.back();
-                    const strata::core::OnDevice on_d(stages.empty() ? 0 : stages.back()->dev);
-                    if (!strata::core::conversation_kv_verify(draft_kv, mtp.kv_state(), g,
+                    const dacan::core::OnDevice on_d(stages.empty() ? 0 : stages.back()->dev);
+                    if (!dacan::core::conversation_kv_verify(draft_kv, mtp.kv_state(), g,
                             int64_t(incoming->live.ids.size()), false, draft_hash, err)) {
                         std::printf("ERR verifying restored draft KV: %s\n", err.c_str());
                         return 1;
                     }
-                    std::fprintf(stderr, "strata serve: SNAPSHOT_VERIFY draft=%016llx cells=%lld mode=%d source=%s resident=%lld\n",
+                    std::fprintf(stderr, "dacan serve: SNAPSHOT_VERIFY draft=%016llx cells=%lld mode=%d source=%s resident=%lld\n",
                                  (unsigned long long) draft_hash, (long long) draft_kv.cells,
                                  mtp.kv_state().kv_mode, "ram",
-                                 (long long) (mtp.kv_state().n_slots * strata::kernels::qsa_real_shapes().page_size));
+                                 (long long) (mtp.kv_state().n_slots * dacan::kernels::qsa_real_shapes().page_size));
                 }
                 live = std::move(incoming->live.ids);
                 live_imgs = std::move(incoming->live.imgs);
                 if (stages.empty()) {
                     checks = std::move(incoming->checkpoints);
                 } else {   // give each checkpoint back its stage parts (moved, not copied); none if they do not line up
-                    strata::core::ConversationCheckpointSplit cs;
+                    dacan::core::ConversationCheckpointSplit cs;
                     cs.stage0 = std::move(incoming->checkpoints);
                     for (auto& si : incoming->stage_images) cs.parts.push_back(std::move(si.checkpoints));
-                    if (!strata::core::conversation_checkpoints_merge(std::move(cs), checks)) checks.clear();
+                    if (!dacan::core::conversation_checkpoints_merge(std::move(cs), checks)) checks.clear();
                 }
                 cvec_cached = incoming->cvec;
                 resume = parked.tokens;
                 from_live = parked.live;
-                if (std::getenv("STRATA_SNAPSHOT_FULL_CAPTURE") == nullptr) {
-                    std::vector<std::vector<strata::core::ConversationKv>> stage_kv;   // every stage's, for its next park
+                if (std::getenv("DACAN_SNAPSHOT_FULL_CAPTURE") == nullptr) {
+                    std::vector<std::vector<dacan::core::ConversationKv>> stage_kv;   // every stage's, for its next park
                     for (auto& si : incoming->stage_images) stage_kv.push_back(std::move(si.kv));
                     conversations.retain(std::move(incoming->kv), int64_t(live.size()), std::move(stage_kv));
                 }
                 incoming.reset(); // Running-state/checkpoint copies are no longer needed.
-                std::fprintf(stderr, "strata serve: conversation cache: restored %lld tokens (%s) in %.1f ms; parked=%zu bytes=%zu\n",
+                std::fprintf(stderr, "dacan serve: conversation cache: restored %lld tokens (%s) in %.1f ms; parked=%zu bytes=%zu\n",
                              (long long) resume, from_live ? "live" : "checkpoint",
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes());
@@ -9727,7 +9727,7 @@ int main(int argc, char **argv) try {
                 checks.clear();
                 cvec_cached = want_cvec;
             }
-            if (strata::kernels::cvec().loaded()) strata::kernels::cvec_set_enabled(want_cvec);
+            if (dacan::kernels::cvec().loaded()) dacan::kernels::cvec_set_enabled(want_cvec);
             // this request rewrites every cell from `resume` on, so a checkpoint past it (or not on this prompt's
             // path) no longer has its cells; the ones kept are prefixes of both the old tokens and the new
             checks.erase(std::remove_if(checks.begin(), checks.end(), [&](const ConvCheckpoint& c) {
@@ -9744,13 +9744,13 @@ int main(int argc, char **argv) try {
                     return 1;
                 }
             }
-            int64_t reread_to = -1;   // STRATA_CKPT_REREAD only: read [0, reread_to) again instead of restoring
+            int64_t reread_to = -1;   // DACAN_CKPT_REREAD only: read [0, reread_to) again instead of restoring
             if (resume == 0) {
-                strata::core::session_zero(ss, g, nullptr, main_cs);
+                dacan::core::session_zero(ss, g, nullptr, main_cs);
                 main_stream->wait();
                 for (auto& st : stages) {
-                    const strata::core::OnDevice on(st->dev);
-                    strata::core::session_zero(st->ss, g, nullptr, (void*) st->stream);
+                    const dacan::core::OnDevice on(st->dev);
+                    dacan::core::session_zero(st->ss, g, nullptr, (void*) st->stream);
                     st->stream->wait();
                 }
                 checks.clear();
@@ -9758,27 +9758,27 @@ int main(int argc, char **argv) try {
                 ConvCheckpoint* c = nullptr;
                 for (ConvCheckpoint& k : checks) if ((int64_t) k.ids.size() == resume) c = &k;
                 if (c != nullptr) c->used = ++check_clock;   // mounting through it is the use LRU counts
-                static const bool reread = std::getenv("STRATA_CKPT_REREAD") != nullptr;
+                static const bool reread = std::getenv("DACAN_CKPT_REREAD") != nullptr;
                 if (reread && c != nullptr) {
                     // THE CHECK OF THE CHECKPOINT: instead of restoring it, read its tokens again from position 0 in
                     // one run (below, with the prompt path's slots lent like any read) - the same chunks the request
                     // that saved it read them in, when that request started at 0.  With the VRAM expert set fixed
                     // (--adapt-swaps 0) the answer must match the restored one token for token; anything the
                     // checkpoint missed shows up as a difference.
-                    strata::core::session_zero(ss, g, nullptr, main_cs);
+                    dacan::core::session_zero(ss, g, nullptr, main_cs);
                     main_stream->wait();
                     for (auto& st : stages) {
-                        const strata::core::OnDevice on(st->dev);
-                        strata::core::session_zero(st->ss, g, nullptr, (void*) st->stream);
+                        const dacan::core::OnDevice on(st->dev);
+                        dacan::core::session_zero(st->ss, g, nullptr, (void*) st->stream);
                         st->stream->wait();
                     }
                     reread_to = resume;
-                    std::fprintf(stderr, "strata serve: STRATA_CKPT_REREAD: reading %lld tokens again instead of "
+                    std::fprintf(stderr, "dacan serve: DACAN_CKPT_REREAD: reading %lld tokens again instead of "
                                          "restoring\n", (long long) resume);
                 } else if (c == nullptr || !checkpoint_restore(*c, ss, g) || c->stage_parts.size() != stages.size() ||
                            [&] {
                                for (size_t i = 0; i < stages.size(); ++i) {
-                                   const strata::core::OnDevice on(stages[i]->dev);
+                                   const dacan::core::OnDevice on(stages[i]->dev);
                                    if (!checkpoint_restore(c->stage_parts[i], stages[i]->ss, g)) return true;
                                }
                                return false;
@@ -9806,7 +9806,7 @@ int main(int argc, char **argv) try {
                 std::fill(part_next.begin(), part_next.end(), pp_next_check);
             }
             std::printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
-            strata::core::progress_at("reading the prompt, from token", read_from);
+            dacan::core::progress_at("reading the prompt, from token", read_from);
             std::fflush(stdout);
             // A SHORT PART OF THE PROMPT - the new message of a chat that continues from a checkpoint, the assistant
             // header - goes through the verify windows, S tokens at a time, as decode reads them.  The batched path
@@ -9814,9 +9814,9 @@ int main(int argc, char **argv) try {
             // not in VRAM over PCIe), and it borrows slots it must refill after (~180 ms); a window costs ~16 ms a
             // token, with the misses on the CPU.  Each part below is decided on its own, so a long first message is
             // read batched and its header still goes through the windows.  Picture rows need the batched path.
-            // STRATA_CKPT_REREAD compares a restored checkpoint with a batched re-read, so it keeps every read batched.
-            static const bool no_short = std::getenv("STRATA_CKPT_REREAD") != nullptr;
-            int64_t req_short_read = o.short_read;   // STRATA_PIPELINE_SWITCH may set it per request (short_read=)
+            // DACAN_CKPT_REREAD compares a restored checkpoint with a batched re-read, so it keeps every read batched.
+            static const bool no_short = std::getenv("DACAN_CKPT_REREAD") != nullptr;
+            int64_t req_short_read = o.short_read;   // DACAN_PIPELINE_SWITCH may set it per request (short_read=)
             auto windows_ok = [&](int64_t a, int64_t b) -> bool {
                 if (no_short || b - a > req_short_read) return false;
                 if (sp.embd_rows != nullptr)
@@ -9824,19 +9824,19 @@ int main(int argc, char **argv) try {
                         if (sp.embd_rows[i] != nullptr) return false;
                 return true;
             };
-            // --pipeline-windows, testing: STRATA_PIPELINE_SWITCH=<file> is read at every request, "pw=<0|1|2>
+            // --pipeline-windows, testing: DACAN_PIPELINE_SWITCH=<file> is read at every request, "pw=<0|1|2>
             // theta=<f> force_miss=<k> short_read=<n>" - an A/B of the pipelined and the serial loops (and forced
             // rollbacks) on one server, with the same expert placement
             int pl_pw = pipe ? o.pipeline_windows : 0;
             float pl_theta = [] {   // a speculative window is launched only when its estimated chance is at least this
-                const char* v = pipe_dbg_env("STRATA_PIPELINE_THETA");
+                const char* v = pipe_dbg_env("DACAN_PIPELINE_THETA");
                 return v ? (float) std::atof(v) : 0.2f;
             }();
             int pl_force_miss = [] {   // exactness test: every k-th speculative window gets a wrong first token
-                const char* v = pipe_dbg_env("STRATA_PIPELINE_FORCE_MISS");
+                const char* v = pipe_dbg_env("DACAN_PIPELINE_FORCE_MISS");
                 return v ? std::max(0, std::atoi(v)) : 0;
             }();
-            if (static const char* sw = pipe_dbg_env("STRATA_PIPELINE_SWITCH"); sw != nullptr && pipe) {
+            if (static const char* sw = pipe_dbg_env("DACAN_PIPELINE_SWITCH"); sw != nullptr && pipe) {
                 if (std::FILE* f = std::fopen(sw, "r")) {
                     char buf[256] = {};
                     const size_t nr = std::fread(buf, 1, sizeof buf - 1, f);
@@ -9846,7 +9846,7 @@ int main(int argc, char **argv) try {
                     if (const char* q = std::strstr(buf, "theta=")) pl_theta = (float) std::atof(q + 6);
                     if (const char* q = std::strstr(buf, "force_miss=")) pl_force_miss = std::max(0, std::atoi(q + 11));
                     if (const char* q = std::strstr(buf, "short_read=")) req_short_read = std::max(0LL, std::atoll(q + 11));
-                    std::fprintf(stderr, "strata pipeline switch: pw=%d theta=%.3f force_miss=%d short_read=%lld\n", pl_pw,
+                    std::fprintf(stderr, "dacan pipeline switch: pw=%d theta=%.3f force_miss=%d short_read=%lld\n", pl_pw,
                                  pl_theta, pl_force_miss, (long long) req_short_read);
                 }
             }
@@ -9855,11 +9855,11 @@ int main(int argc, char **argv) try {
             // parity's verifier keeps its own window), and stage 1 runs window K once stage 0 is done with it.  Every
             // stage runs the same windows in the same order as read_windows below, so the session ends the same.
             auto read_windows_pl = [&](int64_t a, int64_t b, std::string& e) -> bool {
-                strata::core::progress_at("reading the prompt (pipelined verify windows), from token", a);
+                dacan::core::progress_at("reading the prompt (pipelined verify windows), from token", a);
                 if (!pl_prepare(e)) return false;
                 for (int par = 0; par < 2; ++par) PV[0][par]->set_head_sampling(false);   // reaches stage 1 (set_next)
                 struct Restore {
-                    strata::core::Verifier* v[2];
+                    dacan::core::Verifier* v[2];
                     ~Restore() { v[0]->set_head_sampling(true); v[1]->set_head_sampling(true); }
                 } restore{{PV[0][0], PV[0][1]}};
                 struct Win { int T; int64_t q; };
@@ -9887,12 +9887,12 @@ int main(int argc, char **argv) try {
                     while (l0 < N && l0 < f0 + 2 && l0 < f1 + 2) {
                         const Win& w = wins[l0];
                         for (int t = 0; t < w.T; ++t) w0[(size_t) t] = (int32_t) cur[(size_t) (w.q + t)];
-                        strata::core::Verifier& v = *PV[0][l0 & 1];
+                        dacan::core::Verifier& v = *PV[0][l0 & 1];
                         if (!v.pl_launch(w.T, w0.data(), w.q, e) || !v.pl_commit_async(w.T, e)) return fail(e);
                         ++l0;
                     }
                     if (f0 < l0) {
-                        strata::core::Verifier& v = *PV[0][f0 & 1];
+                        dacan::core::Verifier& v = *PV[0][f0 & 1];
                         if (v.service(win_pool_fn, PSD[f0 & 1], e) < 0) return fail(e);
                         if (v.done(e)) {
                             if (!v.pl_finish(nullptr, e)) return fail(e);
@@ -9902,9 +9902,9 @@ int main(int argc, char **argv) try {
                     if (l1 < f0 && l1 == f1) {   // stage 1: the next window, its stage 0 done
                         const Win& w = wins[l1];
                         for (int t = 0; t < w.T; ++t) w1[(size_t) t] = (int32_t) cur[(size_t) (w.q + t)];
-                        strata::core::Verifier& v = *PV[1][l1 & 1];
+                        dacan::core::Verifier& v = *PV[1][l1 & 1];
                         if (pl_mtp_live[l1 & 1]) {   // the drafter has read this parity's previous rows first
-                            const strata::core::OnDevice on(mtp.device());
+                            const dacan::core::OnDevice on(mtp.device());
                             (v.stream())
                                 ->ext_oneapi_submit_barrier(
                                     {*pl_mtp_ev[l1 & 1]});
@@ -9913,7 +9913,7 @@ int main(int argc, char **argv) try {
                         ++l1;
                     }
                     if (f1 < l1) {
-                        strata::core::Verifier& v = *PV[1][f1 & 1];
+                        dacan::core::Verifier& v = *PV[1][f1 & 1];
                         if (v.service(win_pool_fn, PSD[f1 & 1], e) < 0) return fail(e);
                         if (v.done(e)) {
                             if (!v.pl_finish(nullptr, e)) return fail(e);
@@ -9921,7 +9921,7 @@ int main(int argc, char **argv) try {
                             for (int t = 0; t < w.T; ++t) nx[(size_t) t] = (int32_t) cur[(size_t) (w.q + t + 1)];
                             if (!mtp.prefill(v.final_R(0), nx.data(), w.T, w.q, e, false)) return fail(e);
                             {
-                                const strata::core::OnDevice on(mtp.device());
+                                const dacan::core::OnDevice on(mtp.device());
                                 dpct::sync_barrier(pl_mtp_ev[f1 & 1],
                                                    mtp.stream());
                             }
@@ -9937,19 +9937,19 @@ int main(int argc, char **argv) try {
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
                 std::printf("PP %lld %lld %.0f %.1f\n", (long long) b, (long long) pp_total, ms,
                             ms > 0.0 ? 1000.0 * (double) (b - pp_from) / ms : 0.0);
-                strata::core::progress_beat();
+                dacan::core::progress_beat();
                 std::fflush(stdout);
                 return true;
             };
             // tokens [a, b) through the windows: commit all of them, then give the draft layer their residuals
             auto read_windows = [&](int64_t a, int64_t b, std::string& e) -> bool {
-                // (STRATA_LOGPOS reads every window's logits: the serial loop)
-                if (pipe && pl_pw >= 1 && std::getenv("STRATA_LOGPOS") == nullptr) return read_windows_pl(a, b, e);
-                strata::core::progress_at("reading the prompt (verify windows), from token", a);   // #217: not "batched"
+                // (DACAN_LOGPOS reads every window's logits: the serial loop)
+                if (pipe && pl_pw >= 1 && std::getenv("DACAN_LOGPOS") == nullptr) return read_windows_pl(a, b, e);
+                dacan::core::progress_at("reading the prompt (verify windows), from token", a);   // #217: not "batched"
                 // every token is committed and the picks are discarded: no head sampling (see set_head_sampling)
                 struct NoHeadSampling {
-                    strata::core::Verifier& v;
-                    explicit NoHeadSampling(strata::core::Verifier& x) : v(x) { v.set_head_sampling(false); }
+                    dacan::core::Verifier& v;
+                    explicit NoHeadSampling(dacan::core::Verifier& x) : v(x) { v.set_head_sampling(false); }
                     ~NoHeadSampling() { v.set_head_sampling(true); }
                 } no_head_sampling(ver);
                 std::vector<int32_t> win((size_t) S), outw((size_t) S), nxt((size_t) S);
@@ -9967,16 +9967,16 @@ int main(int argc, char **argv) try {
                         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
                         return false;
                     }
-                    // STRATA_LOGPOS=<path>: the teacher-forced log-probability of every token read here (every
+                    // DACAN_LOGPOS=<path>: the teacher-forced log-probability of every token read here (every
                     // token is committed and nxt[t] is the prompt's own next token), appended to <path>; the last
-                    // column is the log-probability of STRATA_LOGPOS_EXTRA (default 248046, <|im_end|>), so the
+                    // column is the log-probability of DACAN_LOGPOS_EXTRA (default 248046, <|im_end|>), so the
                     // end-of-turn mass a chat model puts on raw text can be taken out of the measurement
                     static std::FILE* logpos = [] {
-                        const char* p = std::getenv("STRATA_LOGPOS");
+                        const char* p = std::getenv("DACAN_LOGPOS");
                         return p != nullptr ? std::fopen(p, "ab") : nullptr;
                     }();
                     static const int32_t logpos_extra = [] {
-                        const char* p = std::getenv("STRATA_LOGPOS_EXTRA");
+                        const char* p = std::getenv("DACAN_LOGPOS_EXTRA");
                         return p != nullptr ? (int32_t) std::atoi(p) : (int32_t) 248046;
                     }();
                     if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
@@ -9990,7 +9990,7 @@ int main(int argc, char **argv) try {
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - pp_t0).count();
                 std::printf("PP %lld %lld %.0f %.1f\n", (long long) b, (long long) pp_total, ms,
                             ms > 0.0 ? 1000.0 * (double) (b - pp_from) / ms : 0.0);
-                strata::core::progress_beat();
+                dacan::core::progress_beat();
                 std::fflush(stdout);
                 return true;
             };
@@ -10003,11 +10003,11 @@ int main(int argc, char **argv) try {
             // (split in two halves so a layer split can queue every stage's copies before it waits for any: #340)
             auto refill_issue = [&](PfPart& p, std::string& e) -> bool {
                 tr("refill start", (long long) p.lent.size());
-                const strata::core::OnDevice on(p.dev);
+                const dacan::core::OnDevice on(p.dev);
                 size_t queued = 0;
-                for (const auto& [i, slot] : p.lent) {   // D-4: queued, one wait (STRATA_REFILL_BLOCKING=1: each)
+                for (const auto& [i, slot] : p.lent) {   // D-4: queued, one wait (DACAN_REFILL_BLOCKING=1: each)
                     const uint8_t* b = srcp->blob(i / g.n_expert, i % g.n_expert);
-                    const int64_t nb = (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert);
+                    const int64_t nb = (int64_t) dacan::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert);
                     if (b == nullptr || !(refill_blocking() ? p.cache->fill_slot_blocking(slot, b, e, nb)
                                                             : p.cache->fill_slot_queued(slot, b, e, nb)))
                         return false;
@@ -10018,7 +10018,7 @@ int main(int argc, char **argv) try {
                 return true;
             };
             auto refill_wait = [&](PfPart& p, std::string& e) -> bool {
-                const strata::core::OnDevice on(p.dev);
+                const dacan::core::OnDevice on(p.dev);
                 if (!p.cache->sync_queued(e)) return false;
 #if defined(_WIN32)
                 // The copies have landed: the file pages touched by the loan need not stay in the working set.
@@ -10035,8 +10035,8 @@ int main(int argc, char **argv) try {
             };
             // #340: with several stages every stage's copies go out first (each card on its own link), then each is
             // waited for - the same copies into the same slots, so the same cache; one stage: refill_one exactly.
-            // STRATA_REFILL_SERIAL=1: stage after stage, as 0.1.30/0.1.31.
-            static const bool refill_serial = std::getenv("STRATA_REFILL_SERIAL") != nullptr;
+            // DACAN_REFILL_SERIAL=1: stage after stage, as 0.1.30/0.1.31.
+            static const bool refill_serial = std::getenv("DACAN_REFILL_SERIAL") != nullptr;
             auto refill = [&](std::string& e) -> bool {
                 const auto t_rf = Clock::now();
                 int64_t n_lent = 0, n_parts = 0;
@@ -10053,7 +10053,7 @@ int main(int argc, char **argv) try {
                 }
                 if (n_parts > 0) res_upload();
                 if (trace && n_parts > 0) {
-                    std::fprintf(stderr, "strata trace: refilled %lld slots on %lld stage(s) in %.1f ms\n",
+                    std::fprintf(stderr, "dacan trace: refilled %lld slots on %lld stage(s) in %.1f ms\n",
                                  (long long) n_lent, (long long) n_parts,
                                  std::chrono::duration<double, std::milli>(Clock::now() - t_rf).count());
                     std::fflush(stderr);
@@ -10086,7 +10086,7 @@ int main(int argc, char **argv) try {
                         // resident again would hand the next window a prompt buffer in place of an expert
                         if (!refill_one(p, e)) return false;
                     }
-                    const strata::core::OnDevice on(p.dev);
+                    const dacan::core::OnDevice on(p.dev);
                     const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - part_slots(p, want)));
                     if (want != p.sp->chunk() || first != p.first_now) {
                         if (!p.sp->relayout(want, p.cache->device_slot(first), part_bytes(p, first), e)) return false;
@@ -10097,7 +10097,7 @@ int main(int argc, char **argv) try {
                             const size_t i = (size_t) (l * g.n_expert + ex);
                             if (host_res[i] >= first) {
                                 p.lent.emplace_back((int32_t) i, host_res[i]);
-                                host_res[i] = strata::core::kNotResident;
+                                host_res[i] = dacan::core::kNotResident;
                                 any = true;
                             }
                         }
@@ -10107,7 +10107,7 @@ int main(int argc, char **argv) try {
                 if (trace) {
                     int64_t n_lent = 0;
                     for (const PfPart& p : pf_parts) n_lent += (int64_t) p.lent.size();
-                    std::fprintf(stderr, "strata trace: lent %lld slots for %lld tokens in %.1f ms\n", (long long) n_lent,
+                    std::fprintf(stderr, "dacan trace: lent %lld slots for %lld tokens in %.1f ms\n", (long long) n_lent,
                                  (long long) want, std::chrono::duration<double, std::milli>(Clock::now() - t_ln).count());
                     std::fflush(stderr);
                 }
@@ -10115,11 +10115,11 @@ int main(int argc, char **argv) try {
             };
             // --batch: a prompt read while slots are decoding goes one prompt chunk at a time (the same chunks as one
             // run: each run starts where the last ended, at a multiple of the chunk), and between two chunks the slots
-            // decode for a share of the time the chunk took (STRATA_BATCH_DECODE_SHARE, default 0.5), so a long
+            // decode for a share of the time the chunk took (DACAN_BATCH_DECODE_SHARE, default 0.5), so a long
             // prompt does not stop the others.  The slots' windows then see the cache without the slots this prompt
             // borrowed (marked missing: those experts run on the CPU), never a prompt buffer.
             static const double decode_share = [] {
-                const char* v = std::getenv("STRATA_BATCH_DECODE_SHARE");
+                const char* v = std::getenv("DACAN_BATCH_DECODE_SHARE");
                 return v != nullptr ? std::max(0.0, std::atof(v)) : 0.5;
             }();
             bool batch_fatal = false;
@@ -10180,14 +10180,14 @@ int main(int argc, char **argv) try {
                                     sl.checks.push_back(c);
                             yielded_at = q;
                             yielded_slot = ys;
-                            std::fprintf(stderr, "strata batch: the prompt read gives way at %lld of %lld tokens; slot %d "
+                            std::fprintf(stderr, "dacan batch: the prompt read gives way at %lld of %lld tokens; slot %d "
                                                  "holds it (copied in %.1f ms)\n", (long long) q, (long long) n, ys,
                                          std::chrono::duration<double, std::milli>(Clock::now() - ty).count());
                             e = "yield";
                             return false;
                         }
                         if (can) bs[(size_t) ys].cached = false;   // half written
-                        std::fprintf(stderr, "strata batch: BYIELD %d not taken at %lld of %lld%s%s\n", ys, (long long) q,
+                        std::fprintf(stderr, "dacan batch: BYIELD %d not taken at %lld of %lld%s%s\n", ys, (long long) q,
                                      (long long) n, ye.empty() ? "" : ": ", ye.c_str());
                     }
                     if (decode_share <= 0.0 || !batch_on()) continue;
@@ -10199,7 +10199,7 @@ int main(int argc, char **argv) try {
                     ++il_parts;
                     il_ms += std::chrono::duration<double, std::milli>(Clock::now() - td).count();
                     if (trace) {
-                        std::fprintf(stderr, "strata trace: prompt chunk to %lld, then the slots decoded %.0f ms\n",
+                        std::fprintf(stderr, "dacan trace: prompt chunk to %lld, then the slots decoded %.0f ms\n",
                                      (long long) q, std::chrono::duration<double, std::milli>(Clock::now() - td).count());
                         std::fflush(stderr);
                     }
@@ -10212,7 +10212,7 @@ int main(int argc, char **argv) try {
                 return 1;
             }
             // per-request sampling for the verify window's head (greedy when temperature is absent)
-            strata::kernels::SamplerParams req_sp;
+            dacan::kernels::SamplerParams req_sp;
             req_sp.greedy = req_temperature <= 0.0f;
             req_sp.temperature = req_temperature;
             req_sp.top_p = req_top_p;
@@ -10227,7 +10227,7 @@ int main(int argc, char **argv) try {
             req_sp.counter = 0;
             ver.set_sampling(req_sp);
             if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
-            if (use_mtp) mtp.set_draft_sampling(req_sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
+            if (use_mtp) mtp.set_draft_sampling(req_sp);   // DACAN_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
             drive.d.pcie_num = std::max(0, std::min(256, (int) (req_pcie_frac * 256.0 + 0.5)));
             // a layer split: CUDA0's share as asked; a later GPU keeps its own (its link) unless the request sets one
             for (int st = 0; st < split_drive.n; ++st)
@@ -10271,12 +10271,12 @@ int main(int argc, char **argv) try {
                         break;
                     }
             static const bool message_checkpoint = [] {
-                const char* e = std::getenv("STRATA_CACHE_MESSAGE_BOUNDARY");
+                const char* e = std::getenv("DACAN_CACHE_MESSAGE_BOUNDARY");
                 return e != nullptr && std::atoi(e) != 0;
             }();
             // Only add a snapshot; the existing token and image checks still decide reuse.
             const int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
-                ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token) : -1;
+                ? dacan::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token) : -1;
             int64_t at = read_from;
             for (const int64_t to : {reread_to, root_at, message_at, turn_at, n - 1}) {
                 if (to <= at) continue;
@@ -10293,14 +10293,14 @@ int main(int argc, char **argv) try {
                 const auto tsp = Clock::now();
                 const bool sp_ok = win ? read_windows(at, to, err) : read_part(at, to, err);
                 if (trace) {
-                    std::fprintf(stderr, "strata trace: read %lld tokens (%s) in %.1f ms\n", (long long) (to - at),
+                    std::fprintf(stderr, "dacan trace: read %lld tokens (%s) in %.1f ms\n", (long long) (to - at),
                                  win ? "windows" : "batched",
                                  std::chrono::duration<double, std::milli>(Clock::now() - tsp).count());
                     std::fflush(stderr);
                 }
                 if (!sp_ok) {
                     if (yielded_at < 0 && (batch_fatal || !stop_req.load())) {
-                        std::fprintf(stderr, "strata serve: %s\n", err.c_str());
+                        std::fprintf(stderr, "dacan serve: %s\n", err.c_str());
                         std::printf("ERR %s\n", err.c_str());
                         // #224: a CUDA fault (an illegal address) poisons the context for the whole process, and
                         // unwinding the destructors on it could hang until the 60 s watchdog: leave at once
@@ -10327,7 +10327,7 @@ int main(int argc, char **argv) try {
                     return 1;
                 }
                 if (trace && to == message_at)
-                    std::fprintf(stderr, "strata serve: message boundary checkpoint: %lld tokens, %lld tail\n",
+                    std::fprintf(stderr, "dacan serve: message boundary checkpoint: %lld tokens, %lld tail\n",
                                  (long long) message_at, (long long) (turn_at - message_at));
             }
             if (!refill(err)) {
@@ -10336,7 +10336,7 @@ int main(int argc, char **argv) try {
             }
             tr("prompt done (slots refilled)");
             if (il_parts > 0)
-                std::fprintf(stderr, "strata batch: the prompt was read in %lld parts, the slots decoding %.0f ms between "
+                std::fprintf(stderr, "dacan batch: the prompt was read in %lld parts, the slots decoding %.0f ms between "
                                      "them\n", (long long) il_parts + 1, il_ms);
             const double prompt_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
             std::printf("REUSED %lld\n", (long long) resume);   // the prompt is read; the first window comes next
@@ -10361,10 +10361,10 @@ int main(int argc, char **argv) try {
             bool first_window = true;
             int64_t produced_n = 0, sfx_windows = 0, sfx_drafts = 0, sfx_ok = 0;
             int64_t chain_windows = 0, chain_drafts = 0, chain_ok = 0;   // --lookup-chain's own counts
-            int64_t t2_rej[8] = {}, t2_hit[8] = {};   // STRATA_MTP_TOP2: rejections inside the MTP drafts by depth, runner-up hits
+            int64_t t2_rej[8] = {}, t2_hit[8] = {};   // DACAN_MTP_TOP2: rejections inside the MTP drafts by depth, runner-up hits
             std::vector<int32_t> cbuf((size_t) S, 0), ctail;
-            strata::spec::PromptLookupSource lookup_src(sfx);
-            static const bool chain_fixed = std::getenv("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
+            dacan::spec::PromptLookupSource lookup_src(sfx);
+            static const bool chain_fixed = std::getenv("DACAN_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
             int64_t draft_offered = 0, draft_accepted = 0;
             // what the session holds once this request is done: the prompt read so far, then every committed token
             std::vector<int32_t> consumed;
@@ -10372,8 +10372,8 @@ int main(int argc, char **argv) try {
             for (int64_t i = 0; i < n - 1; ++i) consumed.push_back((int32_t) ids[(size_t) i]);
             const char* finish = "length";
             const Clock::time_point d0 = Clock::now();
-            // STRATA_DECODE_TIMING=1: where a request's decode time goes (one line per request)
-            static const bool dec_timing = std::getenv("STRATA_DECODE_TIMING") != nullptr;
+            // DACAN_DECODE_TIMING=1: where a request's decode time goes (one line per request)
+            static const bool dec_timing = std::getenv("DACAN_DECODE_TIMING") != nullptr;
             struct DecSnap {
                 double wait, pool, host, plan, actq, jobs, run;
                 int64_t misses, entries, hits, pcie;
@@ -10400,7 +10400,7 @@ int main(int argc, char **argv) try {
             // stage 0's GDN state comes back from a snapshot and K's commit is replayed with its real count (the
             // window's own commit inputs are intact in its parity's verifier).  Stage 1 never runs a speculative window
             // and a window row computes what it would in any other window, so every emitted token is the serial loop's
-            // (with STRATA_IQ_MT_MIN=1 bit for bit; sampled requests with the same Philox draw per position).
+            // (with DACAN_IQ_MT_MIN=1 bit for bit; sampled requests with the same Philox draw per position).
             bool pl_ran = false;
             const bool pl_want = pipe && pl_pw >= 2 && pl_snap2[0] != nullptr;
             const char* pl_serial = !pl_want ? nullptr
@@ -10409,7 +10409,7 @@ int main(int argc, char **argv) try {
             if (pl_serial != nullptr) {   // said once per reason
                 static std::set<std::string> said;
                 if (said.insert(pl_serial).second)
-                    std::fprintf(stderr, "strata serve: --pipeline-windows: a request with %s decodes serially\n",
+                    std::fprintf(stderr, "dacan serve: --pipeline-windows: a request with %s decodes serially\n",
                                  pl_serial);
             }
             if (pl_want && pl_serial == nullptr && !cancelled && produced_n < max_new) {
@@ -10430,19 +10430,19 @@ int main(int argc, char **argv) try {
                     bool sfx = false;      // a lookup window (the suffix drafter's drafts)
                     int sfx_match = 0;
                 };
-                auto V0 = [&](const PW& w) -> strata::core::Verifier& { return *PV[0][w.seq & 1]; };
-                auto V1 = [&](const PW& w) -> strata::core::Verifier& { return *PV[1][w.seq & 1]; };
+                auto V0 = [&](const PW& w) -> dacan::core::Verifier& { return *PV[0][w.seq & 1]; };
+                auto V1 = [&](const PW& w) -> dacan::core::Verifier& { return *PV[1][w.seq & 1]; };
                 auto SDf = [&](const PW& w) { return (void*) PSD[w.seq & 1]; };
                 const float theta = pl_theta;
                 const int force_miss = pl_force_miss;
-                static const bool pl_log = pipe_dbg_env("STRATA_PIPELINE_LOG") != nullptr;
+                static const bool pl_log = pipe_dbg_env("DACAN_PIPELINE_LOG") != nullptr;
                 const int dev0 = PV[0][0]->device();
                 dpct::queue_ptr s0 = PV[0][0]->stream();
                 // the snapshot of the GDN state window `seq` reads (overlapped: before its launch, on the side stream)
                 auto snap_take = [&](int seq) -> bool {
                     try {
                 if (!pl_snap_overlap) return true;
-                    const strata::core::OnDevice on(dev0);
+                    const dacan::core::OnDevice on(dev0);
                     const int q = seq & 1;
                     /*
                     DPCT1024: The original code returned the error code
@@ -10513,16 +10513,16 @@ int main(int argc, char **argv) try {
                 // an error ends the engine, as the serial loop's do: every GPU wait is released first (#267), so no
                 // window in flight keeps spinning on a flag nobody raises, and the tier's thread can finish
                 auto die = [&](const std::string& m) -> int {
-                    std::fprintf(stderr, "strata serve: pipelined decode: %s\n", m.c_str());
-                    strata::core::diag_pipeline_fn().store(nullptr);
-                    strata::core::release_gpu_waits(stderr);
+                    std::fprintf(stderr, "dacan serve: pipelined decode: %s\n", m.c_str());
+                    dacan::core::diag_pipeline_fn().store(nullptr);
+                    dacan::core::release_gpu_waits(stderr);
                     if (pl_adapt_thr.joinable()) pl_adapt_thr.join();
                     std::printf("ERR %s\n", m.c_str());
                     std::fflush(stdout);
                     return 1;
                 };
-                // STRATA_PIPELINE_TRACE=<file>: every event of the loop with its time (appended per request)
-                static const char* pl_trace_path = pipe_dbg_env("STRATA_PIPELINE_TRACE");
+                // DACAN_PIPELINE_TRACE=<file>: every event of the loop with its time (appended per request)
+                static const char* pl_trace_path = pipe_dbg_env("DACAN_PIPELINE_TRACE");
                 std::string pl_trace;
                 const Clock::time_point pl_tr0 = Clock::now();
                 auto tre = [&](const char* ev, int seq, int x0 = 0, int x1 = 0) {
@@ -10534,11 +10534,11 @@ int main(int argc, char **argv) try {
                 };
                 auto pump0 = [&](PW& w) -> bool {
                     if (!w.launched || w.finished) return true;
-                    strata::core::Verifier& v = V0(w);
+                    dacan::core::Verifier& v = V0(w);
                     // a doomed window (its guess was wrong) gets empty plans: no expert work on the CPU or the GPU for
                     // its remaining layers, so it frees stage 0 and the pool sooner (its rows are discarded and the
-                    // undo restores everything it wrote).  STRATA_PIPELINE_DOOM_SKIP=0: served in full.
-                    static const bool doom_skip = [] { const char* e = pipe_dbg_env("STRATA_PIPELINE_DOOM_SKIP"); return e == nullptr || std::atoi(e) != 0; }();
+                    // undo restores everything it wrote).  DACAN_PIPELINE_DOOM_SKIP=0: served in full.
+                    static const bool doom_skip = [] { const char* e = pipe_dbg_env("DACAN_PIPELINE_DOOM_SKIP"); return e == nullptr || std::atoi(e) != 0; }();
                     const bool skip = doom_skip && doomed && &w == &D;
                     if (v.service(skip ? nullptr : &drive_pool_split, SDf(w), err) < 0) return false;
                     if (v.done(err)) {
@@ -10578,23 +10578,23 @@ int main(int argc, char **argv) try {
                 dpct::event_ptr fence_ev[2] = {nullptr, nullptr},
                                 exch_ev[2] = {nullptr, nullptr};
                 {
-                    const strata::core::OnDevice on0(dev0);
+                    const dacan::core::OnDevice on0(dev0);
                     fence_ev[0] = new sycl::event();
                     exch_ev[0] = new sycl::event();
                 }
                 {
-                    const strata::core::OnDevice on1(stages[0]->dev);
+                    const dacan::core::OnDevice on1(stages[0]->dev);
                     fence_ev[1] = new sycl::event();
                     exch_ev[1] = new sycl::event();
                 }
                 auto stage_record = [&](dpct::event_ptr *ev) {
                     try {
                 {
-                        const strata::core::OnDevice on(dev0);
+                        const dacan::core::OnDevice on(dev0);
                         dpct::sync_barrier(ev[0], s0);
                         (void)DPCT_CHECK_ERROR((s0->ext_oneapi_empty()));
                     }
-                    const strata::core::OnDevice on(stages[0]->dev);
+                    const dacan::core::OnDevice on(stages[0]->dev);
                     dpct::sync_barrier(ev[1], PV[1][0]->stream());
                     (void)DPCT_CHECK_ERROR(
                         ((PV[1][0]->stream())->ext_oneapi_empty()));
@@ -10692,10 +10692,10 @@ int main(int argc, char **argv) try {
                 // drafter's own first guess agrees, the policy may take the lookup's continuation (up to S rows)
                 std::vector<int32_t> pl_sbuf((size_t) (2 * S), 0);
                 // a lookup window's continuation goes on past it: the next window (B) is taken from the same lookup and
-                // speculated behind it (a copied stretch is mostly accepted whole).  STRATA_PIPELINE_LOOKUP_PON: B's
+                // speculated behind it (a copied stretch is mostly accepted whole).  DACAN_PIPELINE_LOOKUP_PON: B's
                 // estimate (default 0.75; 0 = no lookup B)
                 static const float pl_lookup_pon = [] {
-                    const char* v = pipe_dbg_env("STRATA_PIPELINE_LOOKUP_PON");
+                    const char* v = pipe_dbg_env("DACAN_PIPELINE_LOOKUP_PON");
                     return v ? (float) std::atof(v) : 0.75f;
                 }();
                 auto pick_lookup = [&](PW& w, const int32_t* chain0) {
@@ -10703,7 +10703,7 @@ int main(int argc, char **argv) try {
                     const int k = sfx.propose(2 * S - 1, pl_sbuf.data());
                     const int match = sfx.last_match();
                     if (k <= 0 || pl_sbuf[0] != chain0[0]) return;
-                    const strata::spec::DraftPolicy::Pick pk = policy.choose(w.T, std::min(k, S - 1), match);
+                    const dacan::spec::DraftPolicy::Pick pk = policy.choose(w.T, std::min(k, S - 1), match);
                     if (!pk.lookup) return;
                     w.T = pk.t;
                     for (int i = 1; i < w.T; ++i) {
@@ -10730,7 +10730,7 @@ int main(int argc, char **argv) try {
                 const Clock::time_point pl_t0 = Clock::now();
                 for (int st = 0; st < 2; ++st)
                     for (int par = 0; par < 2; ++par) g_pl_diag.v[st][par] = PV[st][par];
-                strata::core::diag_pipeline_fn().store(&pl_diag_print);
+                dacan::core::diag_pipeline_fn().store(&pl_diag_print);
                 auto pw_bits = [](const PW& w) {
                     return (w.ready ? 1 : 0) | (w.launched ? 2 : 0) | (w.finished ? 4 : 0) | (w.committed ? 8 : 0) |
                            (w.s1 ? 16 : 0) | (w.s1_done ? 32 : 0);
@@ -10741,12 +10741,12 @@ int main(int argc, char **argv) try {
                 int64_t cal_n[10] = {}, cal_on[10] = {};   // per p_on decile: windows scored, on the path
                 double last_verdict = 0.0;
                 int64_t pl_disagree = 0, pl_late = 0;
-                static const bool pl_prestage = [] {   // STRATA_PIPELINE_PRESTAGE=0: B staged at its launch
-                    const char* v = pipe_dbg_env("STRATA_PIPELINE_PRESTAGE");
+                static const bool pl_prestage = [] {   // DACAN_PIPELINE_PRESTAGE=0: B staged at its launch
+                    const char* v = pipe_dbg_env("DACAN_PIPELINE_PRESTAGE");
                     return v == nullptr || std::atoi(v) != 0;
                 }();
-                static const bool pl_agree = [] {   // STRATA_PIPELINE_AGREE=0: only the old chain's probabilities
-                    const char* v = pipe_dbg_env("STRATA_PIPELINE_AGREE");
+                static const bool pl_agree = [] {   // DACAN_PIPELINE_AGREE=0: only the old chain's probabilities
+                    const char* v = pipe_dbg_env("DACAN_PIPELINE_AGREE");
                     return v == nullptr || std::atoi(v) != 0;
                 }();
                 auto ms_now = [&]() { return std::chrono::duration<double, std::milli>(Clock::now() - pl_t0).count(); };
@@ -10763,7 +10763,7 @@ int main(int argc, char **argv) try {
                     // ---- every window in flight served
                     if ((doomed && !pump0(D)) || !pump0(A) || !pump0(B)) return die(err);
                     if (A.s1 && !A.s1_done) {
-                        strata::core::Verifier& v = V1(A);
+                        dacan::core::Verifier& v = V1(A);
                         if (v.service(&drive_pool_split, SDf(A), err) < 0) return die(err);
                         if (v.done(err)) {
                             if (!v.pl_finish(outp.data(), err)) return die(err);
@@ -10775,7 +10775,7 @@ int main(int argc, char **argv) try {
                     // ---- a wrong speculative window has finished: stage 0 back to the verified window's real commit
                     if (doomed && D.finished) {
                         {
-                            const strata::core::OnDevice on(dev0);
+                            const dacan::core::OnDevice on(dev0);
                             /*
                             DPCT1124: cudaMemcpyAsync is migrated to
                             asynchronous memcpy API. While the origin API might
@@ -10876,7 +10876,7 @@ int main(int argc, char **argv) try {
                                 b_done = true;
                                 tre("CD", A.seq, chain_kind, (int) (1000.0f * B.p_on));
                                 if (pl_log)
-                                    std::fprintf(stderr, "strata pipeline: chain %d for p=%lld T=%d: B T=%d p_on %.3f (%d "
+                                    std::fprintf(stderr, "dacan pipeline: chain %d for p=%lld T=%d: B T=%d p_on %.3f (%d "
                                                          "outputs)\n", chain_kind, (long long) A.p, A.T, B.T, B.p_on, k);
                             }
                         }
@@ -10894,7 +10894,7 @@ int main(int argc, char **argv) try {
                     if (B.ready && !B.launched && A.finished && !A.committed && !doomed) {
                         if (B.p_on >= theta && B.p + B.T <= o.max_context) {
                             {
-                                const strata::core::OnDevice on(dev0);
+                                const dacan::core::OnDevice on(dev0);
                                 if (pl_snap_overlap
                                         ? DPCT_CHECK_ERROR(
                                               s0->ext_oneapi_submit_barrier(
@@ -10957,7 +10957,7 @@ int main(int argc, char **argv) try {
                     bool eos = false;
                     for (int i = 0; i <= a && produced_n < max_new && !eos; ++i) {
                         std::printf("T %d\n", (int) outp[(size_t) i]);
-                        strata::core::progress_beat();
+                        dacan::core::progress_beat();
                         ++produced_n;
                         if (o.suffix_draft > 0) sfx.append(outp[(size_t) i]);
                         eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outp[(size_t) i]) != o.eos_ids.end();
@@ -10985,7 +10985,7 @@ int main(int argc, char **argv) try {
                         last_verdict = now;
                     }
                     if (pl_log)
-                        std::fprintf(stderr, "strata pipeline: verdict p=%lld T=%d a=%d B %s%s\n", (long long) A.p, A.T, a,
+                        std::fprintf(stderr, "dacan pipeline: verdict p=%lld T=%d a=%d B %s%s\n", (long long) A.p, A.T, a,
                                      B.launched ? "launched" : B.ready ? "ready" : "none", on ? " ON" : "");
                     x = outp[(size_t) a];
                     p = A.p + a + 1;
@@ -10994,7 +10994,7 @@ int main(int argc, char **argv) try {
                         ++pl_on;
                         // the chain over A, forced through B's drafts: B's bonus guess and the next window's drafts
                         mtp.set_source_R(V1(A).final_R(0));
-                        chain_n = std::min(strata::kernels::kVerifyMaxT - 1, B.T + S_mtp - 1);
+                        chain_n = std::min(dacan::kernels::kVerifyMaxT - 1, B.T + S_mtp - 1);
                         if (!mtp.chain_launch(A.T, outp.data(), A.p, a, B.tok + 1, B.T - 1, chain_n, chain_n, err))
                             return die(err);
                         chain_kind = 1;
@@ -11017,7 +11017,7 @@ int main(int argc, char **argv) try {
                         B = PW{};
                         if (!last) {
                             mtp.set_source_R(V1(A).final_R(0));
-                            chain_n = strata::kernels::kVerifyMaxT - 1;
+                            chain_n = dacan::kernels::kVerifyMaxT - 1;
                             if (!mtp.chain_launch(A.T, outp.data(), A.p, a, nullptr, 0, chain_n, chain_n, err))
                                 return die(err);
                             chain_kind = 2;
@@ -11034,7 +11034,7 @@ int main(int argc, char **argv) try {
                     if (last) ending = true;
                 }
                 pl_drain();   // nothing in flight: both stages' commits and the drafter have landed
-                strata::core::diag_pipeline_fn().store(nullptr);
+                dacan::core::diag_pipeline_fn().store(nullptr);
                 if (pl_adapt_thr.joinable()) pl_adapt_thr.join();   // its copies waited only for finished work
                 adapt_fence = nullptr;
                 if (exch_wait) pl_release();   // every window has completed (drained)
@@ -11062,11 +11062,11 @@ int main(int argc, char **argv) try {
                 dt_run += pl_ms;
                 if (dec_timing) {
                     auto avg = [](double s_, double n_) { return n_ > 0 ? s_ / n_ : 0.0; };
-                    std::fprintf(stderr, "strata pipeline: %lld windows in %.0f ms (%.2f ms/window): %lld speculative, %lld on "
+                    std::fprintf(stderr, "dacan pipeline: %lld windows in %.0f ms (%.2f ms/window): %lld speculative, %lld on "
                                          "the path, %lld rolled back, %lld below the gate (theta %.2f)\n",
                                  (long long) dec_windows, pl_ms, avg(pl_ms, (double) dec_windows), (long long) pl_spec,
                                  (long long) pl_on, (long long) pl_undo, (long long) pl_gate, theta);
-                    std::fprintf(stderr, "strata pipeline classes: fresh %.0f windows %.2f ms %.2f tok | speculative %.0f "
+                    std::fprintf(stderr, "dacan pipeline classes: fresh %.0f windows %.2f ms %.2f tok | speculative %.0f "
                                          "windows %.2f ms %.2f tok | forced-chain disagreements %lld, chain late %lld\n",
                                  cls_n[0], avg(cls_ms[0], cls_n[0]), avg(cls_tok[0], cls_n[0]), cls_n[1],
                                  avg(cls_ms[1], cls_n[1]), avg(cls_tok[1], cls_n[1]), (long long) pl_disagree,
@@ -11078,7 +11078,7 @@ int main(int argc, char **argv) try {
                             std::snprintf(b, sizeof b, " %.1f:%lld/%lld", i / 10.0, (long long) cal_on[i], (long long) cal_n[i]);
                             cal += b;
                         }
-                    std::fprintf(stderr, "strata pipeline calibration (p_on decile: on/scored):%s\n", cal.c_str());
+                    std::fprintf(stderr, "dacan pipeline calibration (p_on decile: on/scored):%s\n", cal.c_str());
                 }
             }
             while (!pl_ran && !cancelled && produced_n < max_new) {
@@ -11096,7 +11096,7 @@ int main(int argc, char **argv) try {
                     const int k = sfx.propose(S - 1, sbuf.data());
                     sfx_match = sfx.last_match();
                     if (k > 0 && (!use_mtp || sbuf[0] == drafts[0])) {
-                        const strata::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
+                        const dacan::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
                         if (pk.lookup) { T = pk.t; from_sfx = true; }
                     }
                 }
@@ -11105,7 +11105,7 @@ int main(int argc, char **argv) try {
                 if (o.lookup_chain > 0 && !first_window && !from_sfx && T < S) {
                     int csrc = -1;
                     const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
-                    chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
+                    chain_n = dacan::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                                  std::min(o.lookup_chain, S - T), o.lookup_chain_min,
                                                                  cbuf.data(), &cm, &csrc);
                     // the policy keeps the chained tokens that pay at this machine's measured window costs
@@ -11128,7 +11128,7 @@ int main(int argc, char **argv) try {
                 drive.d.failed = false;
                 // #463: the previous adapt round's copies land first - with a non-blocking query, whether a swapped-in
                 // expert ran on the GPU or the CPU (they round differently) depended on the copy's timing
-                // (STRATA_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
+                // (DACAN_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
                 if (adapt_nowait()) apply_pending(false);
                 else if (pending.empty() || ++pending_age >= adapt_lag()) apply_pending(true);
                 if (!adapt_tick(false)) {   // --adapt-async: the round in flight moves on a step when it can
@@ -11140,9 +11140,9 @@ int main(int argc, char **argv) try {
                     // fed-back head `x` (it joins `consumed` only after this window commits), then the drafts
                     // before that row - what plain decode would have counted there.  (Until 0.1.19 only row 0
                     // was staged, and the drafted rows read unwritten slots.)
-                    strata::kernels::penalty_rows(consumed.data(), (int64_t) consumed.size(), window.data(), T,
+                    dacan::kernels::penalty_rows(consumed.data(), (int64_t) consumed.size(), window.data(), T,
                                                   hist_n, hist_stage.data());
-                    const strata::core::OnDevice on_h(hist_dev);
+                    const dacan::core::OnDevice on_h(hist_dev);
                     dpct::get_in_order_queue()
                         .memcpy(d_hist, hist_stage.data(),
                                 (size_t)T * (size_t)hist_n * sizeof(int32_t))
@@ -11167,7 +11167,7 @@ int main(int argc, char **argv) try {
                 while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
                 if (from_sfx) { ++sfx_windows; sfx_drafts += T - 1; sfx_ok += a; }
                 if (chain_n > 0) { ++chain_windows; chain_drafts += chain_n; chain_ok += std::max(0, a - (T_mtp - 1)); }
-                if (strata::core::MtpDrafter::top2_env() && !from_sfx && !first_window && a < T_mtp - 1 && a < 8) {
+                if (dacan::core::MtpDrafter::top2_env() && !from_sfx && !first_window && a < T_mtp - 1 && a < 8) {
                     ++t2_rej[a];
                     if (mtp.top2(a) == outv[(size_t) a]) ++t2_hit[a];
                 }
@@ -11214,7 +11214,7 @@ int main(int argc, char **argv) try {
                             std::printf("\n");
                         }
                     }
-                    strata::core::progress_beat();
+                    dacan::core::progress_beat();
                     ++produced_n;
                     if (sfx_on) sfx.append(outv[(size_t) i]);
                     if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
@@ -11264,7 +11264,7 @@ int main(int argc, char **argv) try {
             if (dec_timing && dec_windows > 0) {
                 const DecSnap d1 = dec_snap();
                 const double w = (double) dec_windows, L = (double) g.n_layers;
-                std::fprintf(stderr, "strata decode timing: %lld windows, avg T %.2f, %.2f tokens/window, %.2f ms/window = "
+                std::fprintf(stderr, "dacan decode timing: %lld windows, avg T %.2f, %.2f tokens/window, %.2f ms/window = "
                                      "verify %.2f (GPU-reach wait %.2f + per-layer host %.2f [plan %.2f actq %.2f jobs %.2f "
                                      "CPU %.2f] + stage %.2f) + commit/emit %.2f + draft %.2f; per layer-window: CPU experts "
                                      "%.2f (%.2f entries), VRAM hits %.2f, PCIe %.2f\n",
@@ -11276,8 +11276,8 @@ int main(int argc, char **argv) try {
                 for (int st = 0; st < n_stages; ++st) {   // every stage's GPU profile, not only the first card's
                     const std::string pr = stage_ver(st).profile_report();
                     if (pr.empty()) continue;
-                    if (st == 0) std::fprintf(stderr, "strata decode GPU stages (ms/window):%s\n", pr.c_str());   // text as before
-                    else std::fprintf(stderr, "strata decode GPU stages, stage %d (ms/window):%s\n", st, pr.c_str());
+                    if (st == 0) std::fprintf(stderr, "dacan decode GPU stages (ms/window):%s\n", pr.c_str());   // text as before
+                    else std::fprintf(stderr, "dacan decode GPU stages, stage %d (ms/window):%s\n", st, pr.c_str());
                 }
             }
             if (!cancelled) {
@@ -11287,7 +11287,7 @@ int main(int argc, char **argv) try {
                 live_imgs = imgs_below(req_imgs, (int64_t) live.size());
                 live_ok = o.prompt_cache > 0 && req_ckpt;   // ckpt=0: nothing to continue or park (#830)
             }
-            static const bool state_hash = std::getenv("STRATA_STATE_HASH") != nullptr;
+            static const bool state_hash = std::getenv("DACAN_STATE_HASH") != nullptr;
             if (state_hash && !cancelled && o.prompt_cache > 0) {   // every finished request, ckpt=0 too (parity gates)
                 // DEBUG: a fingerprint of every part of the session over the positions it holds ([0, L)), and
                 // separately of what lies past them in the last KV page (stale cells, fine unless something reads them)
@@ -11298,8 +11298,8 @@ int main(int argc, char **argv) try {
                     return 1;
                 }
                 const int64_t L = (int64_t) live.size();
-                const strata::kernels::QsaShapes qs = [&] {
-                    strata::kernels::QsaShapes s = strata::kernels::qsa_real_shapes();
+                const dacan::kernels::QsaShapes qs = [&] {
+                    dacan::kernels::QsaShapes s = dacan::kernels::qsa_real_shapes();
                     s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_dim = g.idx_key_dim;
                     return s;
                 }();
@@ -11345,7 +11345,7 @@ int main(int argc, char **argv) try {
                 };
                 const ConvStateSizes z = conv_state_sizes(g, ss);
                 uint64_t h_gdn = hash_dev(ss.gdn_state, z.gdn, 1469598103934665603ull);
-                if (std::getenv("STRATA_STATE_HASH_GDN") != nullptr && ss.gdn_alloc > 0) {   // per GDN layer: which one differs first
+                if (std::getenv("DACAN_STATE_HASH_GDN") != nullptr && ss.gdn_alloc > 0) {   // per GDN layer: which one differs first
                     const size_t per = z.gdn / (size_t) ss.gdn_alloc;
                     std::string s;
                     char b[8];
@@ -11353,7 +11353,7 @@ int main(int argc, char **argv) try {
                         std::snprintf(b, sizeof(b), "%04llx ", (unsigned long long) (hash_dev((const uint8_t*) ss.gdn_state + i * per, per, 1469598103934665603ull) & 0xffff));
                         s += b;
                     }
-                    std::fprintf(stderr, "strata serve: STATE_HASH_GDN %s\n", s.c_str());
+                    std::fprintf(stderr, "dacan serve: STATE_HASH_GDN %s\n", s.c_str());
                 }
                 uint64_t h_ple = hash_dev(ss.ple_hist, ss.ple_hist ? z.ple : 0, 1469598103934665603ull);
                 uint64_t h_tail = 1469598103934665603ull, h_pool = h_tail, h_kv = h_tail, h_stale = h_tail;
@@ -11363,14 +11363,14 @@ int main(int argc, char **argv) try {
                 uint64_t h_dead = h_tail, h_pool_full = h_tail;
                 const int64_t kvb = qs.head_dim, scb = (qs.head_dim / 64) * 2;
                 // a state's K/V arrays and their bytes per (cell, head) row: the host copy when it has one
-                auto kv_arrays = [&](const strata::core::QsaState& st) {
+                auto kv_arrays = [&](const dacan::core::QsaState& st) {
                     const bool h = st.kv_mode != 0;
                     std::vector<std::pair<const void*, int64_t>> a;
                     if (st.kv_q4) {
-                        const int64_t q4b = (int64_t) strata::kernels::kv_q4_bytes_per_head((int) qs.head_dim);
+                        const int64_t q4b = (int64_t) dacan::kernels::kv_q4_bytes_per_head((int) qs.head_dim);
                         a = {{h ? st.host.k_q4 : st.k_q4, q4b}, {h ? st.host.v_q4 : st.v_q4, q4b}};
                     } else if (st.kv_hybrid) {
-                        const int64_t q4b = (int64_t) strata::kernels::kv_q4_bytes_per_head((int) qs.head_dim);
+                        const int64_t q4b = (int64_t) dacan::kernels::kv_q4_bytes_per_head((int) qs.head_dim);
                         a = {{h ? st.host.k_q : st.k_q, kvb}, {h ? st.host.v_q4 : st.v_q4, q4b},
                              {h ? st.host.k_scale : st.k_scale, scb}};
                     } else if (st.kv_int8) {
@@ -11385,7 +11385,7 @@ int main(int argc, char **argv) try {
                 const int64_t end_cell = std::min<int64_t>(((L + qs.page_size - 1) / qs.page_size) * qs.page_size,
                                                            ss.max_cells);   // = the primary state's max_cells
                 for (int64_t j = 0; j < ss.qsa_alloc; ++j) {   // this session's owned QSA ordinals only
-                    const strata::core::QsaState& st = ss.qsa_states[ss.qsa_ord0 + j];
+                    const dacan::core::QsaState& st = ss.qsa_states[ss.qsa_ord0 + j];
                     h_tail = hash_dev(st.idx_tail, z.tail, h_tail);
                     h_dead = hash_dev(st.idx_dead, z.dead, h_dead);
                     h_pool = hash_dev(st.idx_pooled, (size_t) (L / qs.idx_block) * qs.idx_dim * 4, h_pool);
@@ -11399,7 +11399,7 @@ int main(int argc, char **argv) try {
                 }
                 uint64_t h_mtp = 1469598103934665603ull;
                 if (use_mtp) {
-                    const strata::core::QsaState& ms = mtp.kv_state();
+                    const dacan::core::QsaState& ms = mtp.kv_state();
                     const int64_t mL = std::min<int64_t>(L, ms.max_cells);
                     for (const auto& [pool, w] : kv_arrays(ms))
                         if (pool != nullptr) h_mtp = hash_cells(pool, w, 0, mL, h_mtp);
@@ -11408,7 +11408,7 @@ int main(int argc, char **argv) try {
                     std::printf("ERR reading state fingerprint\n");
                     return 1;
                 }
-                std::fprintf(stderr, "strata serve: STATE_HASH L=%lld gdn=%016llx ple=%016llx tail=%016llx pooled=%016llx "
+                std::fprintf(stderr, "dacan serve: STATE_HASH L=%lld gdn=%016llx ple=%016llx tail=%016llx pooled=%016llx "
                                      "kv=%016llx mtp=%016llx stale=%016llx dead=%016llx pooled_full=%016llx ple_prev=%d,%d\n", (long long) L,
                              (unsigned long long) h_gdn, (unsigned long long) h_ple, (unsigned long long) h_tail,
                              (unsigned long long) h_pool, (unsigned long long) h_kv, (unsigned long long) h_mtp,
@@ -11447,7 +11447,7 @@ int main(int argc, char **argv) try {
                             (int64_t) live.size() == p;
                 const auto tc0 = Clock::now();
                 if (cont && !copy_to_slot(admit_slot, live, err)) {
-                    std::fprintf(stderr, "strata serve: batch admission failed: %s\n", err.c_str());
+                    std::fprintf(stderr, "dacan serve: batch admission failed: %s\n", err.c_str());
                     bs[(size_t) admit_slot].cached = false;   // its sessions may be half written
                     cont = false;
                 }
@@ -11465,7 +11465,7 @@ int main(int argc, char **argv) try {
                     if (batch_mtp) {
                         if (!slot_mtp[(size_t) admit_slot]->draft_first(1, ver.final_R_all(), sl.x,
                                                                         sl.p - 1, sl.draft.data(), err)) {
-                            std::fprintf(stderr, "strata batch: MTP admission for slot %d failed: %s\n",
+                            std::fprintf(stderr, "dacan batch: MTP admission for slot %d failed: %s\n",
                                          admit_slot, err.c_str());
                             return 1;
                         }
@@ -11479,7 +11479,7 @@ int main(int argc, char **argv) try {
                             std::equal(c.ids.begin(), c.ids.end(), live.begin()))
                             best = &c;
                     if (best != nullptr && !sl.img) sl.checks.push_back(*best);
-                    std::fprintf(stderr, "strata batch: slot %d takes %lld tokens (copied in %.1f ms)\n", admit_slot,
+                    std::fprintf(stderr, "dacan batch: slot %d takes %lld tokens (copied in %.1f ms)\n", admit_slot,
                                  (long long) live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
                 }
                 std::printf("BADM %d %d\n", admit_slot, cont ? 1 : 0);
@@ -11493,7 +11493,7 @@ int main(int argc, char **argv) try {
                 std::snprintf(read_txt, sizeof(read_txt), "%lld of %lld", (long long) read_n, (long long) fresh);
             else
                 std::snprintf(read_txt, sizeof(read_txt), "%lld", (long long) fresh);
-            std::fprintf(stderr, "strata serve: prompt %lld tokens = %lld reused + %s read in %.0f ms (%.1f tok/s), "
+            std::fprintf(stderr, "dacan serve: prompt %lld tokens = %lld reused + %s read in %.0f ms (%.1f tok/s), "
                                  "%lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s\n",
                          (long long) n, (long long) resume, read_txt, prompt_ms,
                          prompt_ms > 0 ? 1000.0 * read_n / prompt_ms : 0.0, (long long) produced_n, decode_ms,
@@ -11509,38 +11509,38 @@ int main(int argc, char **argv) try {
                                   "all %lld routed)", (long long) req_offload,
                                   100.0 * (double) req_offload / (double) (req_look + req_offload),
                                   (long long) (req_look + req_offload));
-                std::fprintf(stderr, "strata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
+                std::fprintf(stderr, "dacan serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
             }
             // the resident RAM mode, cumulative: experts read from experts.bin since the copy was made (what the plain
             // mmap mode reads through the OS file cache, from the SSD when the RAM could not keep it)
             if (src.complement_ready())
-                std::fprintf(stderr, "strata serve: resident RAM: %.2f GiB of experts in RAM, %lld exchanged with the "
+                std::fprintf(stderr, "dacan serve: resident RAM: %.2f GiB of experts in RAM, %lld exchanged with the "
                                      "VRAM tier, %lld blob reads from the file\n",
                              (double) src.resident_bytes() / 1073741824.0, (long long) src.exchanges(),
                              (long long) src.file_reads());
             if (ajob)   // --adapt-async, cumulative (a round may still be in flight: it lands before the next request)
-                std::fprintf(stderr, "strata serve: asynchronous adaptive tier: %lld rounds, %lld experts swapped in, "
+                std::fprintf(stderr, "dacan serve: asynchronous adaptive tier: %lld rounds, %lld experts swapped in, "
                                      "%.1f ms per round (start to flip, between windows)\n",
                              (long long) a_rounds, (long long) a_swapped, a_rounds > 0 ? a_ms / (double) a_rounds : 0.0);
             if (src.exchange_rotation())
-                std::fprintf(stderr, "strata serve: exchange rotation: %llu blocks, %llu host memcpy bytes avoided (cumulative payload)\n",
+                std::fprintf(stderr, "dacan serve: exchange rotation: %llu blocks, %llu host memcpy bytes avoided (cumulative payload)\n",
                              (unsigned long long)src.rotated_exchanges(),
                              (unsigned long long)src.avoided_exchange_copy_bytes());
             // CS-T: the tiers, cumulative - GPU cache hits (the decode lookups above), RAM copy, files (SSD / OS cache)
             if (srcp == &src)
-                std::fprintf(stderr, "strata serve: expert tiers: GPU %lld hits this request; since the start RAM %lld blobs, files %lld blobs "
+                std::fprintf(stderr, "dacan serve: expert tiers: GPU %lld hits this request; since the start RAM %lld blobs, files %lld blobs "
                                      "%.1f MB read%s\n", (long long) req_hits, (long long) src.ram_reads(),
                              (long long) src.file_reads(), (double) src.file_read_bytes() / 1e6,
                              src.gguf_mode() ? " (the GGUF in place)" : "");
-            // STRATA_SPLIT_TIMING: where each verify stage's host time went, cumulative per window since the start
+            // DACAN_SPLIT_TIMING: where each verify stage's host time went, cumulative per window since the start
             // (waiting for its GPU to ring a layer, the CPU pool and plan per layer, staging the window)
-            if (static const bool st_timing = std::getenv("STRATA_SPLIT_TIMING") != nullptr; st_timing)
+            if (static const bool st_timing = std::getenv("DACAN_SPLIT_TIMING") != nullptr; st_timing)
                 for (int st = 0; st < n_stages; ++st) {
-                    const strata::core::Verifier& v = stage_ver(st);
+                    const dacan::core::Verifier& v = stage_ver(st);
                     const double w = v.windows > 0 ? (double) v.windows : 1.0;
-                    std::fprintf(stderr, "strata serve: stage %d: %lld windows; per window: wait for the GPU %.3f ms, "
+                    std::fprintf(stderr, "dacan serve: stage %d: %lld windows; per window: wait for the GPU %.3f ms, "
                                          "pool + plan %.3f ms, host staging %.3f ms, commit %.3f ms\n", st,
                                  (long long) v.windows, v.ms_wait / w, v.ms_pool / w, v.ms_host / w, v.ms_commit / w);
                 }
@@ -11550,28 +11550,28 @@ int main(int argc, char **argv) try {
                 uint64_t miss = 0, look = 0;
                 bool over = false;
                 for (int64_t j = 0; j < ss.qsa_alloc; ++j) {
-                    const strata::kernels::KvStreamCounters c =
-                        strata::kernels::kv_stream_counters(ss.qsa_states[ss.qsa_ord0 + j].map);
+                    const dacan::kernels::KvStreamCounters c =
+                        dacan::kernels::kv_stream_counters(ss.qsa_states[ss.qsa_ord0 + j].map);
                     miss += c.misses; look += c.lookups; over = over || c.overflow;
                 }
-                std::fprintf(stderr, "strata serve: KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "
+                std::fprintf(stderr, "dacan serve: KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "
                                      "from RAM%s\n", look ? 100.0 * (double) (look - miss) / (double) look : 100.0,
                              (unsigned long long) look, (double) miss * 4224.0 / 1048576.0,
                              over ? " - OVERFLOW (too few resident cells)" : "");
             }
             if (sfx_windows > 0)
-                std::fprintf(stderr, "strata serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
+                std::fprintf(stderr, "dacan serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
                              (long long) sfx_windows, (long long) sfx_ok, (long long) sfx_drafts);
             if (o.lookup_chain > 0)
-                std::fprintf(stderr, "strata serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
+                std::fprintf(stderr, "dacan serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
                              (long long) chain_windows, (long long) dec_windows, (long long) chain_ok, (long long) chain_drafts);
-            if (strata::core::MtpDrafter::top2_env())
-                std::fprintf(stderr, "strata serve: mtp top2: rejected/runner-up by depth %lld/%lld %lld/%lld %lld/%lld %lld/%lld "
+            if (dacan::core::MtpDrafter::top2_env())
+                std::fprintf(stderr, "dacan serve: mtp top2: rejected/runner-up by depth %lld/%lld %lld/%lld %lld/%lld %lld/%lld "
                                      "of %lld windows\n", (long long) t2_rej[0], (long long) t2_hit[0], (long long) t2_rej[1],
                              (long long) t2_hit[1], (long long) t2_rej[2], (long long) t2_hit[2], (long long) t2_rej[3],
                              (long long) t2_hit[3], (long long) dec_windows);
             for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
-                std::fprintf(stderr, "strata serve: CUDA%d: %lld expert entries, %lld active layer launches, %.1f MiB returned "
+                std::fprintf(stderr, "dacan serve: CUDA%d: %lld expert entries, %lld active layer launches, %.1f MiB returned "
                                      "(%.1f MiB with full rows) in this request; host %.0f ms staging+launching, %.0f ms "
                                      "waiting for it in this request\n", r + 1,
                              (long long) (remote_experts[(size_t) r].computed() - remote_before[(size_t) r]),
@@ -11589,7 +11589,7 @@ int main(int argc, char **argv) try {
             // Release the direct-access USM host mirror before process teardown.
             gguf_src.close();
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "strata shutdown: mirror release failed: %s\n", e.what());
+            std::fprintf(stderr, "dacan shutdown: mirror release failed: %s\n", e.what());
             std::fflush(stderr);
             std::_Exit(1);
         }
@@ -11602,7 +11602,7 @@ int main(int argc, char **argv) try {
     // then starts at the last prompt position, whose prediction is the first generated token.
     int64_t pos_start = 0;
     int64_t spec_pos = 0;   // plan v0.3 P6: where the speculative loop starts (0 = not used)
-    strata::prefill::Prefill prefill;
+    dacan::prefill::Prefill prefill;
     bool kvg_started = false;   // the elastic K/V took this run's cells
     double prefill_batched_ms = 0;
     std::FILE* final_r = o.dump_final_r.empty() ? nullptr : std::fopen(o.dump_final_r.c_str(), "wb");
@@ -11624,11 +11624,11 @@ int main(int argc, char **argv) try {
             }
             if (o.prefill_auto) {
                 o.prefill_chunk = k > 0 ? chunk : request_chunk(n_batched, 1024);
-                std::fprintf(stderr, "strata generate: prompt chunk auto: %lld tokens\n", (long long) o.prefill_chunk);
+                std::fprintf(stderr, "dacan generate: prompt chunk auto: %lld tokens\n", (long long) o.prefill_chunk);
             } else if (chunk != o.prefill_chunk) {
                 k = 0;                                 // a fixed chunk that does not fit: its own buffers, as before
             }
-            const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+            const int64_t blob = (int64_t) dacan::kernels::cpu::expert_layout().max_blob;
             if (k > 0) {   // the lent slots are refilled after the prompt
                 const int32_t first = (int32_t) (xcache.slots() - k);
                 // the elastic K/V first: its hot experts move into slots of the loan, which are refilled after it
@@ -11639,27 +11639,27 @@ int main(int argc, char **argv) try {
                 for (size_t i = 0; i < host_res.size(); ++i)
                     if (host_res[i] >= first) {
                         lent.emplace_back((int32_t) i, host_res[i]);
-                        host_res[i] = strata::core::kNotResident;
+                        host_res[i] = dacan::core::kNotResident;
                     }
                 res_put(d_res);
                 borrow = xcache.device_slot(first);
                 borrow_bytes = xcache.slot_offsets() ? (uint64_t) (xcache.bytes() - (int64_t) xcache.slot_offsets()[first])
                                                      : (uint64_t) k * (uint64_t) blob;
-                std::fprintf(stderr, "strata generate: prompt path borrows %lld cache slots (%.2f GiB)\n", (long long) k,
+                std::fprintf(stderr, "dacan generate: prompt path borrows %lld cache slots (%.2f GiB)\n", (long long) k,
                              (double) borrow_bytes / 1073741824.0);
             }
         }
         if (borrow == nullptr)
-            std::fprintf(stderr, "strata generate: prompt path allocates its own buffers (no cache slots to borrow)\n");
+            std::fprintf(stderr, "dacan generate: prompt path allocates its own buffers (no cache slots to borrow)\n");
         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,
                           borrow_bytes)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         if (!o.mtp.empty()) {
             if (!mtp.bind(wt, &native_head, nullptr, err)) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
             prefill.on_chunk = [&](const float* R_rows, int64_t T, int64_t p0, std::string& e) -> bool {
@@ -11678,19 +11678,19 @@ int main(int argc, char **argv) try {
         }
         const Clock::time_point tp0 = Clock::now();
         if (!prefill.run(o.tokens.data(), n_batched, 0, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         // refill the lent slots from the arena and give them back to the decode tier
         if (!lent.empty()) {
             const Clock::time_point tr = Clock::now();
             size_t queued = 0;
-            for (const auto& [i, slot] : lent) {   // D-4: queued, one wait (STRATA_REFILL_BLOCKING=1: each)
+            for (const auto& [i, slot] : lent) {   // D-4: queued, one wait (DACAN_REFILL_BLOCKING=1: each)
                 const uint8_t* b = srcp->blob(i / g.n_expert, i % g.n_expert);
-                const int64_t nb = (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert);
+                const int64_t nb = (int64_t) dacan::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert);
                 if (b == nullptr || !(refill_blocking() ? xcache.fill_slot_blocking(slot, b, err, nb)
                                                         : xcache.fill_slot_queued(slot, b, err, nb))) {
-                    std::fprintf(stderr, "strata generate: refilling a lent slot failed: %s\n", err.c_str());
+                    std::fprintf(stderr, "dacan generate: refilling a lent slot failed: %s\n", err.c_str());
                     return 1;
                 }
                 host_res[(size_t) i] = slot;
@@ -11698,12 +11698,12 @@ int main(int argc, char **argv) try {
                 // call; a queued copy reads its buffer later, so drain before the ring can wrap onto one (938 lent
                 // slots refilled through 512 buffers gave ~426 slots another expert's bytes)
                 if (!refill_blocking() && ++queued % 256 == 0 && !xcache.sync_queued(err)) {
-                    std::fprintf(stderr, "strata generate: refilling the lent slots failed: %s\n", err.c_str());
+                    std::fprintf(stderr, "dacan generate: refilling the lent slots failed: %s\n", err.c_str());
                     return 1;
                 }
             }
             if (!xcache.sync_queued(err)) {
-                std::fprintf(stderr, "strata generate: refilling the lent slots failed: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: refilling the lent slots failed: %s\n", err.c_str());
                 return 1;
             }
 #if defined(_WIN32)
@@ -11711,7 +11711,7 @@ int main(int argc, char **argv) try {
                 srcp->release(i / g.n_expert, i % g.n_expert);
 #endif
             res_put(d_res);
-            std::fprintf(stderr, "strata generate: %zu lent slots refilled in %.1f ms\n", lent.size(),
+            std::fprintf(stderr, "dacan generate: %zu lent slots refilled in %.1f ms\n", lent.size(),
                          std::chrono::duration<double, std::milli>(Clock::now() - tr).count());
         }
         prefill_batched_ms = std::chrono::duration<double, std::milli>(Clock::now() - tp0).count();
@@ -11721,8 +11721,8 @@ int main(int argc, char **argv) try {
         // the PLE window of the token path: the two tokens before `pos_start`
         ss.ple_prev[0] = pos_start >= 2 ? (int32_t) o.tokens[(size_t) (pos_start - 2)] : -1;
         ss.ple_prev[1] = pos_start >= 1 ? (int32_t) o.tokens[(size_t) (pos_start - 1)] : -1;
-        const strata::prefill::PrefillStats& ps = prefill.stats();
-        std::fprintf(stderr, "strata generate: prefill %lld tokens in %lld chunks, %.1f ms (%.1f tok/s); experts "
+        const dacan::prefill::PrefillStats& ps = prefill.stats();
+        std::fprintf(stderr, "dacan generate: prefill %lld tokens in %lld chunks, %.1f ms (%.1f tok/s); experts "
                              "streamed %lld (%lld by DMA, host %.1f ms), resident %lld; PLE %.1f ms\n",
                      (long long) ps.tokens, (long long) ps.chunks, ps.ms_total,
                      ps.ms_total > 0 ? 1000.0 * (double) ps.tokens / ps.ms_total : 0.0, (long long) ps.experts_streamed,
@@ -11739,7 +11739,7 @@ int main(int argc, char **argv) try {
         // plan v0.3 P6: a native pack's last prompt token is the first verify window (T = 1)
         if (native_pack) { spec_pos = pos; break; }
         if (pos >= o.max_context) {
-            std::fprintf(stderr, "strata generate: ran out of context at position %lld\n", (long long) pos);
+            std::fprintf(stderr, "dacan generate: ran out of context at position %lld\n", (long long) pos);
             return 2;
         }
         // **THE TOKEN TIMER STARTS HERE, BEFORE ANY OF THE TOKEN'S WORK (A7).**  It used to start after
@@ -11757,8 +11757,8 @@ int main(int argc, char **argv) try {
         Clock::time_point tp = Clock::now();
         // Plan v0.3 P2: the 16 SSD reads start here and complete while the embedding is staged; `ms_ple` is
         // the issue plus the time still spent WAITING afterwards, i.e. the part the embedding did not hide.
-        if (ss.ple.ready() && !strata::core::ple_issue_token(ss.ple, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (ss.ple.ready() && !dacan::core::ple_issue_token(ss.ple, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         {
@@ -11772,8 +11772,8 @@ int main(int argc, char **argv) try {
             ms_embed += std::chrono::duration<double, std::milli>(n - tp).count();
             tp = n;
         }
-        if (ss.ple.ready() && !strata::core::ple_finish_token(ss.ple, token_stream, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+        if (ss.ple.ready() && !dacan::core::ple_finish_token(ss.ple, token_stream, err)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         {
@@ -11783,7 +11783,7 @@ int main(int argc, char **argv) try {
         }
 
         if (pos % 256 == 0 || pos + 1 >= n_prompt - 1)
-            std::fprintf(stderr, "strata generate: position %lld, token %lld%s\n", (long long) pos, (long long) tok,
+            std::fprintf(stderr, "dacan generate: position %lld, token %lld%s\n", (long long) pos, (long long) tok,
                          pos < n_prompt ? " (prompt)" : "");
         // **`d.layers` IS THE BLOB'S LAYER AXIS, NOT A COUNTER.**  The adapter uses it to index
         // `experts.bin` as `layer * n_expert + expert`, so it MUST restart at 0 for every token.  Leaving it
@@ -11795,22 +11795,22 @@ int main(int argc, char **argv) try {
         drive.d.failed = false;
         err.clear();
         if (o.no_capture) {
-            if (!strata::core::session_token(wt, g, pos, /*pos_base=*/0, ss, d_parts, main_cs,
+            if (!dacan::core::session_token(wt, g, pos, /*pos_base=*/0, ss, d_parts, main_cs,
                                              o.sync_every_layer, err)) {
-                std::fprintf(stderr, "strata generate: session_token: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: session_token: %s\n", err.c_str());
                 return 1;
             }
         } else {
-            strata::core::doorbell_reset(db);
+            dacan::core::doorbell_reset(db);
             if (tgraph.captured) {
-                if (!strata::core::session_run_token(g, pos, /*pos_base=*/0, ss, tgraph, pool_fn, pool_user,
+                if (!dacan::core::session_run_token(g, pos, /*pos_base=*/0, ss, tgraph, pool_fn, pool_user,
                                                      loop_scratch.y_miss, main_cs, err)) {
-                    std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                    std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                     return 1;
                 }
-            } else if (!strata::core::session_loop(g, pos, /*pos_base=*/0, ss, gr, pool_fn, hit_fn, pool_user, /*overlap=*/true, main_cs,
+            } else if (!dacan::core::session_loop(g, pos, /*pos_base=*/0, ss, gr, pool_fn, hit_fn, pool_user, /*overlap=*/true, main_cs,
                                         err, layer_stage, &loop_scratch)) {
-                std::fprintf(stderr, "strata generate: session_loop: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: session_loop: %s\n", err.c_str());
                 return 1;
             }
         }
@@ -11824,7 +11824,7 @@ int main(int argc, char **argv) try {
             std::fwrite(final_r_host.data(), sizeof(float), final_r_host.size(), final_r);
         }
         if (drive.d.failed) {
-            std::fprintf(stderr, "strata generate: the expert pool failed at layer %lld expert %lld: %s\n",
+            std::fprintf(stderr, "dacan generate: the expert pool failed at layer %lld expert %lld: %s\n",
                          (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,
                          drive.d.fail ? drive.d.fail : "(no message)");
             return 1;
@@ -11841,7 +11841,7 @@ int main(int argc, char **argv) try {
             std::fwrite(half_stage, sizeof(float), (size_t) g.n_layers * (size_t) half_stride, half_dump);
         }
         if (!run_head(token_stream)) {
-            std::fprintf(stderr, "strata generate: lm_head: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: lm_head: %s\n", err.c_str());
             return 1;
         }
         // **A CHECKPOINT AFTER THE HEAD, BECAUSE AN ASYNC FAULT IS STICKY AND LIES ABOUT WHERE IT HAPPENED.**
@@ -11854,7 +11854,7 @@ int main(int argc, char **argv) try {
                 dpct::get_current_device().queues_wait_and_throw()) != 0) {
             std::fprintf(
                 stderr,
-                "strata generate: the device faulted in lm_head at position "
+                "dacan generate: the device faulted in lm_head at position "
                 "%lld: %s\n",
                 /*
                 DPCT1009: SYCL reports errors using exceptions and does not
@@ -11876,7 +11876,7 @@ int main(int argc, char **argv) try {
             tp = n;
         }
         const bool emit_logits = dump != nullptr &&
-            strata::program::logits_selection::selected(pos, dump_positions, o.logits_stride);
+            dacan::program::logits_selection::selected(pos, dump_positions, o.logits_stride);
         const bool read_logits = !o.stream_token || o.check_logits || emit_logits;
         /*
         DPCT1124: cudaMemcpyAsync is migrated to asynchronous memcpy API.
@@ -11885,28 +11885,28 @@ int main(int argc, char **argv) try {
         API to ensure synchronization behavior.
         */
         if (read_logits &&
-            (DPCT_CHECK_ERROR(strata::q_of(token_stream)->memcpy(
+            (DPCT_CHECK_ERROR(dacan::q_of(token_stream)->memcpy(
                  logits.data(), d_logits, (size_t)n_vocab * 4)) != 0 ||
-             DPCT_CHECK_ERROR(strata::q_of(token_stream)->wait()) != 0)) {
-            std::fprintf(stderr, "strata generate: reading the logits back failed\n");
+             DPCT_CHECK_ERROR(dacan::q_of(token_stream)->wait()) != 0)) {
+            std::fprintf(stderr, "dacan generate: reading the logits back failed\n");
             return 1;
         }
         int bad = 0;
         if (read_logits) for (float v : logits) if (!std::isfinite(v)) ++bad;
         if (bad != 0) {
-            std::fprintf(stderr, "strata generate: %d of %lld logits are not finite at position %lld\n", bad,
+            std::fprintf(stderr, "dacan generate: %d of %lld logits are not finite at position %lld\n", bad,
                          (long long) n_vocab, (long long) pos);
             return 1;
         }
         // the header with the first row (see `hdr`): a run that dumps nothing leaves an empty file
         if (emit_logits && !hdr_written && std::fwrite(hdr, sizeof hdr, 1, dump) != 1) {
-            std::fprintf(stderr, "strata generate: cannot write logits header\n");
+            std::fprintf(stderr, "dacan generate: cannot write logits header\n");
             std::fclose(dump);
             return 1;
         }
         if (emit_logits) hdr_written = true;
         if (emit_logits && std::fwrite(logits.data(), sizeof(float), (size_t) n_vocab, dump) != (size_t) n_vocab) {
-            std::fprintf(stderr, "strata generate: cannot write logits at position %lld\n", (long long) pos);
+            std::fprintf(stderr, "dacan generate: cannot write logits at position %lld\n", (long long) pos);
             std::fclose(dump);
             return 1;
         }
@@ -11926,19 +11926,19 @@ int main(int argc, char **argv) try {
         // The draw is Philox(seed, position), as in a verify window (row t at pos0 draws pos0 + t): a seed gives
         // the same text whether a token comes from this path or from the speculative loop below.
         sp.counter = (uint64_t) pos;
-        strata::kernels::sample_tokens(d_logits, 1, (int) n_vocab, nullptr, 0, sp, d_next, token_stream);
+        dacan::kernels::sample_tokens(d_logits, 1, (int) n_vocab, nullptr, 0, sp, d_next, token_stream);
         /*
         DPCT1124: cudaMemcpyAsync is migrated to asynchronous memcpy API.
         While the origin API might be synchronous, it depends on the type of
         operand memory, so you may need to call wait() on event return by memcpy
         API to ensure synchronization behavior.
         */
-        if (DPCT_CHECK_ERROR(strata::q_of(token_stream)->memcpy(
+        if (DPCT_CHECK_ERROR(dacan::q_of(token_stream)->memcpy(
                 &next, d_next, sizeof(int))) != 0 ||
-            DPCT_CHECK_ERROR(strata::q_of(token_stream)->wait()) != 0) {
+            DPCT_CHECK_ERROR(dacan::q_of(token_stream)->wait()) != 0) {
             std::fprintf(
                 stderr,
-                "strata generate: reading the sampled token back failed: %s\n",
+                "dacan generate: reading the sampled token back failed: %s\n",
                 /*
                 DPCT1009: SYCL reports errors using exceptions and does not
                 use error codes. Please replace the
@@ -11958,15 +11958,15 @@ int main(int argc, char **argv) try {
         // hide an earlier failure; no extra synchronization or token allocation.
         if (o.native_flash_attn_short) for (int64_t j = 0; j < ss.qsa_alloc; ++j) {
             const int64_t i = ss.qsa_ord0 + j;   // the global ordinal, as the session's carve names it
-            const int32_t status = ss.qsa_states[i].host_step[strata::kernels::kStepCount];
+            const int32_t status = ss.qsa_states[i].host_step[dacan::kernels::kStepCount];
             if (status != 0) {
-                std::fprintf(stderr, "strata generate: native attention status %d at QSA layer %lld, position %lld\n",
+                std::fprintf(stderr, "dacan generate: native attention status %d at QSA layer %lld, position %lld\n",
                              status, (long long) i, (long long) pos);
                 return 1;
             }
         }
         if (next < 0 || next >= n_vocab) {
-            std::fprintf(stderr, "strata generate: the sampler returned %d, outside 0..%lld\n", next,
+            std::fprintf(stderr, "dacan generate: the sampler returned %d, outside 0..%lld\n", next,
                          (long long) (n_vocab - 1));
             return 1;
         }
@@ -12018,43 +12018,43 @@ int main(int argc, char **argv) try {
         };
         std::vector<int64_t> oracle, follow;
         if (!o.spec_oracle.empty() && !read_ids(o.spec_oracle, oracle)) {
-            std::fprintf(stderr, "strata generate: cannot read --spec-oracle %s\n", o.spec_oracle.c_str());
+            std::fprintf(stderr, "dacan generate: cannot read --spec-oracle %s\n", o.spec_oracle.c_str());
             return 2;
         }
         if (!o.spec_follow.empty() && !read_ids(o.spec_follow, follow)) {
-            std::fprintf(stderr, "strata generate: cannot read --spec-follow %s\n", o.spec_follow.c_str());
+            std::fprintf(stderr, "dacan generate: cannot read --spec-follow %s\n", o.spec_follow.c_str());
             return 2;
         }
         // --spec-follow: the run ends with the continuation
         const int64_t max_new = follow.empty() ? o.max_new : std::min<int64_t>(o.max_new, (int64_t) follow.size());
         int64_t follow_differ = 0, follow_emitted = 0;
         if (thits.d_res == nullptr) {
-            std::fprintf(stderr, "strata generate: --spec needs the device residency table (--expert-profile, "
+            std::fprintf(stderr, "dacan generate: --spec needs the device residency table (--expert-profile, "
                                  "--expert-cache and the token graph)\n");
             return 2;
         }
         mem_mark("the head and the prompt path");
-        strata::core::Verifier ver;
-        strata::core::VerifyHits vh;
+        dacan::core::Verifier ver;
+        dacan::core::VerifyHits vh;
         vh.d_res = thits.d_res;
-        if (mirror_table_d) strata::kernels::resident_plan_set_mirror(thits.d_res, mirror_table_d);
+        if (mirror_table_d) dacan::kernels::resident_plan_set_mirror(thits.d_res, mirror_table_d);
         vh.h_res = host_res.empty() ? nullptr : host_res.data();
         vh.cache_base = thits.cache_base;
         vh.blob = thits.blob;
         vh.slot_off = xcache.slot_offsets();   // E-6: the device plan's pointers
         vh.n_slots = xcache.slots();
         if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         const bool use_mtp = !o.mtp.empty();
         if (use_mtp && !mtp.bind(wt, &native_head, ver.final_R_all(), err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         mem_mark("the verifier and the drafter's binding");
         ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
-        if (use_mtp) mtp.set_draft_sampling(sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
+        if (use_mtp) mtp.set_draft_sampling(sp);   // DACAN_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
         ver.set_split(o.spec_split);
         // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
         // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
@@ -12082,7 +12082,7 @@ int main(int argc, char **argv) try {
             DPCT_CHECK_ERROR(
                 adapt_stream = dpct::get_current_device().create_queue(true)) !=
                 0) {
-            std::fprintf(stderr, "strata generate: cannot create the refill stream\n");
+            std::fprintf(stderr, "dacan generate: cannot create the refill stream\n");
             return 1;
         }
         // plan v0.3 P6: swaps in flight - (residency index, slot) admitted when adapt_ev has completed
@@ -12095,19 +12095,19 @@ int main(int argc, char **argv) try {
         auto apply_pending = [&](bool wait) {
             try {
         if (pending.empty()) return;
-            // STRATA_TRACE_ADAPT=1: whether a round's copies had landed when the next window read the table
-            static const bool trace_pending = std::getenv("STRATA_TRACE_ADAPT") != nullptr;
+            // DACAN_TRACE_ADAPT=1: whether a round's copies had landed when the next window read the table
+            static const bool trace_pending = std::getenv("DACAN_TRACE_ADAPT") != nullptr;
             if (wait) adapt_ev->wait_and_throw();
             else if (adapt_ev->get_info<
                          sycl::info::event::command_execution_status>() !=
                      sycl::info::event_command_status::complete) {
                 if (trace_pending)
-                    std::fprintf(stderr, "strata: PENDING not landed, %zu stay non-resident this window\n",
+                    std::fprintf(stderr, "dacan: PENDING not landed, %zu stay non-resident this window\n",
                                  pending.size());
                 return;
             }
             if (trace_pending)
-                std::fprintf(stderr, "strata: PENDING landed, %zu experts become resident\n", pending.size());
+                std::fprintf(stderr, "dacan: PENDING landed, %zu experts become resident\n", pending.size());
             unpin_blobs(pin_live);
             src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
             for (const auto& [i, slot] : pending) {
@@ -12131,17 +12131,17 @@ int main(int argc, char **argv) try {
         auto adapt = [&]() -> bool {
             const Clock::time_point ta = Clock::now();
             ++adapt_rounds;
-            // STRATA_TRACE_ADAPT: why an adapt round did or did not swap.  Default off, one getenv, and it
+            // DACAN_TRACE_ADAPT: why an adapt round did or did not swap.  Default off, one getenv, and it
             // reports the only thing that can make an adapt round a coin flip: whether the PREVIOUS round's
             // asynchronous expert copies had landed by the time this round started.
-            static const bool trace_adapt = std::getenv("STRATA_TRACE_ADAPT") != nullptr;
+            static const bool trace_adapt = std::getenv("DACAN_TRACE_ADAPT") != nullptr;
             if (!pending.empty()) {
                 if (trace_adapt)
-                    std::fprintf(stderr, "strata: ADAPT round=%lld SKIPPED, %zu swaps still in flight\n",
+                    std::fprintf(stderr, "dacan: ADAPT round=%lld SKIPPED, %zu swaps still in flight\n",
                                  (long long) adapt_rounds, pending.size());
                 return true;   // the previous swaps are still in flight
             }
-            if (trace_adapt) std::fprintf(stderr, "strata: ADAPT round=%lld considering\n", (long long) adapt_rounds);
+            if (trace_adapt) std::fprintf(stderr, "dacan: ADAPT round=%lld considering\n", (long long) adapt_rounds);
             struct Swap { float gain; int32_t layer, in, out; };
             std::vector<Swap> swaps;
             std::vector<std::pair<float, int32_t>> cand, vict;
@@ -12169,7 +12169,7 @@ int main(int argc, char **argv) try {
             // this (non-serve) path refills CUDA0's cache only, so its copies back read CUDA0's cache too
             if (!resident_stage_swaps(src, host_res, g.n_expert, swaps,
                                       [&](int64_t) -> SwapHome { return {&xcache, adapt_stream, -1}; })) {
-                std::fprintf(stderr, "strata generate: an adaptive refill failed (copying evicted experts back)\n");
+                std::fprintf(stderr, "dacan generate: an adaptive refill failed (copying evicted experts back)\n");
                 return false;
             }
             if (pin_blobs_on()) {   // lock the batch's source pages (a file-backed arena on AMD; see pin_blobs)
@@ -12177,11 +12177,11 @@ int main(int argc, char **argv) try {
                 for (const Swap& s : swaps)
                     if (const uint8_t* b = srcp->blob(s.layer, s.in))
                         spans.emplace_back((uintptr_t) b,
-                                           (uintptr_t) b + strata::kernels::cpu::expert_layout().blob_bytes(s.layer));
+                                           (uintptr_t) b + dacan::kernels::cpu::expert_layout().blob_bytes(s.layer));
                 pin_blobs(std::move(spans), pin_live);
             }
-            // STRATA_DMA_BATCH (F12): the round's copies as one cudaMemcpyBatchAsync; mode 0 is the loop of one copy each
-            const int dma_mode = strata::core::dma_batch_mode();
+            // DACAN_DMA_BATCH (F12): the round's copies as one cudaMemcpyBatchAsync; mode 0 is the loop of one copy each
+            const int dma_mode = dacan::core::dma_batch_mode();
             std::vector<void*> cp_dst;
             std::vector<const void*> cp_src;
             std::vector<size_t> cp_bytes;
@@ -12189,10 +12189,10 @@ int main(int argc, char **argv) try {
                 const size_t in = (size_t) s.layer * g.n_expert + s.in, out = (size_t) s.layer * g.n_expert + s.out;
                 const int32_t slot = host_res[out];
                 const uint8_t* b = srcp->blob(s.layer, s.in);
-                const size_t blob_n = (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer);
+                const size_t blob_n = (size_t) dacan::kernels::cpu::expert_layout().blob_bytes(s.layer);
                 // asynchronous: the copies run while the MTP drafts; the next window waits for them
                 if (slot < 0 || b == nullptr) {
-                    std::fprintf(stderr, "strata generate: an adaptive refill failed\n");
+                    std::fprintf(stderr, "dacan generate: an adaptive refill failed\n");
                     return false;
                 }
                 if (dma_mode != 0) {
@@ -12201,23 +12201,23 @@ int main(int argc, char **argv) try {
                     cp_bytes.push_back(blob_n);
                 } else if (adapt_copy_h2d(xcache.device_slot(slot), b, blob_n,
                                           adapt_stream) != 0) {
-                    std::fprintf(stderr, "strata generate: an adaptive refill failed\n");
+                    std::fprintf(stderr, "dacan generate: an adaptive refill failed\n");
                     return false;
                 }
-                host_res[out] = strata::core::kNotResident;   // evicted now: the CPU computes it meanwhile
+                host_res[out] = dacan::core::kNotResident;   // evicted now: the CPU computes it meanwhile
                 srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
                 pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
             }
             if (!cp_dst.empty() &&
-                strata::core::copy_blobs(cp_dst.data(), cp_src.data(),
+                dacan::core::copy_blobs(cp_dst.data(), cp_src.data(),
                                          cp_bytes.data(), cp_dst.size(),
                                          adapt_stream, dma_mode) != 0) {
-                std::fprintf(stderr, "strata generate: an adaptive refill failed\n");
+                std::fprintf(stderr, "dacan generate: an adaptive refill failed\n");
                 return false;
             }
             if (!swaps.empty()) dpct::sync_barrier(adapt_ev, adapt_stream);
             if (trace_adapt)
-                std::fprintf(stderr, "strata: ADAPT round=%lld swapped %zu of %d slots, usage decayed\n",
+                std::fprintf(stderr, "dacan: ADAPT round=%lld swapped %zu of %d slots, usage decayed\n",
                              (long long) adapt_rounds, swaps.size(), o.adapt_swaps);
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             swaps_total += (int64_t) swaps.size();
@@ -12233,29 +12233,29 @@ int main(int argc, char **argv) try {
         // generated token and the MTP's first cell); otherwise the token loop already did that.
         bool first_window = native_pack;
         // SYCL port: every window graph and the drafter's graphs are captured here, once, instead of on first use in
-        // the loop below (STRATA_WARM_GRAPHS=0: as before). A server pays this once per process, not per request.
+        // the loop below (DACAN_WARM_GRAPHS=0: as before). A server pays this once per process, not per request.
         {
-            static const bool warm_on = [] { const char* v = std::getenv("STRATA_WARM_GRAPHS"); return !(v && v[0] == '0'); }();
+            static const bool warm_on = [] { const char* v = std::getenv("DACAN_WARM_GRAPHS"); return !(v && v[0] == '0'); }();
             if (warm_on) {
                 const Clock::time_point tw = Clock::now();
                 if (!ver.warm(err) || (use_mtp && !mtp.warm(err))) {
-                    std::fprintf(stderr, "strata generate: warm-up capture: %s\n", err.c_str());
+                    std::fprintf(stderr, "dacan generate: warm-up capture: %s\n", err.c_str());
                     return 1;
                 }
-                std::fprintf(stderr, "strata generate: window and draft graphs captured in %.0f ms\n",
+                std::fprintf(stderr, "dacan generate: window and draft graphs captured in %.0f ms\n",
                              std::chrono::duration<double, std::milli>(Clock::now() - tw).count());
             }
         }
         if (use_mtp && !first_window &&
             !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), (float) o.spec_min_p)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         std::vector<int32_t> window((size_t) o.spec), outv((size_t) o.spec);
         std::vector<uint8_t> fdiff((size_t) o.spec, 0);
         std::FILE* hashes = o.window_hashes.empty() ? nullptr : std::fopen(o.window_hashes.c_str(), "w");
         if (!o.window_hashes.empty() && hashes == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.window_hashes.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.window_hashes.c_str());
             return 1;
         }
         std::vector<float> hash_rows;
@@ -12263,13 +12263,13 @@ int main(int argc, char **argv) try {
         int64_t rounds = 0, drafts_total = 0, drafts_ok = 0, corrupt_counter = 0;
         const int S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
         if (use_mtp && S_mtp < o.spec) mtp.set_max_drafts(S_mtp - 1);
-        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
-        strata::spec::DraftPolicy policy(o.spec);   // MTP or lookup window (see draft_policy.hpp)
+        dacan::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+        dacan::spec::DraftPolicy policy(o.spec);   // MTP or lookup window (see draft_policy.hpp)
         std::vector<int32_t> sbuf((size_t) o.spec, 0);
         int64_t sfx_windows = 0, sfx_drafts = 0, sfx_ok = 0;
         int64_t chain_windows = 0, chain_drafts = 0, chain_ok = 0;   // --lookup-chain's own counts
         std::vector<int32_t> cbuf((size_t) o.spec, 0), ctail;
-        strata::spec::PromptLookupSource lookup_src(sfx);
+        dacan::spec::PromptLookupSource lookup_src(sfx);
         const bool sfx_on = o.suffix_draft > 0 || o.lookup_chain > 0;
         if (sfx_on) {
             for (int64_t t : o.tokens) sfx.append((int32_t) t);
@@ -12296,7 +12296,7 @@ int main(int argc, char **argv) try {
                 const int k = sfx.propose(o.spec - 1, sbuf.data());
                 sfx_match = sfx.last_match();
                 if (k > 0 && (!use_mtp || sbuf[0] == drafts[0])) {
-                    const strata::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
+                    const dacan::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
                     if (pk.lookup) { T = pk.t; from_sfx = true; }
                 }
             }
@@ -12305,10 +12305,10 @@ int main(int argc, char **argv) try {
             if (o.lookup_chain > 0 && use_mtp && !first_window && !from_sfx && T < o.spec) {
                 int csrc = -1;
                 const int nt = chain_tail(sfx, drafts.data(), T - 1, ctail);
-                chain_n = strata::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
+                chain_n = dacan::spec::propose_from_sources(lookup_src, ctail.data(), nt, T - 1,
                                                              std::min(o.lookup_chain, o.spec - T), o.lookup_chain_min,
                                                              cbuf.data(), &cm, &csrc);
-                if (chain_n > 0 && std::getenv("STRATA_LOOKUP_CHAIN_FIXED") == nullptr) {
+                if (chain_n > 0 && std::getenv("DACAN_LOOKUP_CHAIN_FIXED") == nullptr) {
                     double p_mtp = 1.0;
                     for (int i = 0; i < T - 1; ++i) p_mtp *= dprob[(size_t) i];
                     chain_n = policy.chain(T, p_mtp, chain_n, cm);
@@ -12319,7 +12319,7 @@ int main(int argc, char **argv) try {
             const bool timed_round = !first_window;
             ++window_hist[(size_t) T];
             if (p + T > o.max_context) {
-                std::fprintf(stderr, "strata generate: ran out of context at position %lld\n", (long long) p);
+                std::fprintf(stderr, "dacan generate: ran out of context at position %lld\n", (long long) p);
                 return 2;
             }
             window[0] = x;
@@ -12336,15 +12336,15 @@ int main(int argc, char **argv) try {
             drive.d.failed = false;
             // #463: the previous adapt round's copies land first - with a non-blocking query, whether a swapped-in
             // expert ran on the GPU or the CPU (they round differently) depended on the copy's timing
-            // (STRATA_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
+            // (DACAN_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
             if (adapt_nowait()) apply_pending(false);
                 else if (pending.empty() || ++pending_age >= adapt_lag()) apply_pending(true);
             if (!ver.run(T, window.data(), p, &drive_pool_multi, &drive, outv.data(), err)) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
             if (drive.d.failed) {
-                std::fprintf(stderr, "strata generate: the expert pool failed at layer %lld expert %lld: %s\n",
+                std::fprintf(stderr, "dacan generate: the expert pool failed at layer %lld expert %lld: %s\n",
                              (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,
                              drive.d.fail ? drive.d.fail : "(no message)");
                 return 1;
@@ -12372,7 +12372,7 @@ int main(int argc, char **argv) try {
             }
             int a = 0;
             while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
-            if (std::getenv("STRATA_DBG_DRAFT") != nullptr) {   // the window the drafter built and what the target said
+            if (std::getenv("DACAN_DBG_DRAFT") != nullptr) {   // the window the drafter built and what the target said
                 std::fprintf(stderr, "draftdbg: window"); for (int i = 0; i < T; ++i) std::fprintf(stderr, " %d", (int) window[(size_t) i]);
                 std::fprintf(stderr, " | target"); for (int i = 0; i < T; ++i) std::fprintf(stderr, " %d", (int) outv[(size_t) i]);
                 std::fprintf(stderr, " | accepted %d\n", a);
@@ -12383,11 +12383,11 @@ int main(int argc, char **argv) try {
                 // Diagnostics: the first window runs the prompt's last token over the state the prompt path left
                 // (keys, values, recurrent state), so its logits carry whatever that path did. A native pack never
                 // runs the per-token loop --dump-logits reads; this is where prompt paths can be compared by output.
-                if (const char* fl = std::getenv("STRATA_DUMP_FIRST_LOGITS")) {
+                if (const char* fl = std::getenv("DACAN_DUMP_FIRST_LOGITS")) {
                     std::vector<float> row((size_t) ver.vocab());
                     std::FILE* f = ver.copy_logits(0, row.data()) ? std::fopen(fl, "wb") : nullptr;
                     if (f == nullptr || std::fwrite(row.data(), sizeof(float), row.size(), f) != row.size())
-                        std::fprintf(stderr, "strata generate: STRATA_DUMP_FIRST_LOGITS: cannot write %s\n", fl);
+                        std::fprintf(stderr, "dacan generate: DACAN_DUMP_FIRST_LOGITS: cannot write %s\n", fl);
                     if (f) std::fclose(f);
                 }
             }
@@ -12399,7 +12399,7 @@ int main(int argc, char **argv) try {
                 adapt_thr = std::thread([&] { adapt_ok = adapt(); });
             if (!ver.commit(a + 1, err)) {
                 if (adapt_thr.joinable()) adapt_thr.join();
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
             ++rounds;
@@ -12418,7 +12418,7 @@ int main(int argc, char **argv) try {
             }
             if (eos) {
                 if (adapt_thr.joinable()) adapt_thr.join();
-                if (!ver.wait_commit(err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
+                if (!ver.wait_commit(err)) { std::fprintf(stderr, "dacan generate: %s\n", err.c_str()); return 1; }
                 total_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 break;
             }
@@ -12427,7 +12427,7 @@ int main(int argc, char **argv) try {
             if (adapt_thr.joinable()) adapt_thr.join();
             if (!adapt_ok) return 1;
             if (!drafted) {
-                std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
                 return 1;
             }
             x = outv[(size_t) a];
@@ -12437,12 +12437,12 @@ int main(int argc, char **argv) try {
             if (timed_round && chain_n == 0) policy.observe(from_sfx, T, a, sfx_match, round_ms);
             else if (timed_round) policy.observe_chain(T_mtp, chain_n, a, cm, round_ms);
             if (rounds % 64 == 0)
-                std::fprintf(stderr, "strata generate: position %lld, %lld tokens, %lld rounds\n", (long long) p,
+                std::fprintf(stderr, "dacan generate: position %lld, %lld tokens, %lld rounds\n", (long long) p,
                              (long long) produced.size(), (long long) rounds);
         }
         // the last commit (set_commit_async) before anything reads the session again
         if (!ver.wait_commit(err)) {
-            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
         if (hashes != nullptr) std::fclose(hashes);
@@ -12519,7 +12519,7 @@ int main(int argc, char **argv) try {
     }
 
     if (dump != nullptr && std::fclose(dump) != 0) {
-        std::fprintf(stderr, "strata generate: cannot finish logits dump\n");
+        std::fprintf(stderr, "dacan generate: cannot finish logits dump\n");
         return 1;
     }
     if (layer_dump != nullptr) {
@@ -12540,7 +12540,7 @@ int main(int argc, char **argv) try {
         std::printf("%-24s %s (%lld records of layer, k, ids, weights)\n", "routing dumped",
                     o.dump_routing.c_str(), (long long) drive.calls);
     }
-    if (o.stage_timing) strata::core::stage_timing_report(g.n_layers);
+    if (o.stage_timing) dacan::core::stage_timing_report(g.n_layers);
 
     const int64_t decoded = (int64_t) produced.size();
     std::printf("prompt  :");
@@ -12561,12 +12561,12 @@ int main(int argc, char **argv) try {
                                  .memcpy(mx.data(), ss.block.mixed,
                                          mx.size() * sizeof(float))
                                  .wait()) != 0) {
-            std::fprintf(stderr, "strata generate: reading mixed back failed\n");
+            std::fprintf(stderr, "dacan generate: reading mixed back failed\n");
             return 1;
         }
         std::FILE* mf = std::fopen(o.dump_mixed.c_str(), "wb");
         if (mf == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_mixed.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_mixed.c_str());
             return 1;
         }
         std::fwrite(mx.data(), sizeof(float), mx.size(), mf);
@@ -12584,12 +12584,12 @@ int main(int argc, char **argv) try {
                 dpct::get_in_order_queue()
                     .memcpy(R.data(), ss.R, R.size() * sizeof(float))
                     .wait()) != 0) {
-            std::fprintf(stderr, "strata generate: reading R back failed\n");
+            std::fprintf(stderr, "dacan generate: reading R back failed\n");
             return 1;
         }
         std::FILE* rf = std::fopen(o.dump_residual.c_str(), "wb");
         if (rf == nullptr) {
-            std::fprintf(stderr, "strata generate: cannot write %s\n", o.dump_residual.c_str());
+            std::fprintf(stderr, "dacan generate: cannot write %s\n", o.dump_residual.c_str());
             return 1;
         }
         const int32_t hdr[2] = {(int32_t) g.hc, (int32_t) g.n_embd};
@@ -12699,8 +12699,8 @@ int main(int argc, char **argv) try {
 
     if (dump != nullptr) std::printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
 
-    strata::core::session_graphs_free(gr);
-    strata::core::doorbell_free(db);
+    dacan::core::session_graphs_free(gr);
+    dacan::core::doorbell_free(db);
     sycl::free(d_next, dpct::get_in_order_queue());
     sycl::free(d_logits, dpct::get_in_order_queue());
     sycl::free(d_emb, dpct::get_in_order_queue());

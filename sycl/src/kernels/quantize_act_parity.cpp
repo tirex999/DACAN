@@ -14,8 +14,8 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/kernels/quantize_act.hpp"
-#include "strata/kernels/f16_bits.hpp"
+#include "dacan/kernels/quantize_act.hpp"
+#include "dacan/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -36,8 +36,8 @@ void check(dpct::err0 e, const char *what) {
 // invisible with the O(1) fixture this file has.  Round 198 validated the shared pair against 395 numpy
 // float16 vectors and all 65,536 reverse patterns, so the test now shares the implementation it is checking
 // instead of guessing at it independently.  Thin aliases keep the body below unchanged.
-using strata::kernels::f16_from_f32;
-using strata::kernels::f32_from_f16;
+using dacan::kernels::f16_from_f32;
+using dacan::kernels::f32_from_f16;
 inline uint16_t f32_to_f16_bits(float f) { return f16_from_f32(f); }
 inline float f16_bits_to_f32(uint16_t h) { return f32_from_f16(h); }
 
@@ -106,8 +106,8 @@ int run_case(const char* name, const std::vector<float>& x, bool check_bytes) {
         for (long long i = 0; i < n; ++i) if (std::memcmp(&rt[(size_t) i], &x[(size_t) i], 4) != 0) ++diff;
         if (diff) std::printf("    PROBE: device x differs from host x in %lld of %lld elements\n", diff, n);
     }
-    strata::kernels::quantize_q8_0(d_x, d_b, n, nullptr);
-    strata::kernels::dequant_q8_0(d_b, d_back, n, nullptr);
+    dacan::kernels::quantize_q8_0(d_x, d_b, n, nullptr);
+    dacan::kernels::dequant_q8_0(d_b, d_back, n, nullptr);
     check(DPCT_CHECK_ERROR((dpct::get_current_device().queues_wait_and_throw(), dpct::get_in_order_queue())
                                .memcpy(g_blocks.data(), d_b, g_blocks.size())
                                .wait()),
@@ -224,8 +224,8 @@ int run_case_k(const char* name, const std::vector<float>& x, bool check_bytes, 
     check(DPCT_CHECK_ERROR((dpct::get_current_device().queues_wait_and_throw(), dpct::get_in_order_queue()).memcpy(
               d_x, x.data(), (size_t)n * sizeof(float)).wait()),
           "copy x");
-    strata::kernels::quantize_q8_K(d_x, d_b, n, nullptr);
-    strata::kernels::dequant_q8_K(d_b, d_back, n, nullptr);
+    dacan::kernels::quantize_q8_K(d_x, d_b, n, nullptr);
+    dacan::kernels::dequant_q8_K(d_b, d_back, n, nullptr);
     check(DPCT_CHECK_ERROR((dpct::get_current_device().queues_wait_and_throw(), dpct::get_in_order_queue())
                                .memcpy(g_blocks.data(), d_b, g_blocks.size())
                                .wait()),
@@ -362,14 +362,14 @@ int main(int argc, char** argv) {
         };
         int fp16_bad = 0;
         for (const F16Case& c : cases) {
-            const uint16_t got = strata::kernels::f16_from_f32(c.in);
+            const uint16_t got = dacan::kernels::f16_from_f32(c.in);
             if (got != c.want) {
                 std::printf("    *** %s: want 0x%04X got 0x%04X\n", c.what, c.want, got);
                 ++fp16_bad;
             }
         }
         // and the reverse direction on the pattern that was flushed
-        const float sub = strata::kernels::f32_from_f16(0x0001u);
+        const float sub = dacan::kernels::f32_from_f16(0x0001u);
         const bool sub_ok = (sub == 5.9604645e-8f);
         std::printf("  %-44s %s (%d of %d wrong)\n", "f32->f16 overflow saturates, not NaN",
                     fp16_bad ? "*** NO ***" : "yes", fp16_bad, (int) (sizeof cases / sizeof cases[0]));

@@ -2,8 +2,8 @@
 //
 // The body is the validated kernel, moved rather than rewritten: it carries the P0.T2 parity result
 // (rel 1.461e-06 against the ggml formula) and the three performance findings recorded in
-// include/strata/kernels/cpu/expert.hpp.  Read that header first; it says why each piece is shaped this way.
-#include "strata/kernels/cpu/expert.hpp"
+// include/dacan/kernels/cpu/expert.hpp.  Read that header first; it says why each piece is shaped this way.
+#include "dacan/kernels/cpu/expert.hpp"
 
 #include <immintrin.h>
 #if defined(_MSC_VER)
@@ -18,7 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace strata::kernels::cpu {
+namespace dacan::kernels::cpu {
 namespace {
 
 /// fp16 -> fp32, written out rather than using `_cvtsh_ss`, because the F16C intrinsic's behaviour on
@@ -148,7 +148,7 @@ inline float hsum_ps(__m256 v) {
 // products built for eight blocks at a time; the weight-independent correction is one FMA per eight blocks.
 // The sum order differs from the 256-bit kernel (last-bit differences); the verify window and plain decode both
 // use this kernel, so speculative decode still reproduces plain decode exactly.
-static const bool kZmm = std::getenv("STRATA_CPU_YMM") == nullptr;
+static const bool kZmm = std::getenv("DACAN_CPU_YMM") == nullptr;
 
 inline __m512i unpack64_q2_0(const uint8_t* codes) {
     const __m128i packed = _mm_loadu_si128((const __m128i*) codes);          // 8 u16 = 64 codes
@@ -630,4 +630,4 @@ void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool q
     }
 }
 
-}  // namespace strata::kernels::cpu
+}  // namespace dacan::kernels::cpu

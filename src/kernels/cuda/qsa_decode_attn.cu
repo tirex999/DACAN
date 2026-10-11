@@ -1,9 +1,9 @@
-// src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
-#include "strata/kernels/qsa_decode_attn.hpp"
-#include "strata/kernels/kv_q8.hpp"
-#include "strata/kernels/kv_q4.hpp"
-#if defined(STRATA_HIP_GFX906)
-#include "strata/kernels/gfx_arch.hpp"
+// src/kernels/cuda/qsa_decode_attn.cu - see include/dacan/kernels/qsa_decode_attn.hpp.
+#include "dacan/kernels/qsa_decode_attn.hpp"
+#include "dacan/kernels/kv_q8.hpp"
+#include "dacan/kernels/kv_q4.hpp"
+#if defined(DACAN_HIP_GFX906)
+#include "dacan/kernels/gfx_arch.hpp"
 #endif
 
 #include <cuda_fp16.h>
@@ -14,7 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
 constexpr int HD = 256;          // head_dim
@@ -163,7 +163,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
     }
     __syncthreads();
     if constexpr (LANE_CELL) {
-        // S25 (STRATA_ATTN_LANECELL=1): thread t scores cell t % 64 for heads 3 (t / 64) .. +2 by itself - the same
+        // S25 (DACAN_ATTN_LANECELL=1): thread t scores cell t % 64 for heads 3 (t / 64) .. +2 by itself - the same
         // 8-dimension partial per former lane (the identical expression), then the former warp_sum's butterfly as
         // lane 0 ran it (a[l] += a[l + o] for o = 16 .. 1), so every score is bit-identical without 12 shuffle
         // reductions per cell
@@ -282,14 +282,14 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel(const float* __rest
 // PR #540 (sskver): the same attention with fewer shuffles and less shared-memory traffic, bit for bit the kernel
 // above (same operands, same order); +7% prompt speed on a V100, where this kernel reads every prompt chunk.  It
 // uses more registers (80 vs 38 on sm_70), so on CUDA it runs on cards below sm_75 only, and exists only in the
-// experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON).  HIP: built for wave32 cards (not the gfx906 wave64 backend) and
+// experimental build (-DDACAN_EXPERIMENTAL_SM60=ON).  HIP: built for wave32 cards (not the gfx906 wave64 backend) and
 // run on gfx103x (RDNA2), with 8 cells per step and the butterfly's lane exchanges in registers (DPP / permlanex16)
 // instead of ds_bpermute: there the score loop is bound by the LDS pipe (the q reads and ds_bpermute share it), not by
 // occupancy - 8 cells per step at 7 waves/SIMD beat 1 cell at 9.  Every other card keeps exactly the kernel above.
-#if defined(STRATA_EXPERIMENTAL_SM60) || (defined(__HIPCC__) && !defined(STRATA_HIP_GFX906))
-#define STRATA_ATTN_PRE75_BUILT 1
+#if defined(DACAN_EXPERIMENTAL_SM60) || (defined(__HIPCC__) && !defined(DACAN_HIP_GFX906))
+#define DACAN_ATTN_PRE75_BUILT 1
 #endif
-#if defined(STRATA_ATTN_PRE75_BUILT)
+#if defined(DACAN_ATTN_PRE75_BUILT)
 // A butterfly step's lane exchange, `M` = 1, 2, 4, 8 or 16.  DPP (HIP, wave32): in registers - DPP row_xmask within a
 // 16-lane row, v_permlanex16 across the two rows - instead of ds_bpermute; the same value moves, so every sum is
 // unchanged bit for bit.
@@ -517,7 +517,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* 
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
-#endif  // STRATA_ATTN_PRE75_BUILT
+#endif  // DACAN_ATTN_PRE75_BUILT
 
 __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict__ part_acc,
                                                         const float* __restrict__ part_m,
@@ -544,7 +544,7 @@ __global__ void __launch_bounds__(HD) attn_merge_kernel(const float* __restrict_
     attn[(size_t) h * HD + d] = L > 0.0f ? acc / L : 0.0f;
 }
 
-#if defined(STRATA_HIP_GFX906)
+#if defined(DACAN_HIP_GFX906)
 // The compat backend can target other architectures. Check the calling thread's current device,
 // caching only its last ordinal so a layer split or another thread cannot reuse the wrong answer.
 bool query_swizzle_gfx906_device() {
@@ -572,12 +572,12 @@ bool query_swizzle_gfx906_device() {
 }
 #endif
 
-#if defined(STRATA_ATTN_PRE75_BUILT)
+#if defined(DACAN_ATTN_PRE75_BUILT)
 // CUDA: the current device is below sm_75; HIP: it is gfx103x (per device: a layer split can mix cards).
-// STRATA_ATTN_PRE75=0 turns PR #540's kernel off (A/B); on HIP =1 also runs it on another wave32 card.
+// DACAN_ATTN_PRE75=0 turns PR #540's kernel off (A/B); on HIP =1 also runs it on another wave32 card.
 bool pre75_attn() {
     static const int env = [] {
-        const char* e = std::getenv("STRATA_ATTN_PRE75");
+        const char* e = std::getenv("DACAN_ATTN_PRE75");
         return e == nullptr ? -1 : e[0] == '0' ? 0 : e[0] == '1' ? 1 : -1;
     }();
     static int cc[64] = {};
@@ -605,12 +605,12 @@ bool pre75_attn() {
 #endif
 }
 #if defined(__HIPCC__)
-#define STRATA_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M, 8, true> : attn_chunk_kernel<M>)
+#define DACAN_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M, 8, true> : attn_chunk_kernel<M>)
 #else
-#define STRATA_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M> : attn_chunk_kernel<M>)
+#define DACAN_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M> : attn_chunk_kernel<M>)
 #endif
 #else
-#define STRATA_ATTN_CHUNK(M) attn_chunk_kernel<M>
+#define DACAN_ATTN_CHUNK(M) attn_chunk_kernel<M>
 #endif
 
 }  // namespace
@@ -634,30 +634,30 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     const float scale = 1.0f / sqrtf((float) HD);
     const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
     cudaStream_t st = (cudaStream_t) stream;
-    // S25: STRATA_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
-    static const bool lane_cell = [] { const char* v = std::getenv("STRATA_ATTN_LANECELL"); return v && v[0] == '1'; }();
-#if defined(STRATA_HIP_GFX906)
+    // S25: DACAN_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
+    static const bool lane_cell = [] { const char* v = std::getenv("DACAN_ATTN_LANECELL"); return v && v[0] == '1'; }();
+#if defined(DACAN_HIP_GFX906)
     static const bool query_swizzle = [] {
-        const char* v = std::getenv("STRATA_GFX906_ATTN_QUERY_SWIZZLE"); return v && v[0] == '1';
+        const char* v = std::getenv("DACAN_GFX906_ATTN_QUERY_SWIZZLE"); return v && v[0] == '1';
     }();
     const bool use_query_swizzle = query_swizzle && !lane_cell && kv_mode == 1 && query_swizzle_gfx906_device();
-    static const bool query_swizzle_trace = std::getenv("STRATA_GFX906_ATTN_QUERY_SWIZZLE_TRACE") != nullptr;
+    static const bool query_swizzle_trace = std::getenv("DACAN_GFX906_ATTN_QUERY_SWIZZLE_TRACE") != nullptr;
     static thread_local bool query_swizzle_said = false;
     if (query_swizzle_trace && !query_swizzle_said) {
         query_swizzle_said = true;
-        std::fprintf(stderr, "strata attn-query-swizzle: active=%d nq=%lld cap=%lld kv_mode=%d lane_cell=%d\n",
+        std::fprintf(stderr, "dacan attn-query-swizzle: active=%d nq=%lld cap=%lld kv_mode=%d lane_cell=%d\n",
                      use_query_swizzle, (long long) n_q, (long long) cap, kv_mode, lane_cell);
     }
 #endif
-#define STRATA_ATTN_LC(M) attn_chunk_kernel<M, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
+#define DACAN_ATTN_LC(M) attn_chunk_kernel<M, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride)
     if (lane_cell) {
-        if (kv_mode == 3) STRATA_ATTN_LC(3);
-        else if (kv_mode == 2) STRATA_ATTN_LC(2);
-        else if (kv_mode == 1) STRATA_ATTN_LC(1);
-        else STRATA_ATTN_LC(0);
+        if (kv_mode == 3) DACAN_ATTN_LC(3);
+        else if (kv_mode == 2) DACAN_ATTN_LC(2);
+        else if (kv_mode == 1) DACAN_ATTN_LC(1);
+        else DACAN_ATTN_LC(0);
     } else
-#undef STRATA_ATTN_LC
-#if defined(STRATA_HIP_GFX906)
+#undef DACAN_ATTN_LC
+#if defined(DACAN_HIP_GFX906)
     // Opt-in INT8 batched attention: prefill, verification and MTP (including n_q=1).
     // Other pool formats and lane-cell scoring keep their paths; qsa_decode_attn_step is unchanged.
     // A k8v4 model's MTP drafter uses INT8 pools and can therefore take this path.
@@ -665,20 +665,20 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         // use_query_swizzle already requires INT8, warp scoring, and the calling
         // thread's current device to be exactly gfx906 with a 64-lane wavefront.
         static const bool reduce12 = [] {
-            const char* v = std::getenv("STRATA_GFX906_ATTN_REDUCE12");
+            const char* v = std::getenv("DACAN_GFX906_ATTN_REDUCE12");
             return v && v[0] == '1' && v[1] == '\0';
         }();
         if (reduce12) {
             attn_chunk_kernel<1, false, true, true><<<grid, THREADS, 0, st>>>(q, pools, ids, steps,
                 (int) s.n_head_kv, (int) s.page_size, scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
             static const bool trace = [] {
-                const char* v = std::getenv("STRATA_GFX906_ATTN_REDUCE12_TRACE");
+                const char* v = std::getenv("DACAN_GFX906_ATTN_REDUCE12_TRACE");
                 return v && v[0] == '1' && v[1] == '\0';
             }();
             static thread_local bool said = false;
             if (trace && !said) {
                 said = true;
-                std::fprintf(stderr, "strata attn-reduce12: selected=1 query_swizzle=1 kv_mode=1 nq=%lld cap=%lld\n",
+                std::fprintf(stderr, "dacan attn-reduce12: selected=1 query_swizzle=1 kv_mode=1 nq=%lld cap=%lld\n",
                              (long long) n_q, (long long) cap);
             }
         } else {
@@ -688,16 +688,16 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     } else
 #endif
     if (kv_mode == 3)
-        STRATA_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     else if (kv_mode == 2)
-        STRATA_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     else if (kv_mode == 1)
-        STRATA_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     else
-        STRATA_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, (int) cap, stride);
     attn_merge_kernel<<<dim3((unsigned) s.n_head, (unsigned) n_q), HD, 0, st>>>(part_acc, part_m, part_l, n_chunks,
                                                                                   attn, stride);
@@ -736,16 +736,16 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     const dim3 grid((unsigned) n_chunks, (unsigned) s.n_head_kv);
     cudaStream_t st = (cudaStream_t) stream;
     if (kv_mode == 3)
-        STRATA_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(3)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
     else if (kv_mode == 2)
-        STRATA_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(2)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
     else if (kv_mode == 1)
-        STRATA_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(1)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
     else
-        STRATA_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
+        DACAN_ATTN_CHUNK(0)<<<grid, THREADS, 0, st>>>(q, pools, ids, step, (int) s.n_head_kv, (int) s.page_size,
                                                         scale, part_acc, part_m, part_l, n_chunks, 0, 0);
     attn_merge_kernel<<<(unsigned) s.n_head, HD, 0, st>>>(part_acc, part_m, part_l, n_chunks, attn);
     const cudaError_t e = cudaGetLastError();
@@ -755,4 +755,4 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     }
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

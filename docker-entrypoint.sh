@@ -1,22 +1,22 @@
 #!/bin/sh
-# Entry point for the Strata container. The engine is compiled during docker
+# Entry point for the DACAN container. The engine is compiled during docker
 # build and lives in the image, so the first start only downloads the model.
 # The install config is kept on the /data volume so a recreated container skips
 # the setup pass and goes straight to serving.
 set -e
-cd /opt/strata || exit 1
+cd /opt/dacan || exit 1
 
 # #1584: the engine in the image is built with AVX2 CPU kernels. A host CPU without AVX2 (Sandy / Ivy Bridge Xeons,
 # Bulldozer) runs it into an illegal instruction. A warning, not a stop: recommend, never force (the flags file
-# can be wrong in a VM, and a build made on that host may be fine). STRATA_CPUINFO is for the test.
-cpuinfo="${STRATA_CPUINFO:-/proc/cpuinfo}"
+# can be wrong in a VM, and a build made on that host may be fine). DACAN_CPUINFO is for the test.
+cpuinfo="${DACAN_CPUINFO:-/proc/cpuinfo}"
 if [ -r "$cpuinfo" ] && grep -q '^flags' "$cpuinfo" && ! grep -m1 '^flags' "$cpuinfo" | grep -qw avx2; then
   echo "WARNING: this host CPU has no AVX2. The engine in this image is built for CPUs with AVX2, so it may stop" >&2
   echo "  with 'illegal instruction' (exit 132). Build the image on this machine (docker build), which compiles the" >&2
   echo "  engine for the CPU it runs on, and see docs/INSTALL.md (Older CPUs, experimental) for the older-CPU build." >&2
 fi
 
-STRATA_DATA="${STRATA_DATA:-/data}"
+DACAN_DATA="${DACAN_DATA:-/data}"
 FAMILY="${FAMILY:-qwen}"
 MODEL="${MODEL:-IQ2_XS}"
 CONTEXT="${CONTEXT:-32768}"
@@ -32,16 +32,16 @@ LOW_RAM="${LOW_RAM:-auto}"      # on: the experts come from the pack's experts.b
 GGUF_DIR="${GGUF_DIR:-}"        # a mounted folder with GGUF files you already have: no download
 RESIDENT_BUDGET_GIB="${RESIDENT_BUDGET_GIB:-}"   # UD-Q4_K_XL: GiB of experts kept in RAM (default: setup's pick)
 KV_STREAMING="${KV_STREAMING:-}" # auto | on | off; empty: setup.py's own default (auto)
-CONFIG="${CONFIG:-}"            # a config file to start with (wins over MODEL's /data/config/strata-<model>.json)
+CONFIG="${CONFIG:-}"            # a config file to start with (wins over MODEL's /data/config/dacan-<model>.json)
 
-# setup.py starts the newest strata-*.json it finds, so link in exactly the one
+# setup.py starts the newest dacan-*.json it finds, so link in exactly the one
 # this family and model were set up with. The config is the recorded output of
 # that setup (the pack, the profile, the quant, the KV decision), not settings
 # the entry point could rebuild from env vars. qwen has an empty family tag.
 case "$FAMILY" in qwen) prefix="" ;; *) prefix="${FAMILY}-" ;; esac
 tag="${prefix}$(printf '%s' "$MODEL" | tr 'A-Z' 'a-z')"
-cfg="$STRATA_DATA/config/strata-$tag.json"
-mkdir -p "$STRATA_DATA/config"
+cfg="$DACAN_DATA/config/dacan-$tag.json"
+mkdir -p "$DACAN_DATA/config"
 
 # REINSTALL is only needed to change settings for a model that is already set up
 # (context, vision, KV, host, api_key). Switching between models already on the
@@ -52,14 +52,14 @@ mkdir -p "$STRATA_DATA/config"
 # from /proc/meminfo, which in a container is the host's total, not the container's
 # limit, so a memory-capped container has to ask for the low-RAM mode itself.
 #
-# Which config the server starts with (#1244): CONFIG when set; else a link in /opt/strata that already points
-# into $STRATA_DATA/config/ (a pod command that picked one by linking); else MODEL's strata-<model>.json.
-link="/opt/strata/strata-$tag.json"
+# Which config the server starts with (#1244): CONFIG when set; else a link in /opt/dacan that already points
+# into $DACAN_DATA/config/ (a pod command that picked one by linking); else MODEL's dacan-<model>.json.
+link="/opt/dacan/dacan-$tag.json"
 keep=""
 if [ -n "$CONFIG" ]; then
   [ -f "$CONFIG" ] || { echo "CONFIG=$CONFIG does not exist." >&2; exit 1; }
 elif [ "${REINSTALL:-0}" != "1" ] && [ -L "$link" ] && [ -f "$link" ]; then
-  case "$(readlink "$link")" in "$STRATA_DATA"/config/*) keep=1 ;; esac
+  case "$(readlink "$link")" in "$DACAN_DATA"/config/*) keep=1 ;; esac
 fi
 
 if [ -n "$CONFIG" ]; then
@@ -74,7 +74,7 @@ elif [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
     echo "Setting up $tag: downloading the model (~70 GB; the engine is already in the image)."
   fi
   set -- --family "$FAMILY" --model "$MODEL" --context "$CONTEXT" --vision "$VISION" \
-    --data-dir "$STRATA_DATA" --host "$HOST" --api-key "$API_KEY" \
+    --data-dir "$DACAN_DATA" --host "$HOST" --api-key "$API_KEY" \
     --port "$PORT" --no-start --low-ram "$LOW_RAM"
   if [ -n "$KV" ]; then set -- "$@" --kv "$KV"; fi
   if [ -n "$GPUS" ]; then set -- "$@" --gpus "$GPUS"; fi
@@ -84,12 +84,12 @@ elif [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
   if [ -n "$RESIDENT_BUDGET_GIB" ]; then set -- "$@" --resident-budget-gib "$RESIDENT_BUDGET_GIB"; fi
   if [ -n "$KV_STREAMING" ]; then set -- "$@" --kv-streaming "$KV_STREAMING"; fi
   .venv/bin/python setup.py --setup --yes "$@"
-  [ -e "/opt/strata/strata-$tag.json" ] && { cmp -s "/opt/strata/strata-$tag.json" "$cfg" || cp -f "/opt/strata/strata-$tag.json" "$cfg"; }
+  [ -e "/opt/dacan/dacan-$tag.json" ] && { cmp -s "/opt/dacan/dacan-$tag.json" "$cfg" || cp -f "/opt/dacan/dacan-$tag.json" "$cfg"; }
   echo "Config: $cfg (from MODEL $MODEL, just set up)"
 else
-  # #1244: the copy on the volume is the one that counts, so a regular file left in /opt/strata by an earlier setup
+  # #1244: the copy on the volume is the one that counts, so a regular file left in /opt/dacan by an earlier setup
   # (or by an image built with one) must not stand in for it: edits to /data/config would be ignored
-  ln -sfn "$cfg" "/opt/strata/strata-$tag.json"
+  ln -sfn "$cfg" "/opt/dacan/dacan-$tag.json"
   echo "Config: $cfg (from MODEL $MODEL)"
 fi
 

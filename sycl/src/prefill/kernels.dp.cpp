@@ -1,12 +1,12 @@
-// src/prefill/kernels.cu - see include/strata/prefill/kernels.hpp.
+// src/prefill/kernels.cu - see include/dacan/prefill/kernels.hpp.
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/prefill/kernels.hpp"
-#include "strata/kernels/mrope.hpp"
-#include "strata/kernels/gfx_arch.hpp"
-#include "strata/kernels/router_top10.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/prefill/kernels.hpp"
+#include "dacan/kernels/mrope.hpp"
+#include "dacan/kernels/gfx_arch.hpp"
+#include "dacan/kernels/router_top10.hpp"
 
 #include <algorithm>
 
@@ -17,7 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace strata::prefill {
+namespace dacan::prefill {
 namespace {
 
 constexpr int N = 2560, HC = 4, D = N * HC, LR = 320;
@@ -54,7 +54,7 @@ __dpct_inline__ uint16_t bf(float f) {
     u += 0x7fffu + ((u >> 16) & 1u);
     return (uint16_t) (u >> 16);
 }
-// The BF16 GEMMs' second operand (STRATA_PREFILL_BF16X2): what the BF16 image `hi` left out of f, itself in BF16.
+// The BF16 GEMMs' second operand (DACAN_PREFILL_BF16X2): what the BF16 image `hi` left out of f, itself in BF16.
 // W.hi + W.lo carries ~16 mantissa bits of the activation - the decode path's FP32 x to within ~1e-5.
 __dpct_inline__ uint16_t bf_lo(float f, uint16_t hi) {
     return bf(f - sycl::bit_cast<float>((uint32_t)hi << 16));
@@ -252,7 +252,7 @@ auto &sh = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[32]>(
         if (xn16_lo) xn16_lo[xo + d] = bf_lo(x, h);
     }
 }
-// S23 (opt-in STRATA_CVEC_FUSE=1): a steered layer's FFN write, its control vector and the next half's norm in one
+// S23 (opt-in DACAN_CVEC_FUSE=1): a steered layer's FFN write, its control vector and the next half's norm in one
 // pass over R (was gr_write + cvec_apply + gr_norm_rs: three).  The write is gr_write_kernel's, the vector
 // cvec_kernel's (the same per-thread dot order over d = tid + 256 k, the same two-level xor reduction), the norm
 // gr_norm_rs_kernel's (the same ss order and block_sum): the same bits.
@@ -490,7 +490,7 @@ __dpct_inline__ void gdn_conv_tiled_kernel(const float *__restrict__ hist,
         v0 = v1; v1 = v2; v2 = x;
     }
 }
-// Aurora (S23, opt-in STRATA_GDN_CONVL2=1): gdn_conv_tiled_kernel with gdn_l2_kernel folded in.  A block's 128 threads
+// Aurora (S23, opt-in DACAN_GDN_CONVL2=1): gdn_conv_tiled_kernel with gdn_l2_kernel folded in.  A block's 128 threads
 // are the 128 channels of one head, so for the q / k heads (block < 2 HK) the norm's sum of squares is the block's:
 // the same warp_sum, the same four partials added in the same order, the same v * rsqrtf(ss + eps) on the same
 // stored value - the same bits, without writing h and reading it back (16 tokens per round).
@@ -866,7 +866,7 @@ auto &sk = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[S]>(
 }
 // gdn_rec_cols_kernel with the next token's inputs (q/k rows, v, gate, beta) loaded into registers while this token
 // computes (software pipelining).  The same arithmetic in the same order: the same bits, and the same CB-column split.
-// STRATA_GDN_PIPELINE=0: gdn_rec_cols_kernel.
+// DACAN_GDN_PIPELINE=0: gdn_rec_cols_kernel.
 /*
 DPCT1110: The total declared local variable size in device function
 gdn_rec_cols_pipe_kernel exceeds 128 bytes and may cause high register pressure.
@@ -1000,14 +1000,14 @@ __dpct_inline__ void gdn_rec_cols_pipe_kernel(float *__restrict__ state,
 // one of a token orders every read of rkv before the next token's writes, the next token's first one every read of ro
 // before the writes after it.  64 blocks instead of 192.  Per value head and column the same arithmetic in the same
 // order: the same bits (src/prefill/gdn_rec_parity.cu checks them and times the variants: 1.41x on a 4080 Super).
-// sm_80+ cards that hold its 64 blocks at once (gdn_keyhead_ok); STRATA_GDN_KEYHEAD=0: gdn_rec_cols_pipe_kernel.
+// sm_80+ cards that hold its 64 blocks at once (gdn_keyhead_ok); DACAN_GDN_KEYHEAD=0: gdn_rec_cols_pipe_kernel.
 #if 1   // SYCL port: plain copies (no cp.async)
-#define STRATA_GDN_CP_ASYNC 0   // Turing builds: plain copies (never launched there, see gdn_keyhead_ok)
+#define DACAN_GDN_CP_ASYNC 0   // Turing builds: plain copies (never launched there, see gdn_keyhead_ok)
 #else
-#define STRATA_GDN_CP_ASYNC 1
+#define DACAN_GDN_CP_ASYNC 1
 #endif
 __dpct_inline__ void gdn_cp4(float *smem, const float *gmem) {
-#if STRATA_GDN_CP_ASYNC
+#if DACAN_GDN_CP_ASYNC
     /*
     DPCT1053: Migration of device assembly code is not supported.
     */
@@ -1019,7 +1019,7 @@ __dpct_inline__ void gdn_cp4(float *smem, const float *gmem) {
 #endif
 }
 __dpct_inline__ void gdn_cp16(float *smem, const float *gmem) {
-#if STRATA_GDN_CP_ASYNC
+#if DACAN_GDN_CP_ASYNC
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(
                      (unsigned)__cvta_generic_to_shared(smem)),
@@ -1042,7 +1042,7 @@ __dpct_inline__ void gdn_cp16(float *smem, const float *gmem) {
 #endif
 }
 __dpct_inline__ void gdn_cp_commit() {
-#if STRATA_GDN_CP_ASYNC
+#if DACAN_GDN_CP_ASYNC
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
     asm volatile("cp.async.commit_group;\n" ::);
 #else
@@ -1052,7 +1052,7 @@ __dpct_inline__ void gdn_cp_commit() {
 }
 __dpct_inline__ void
 gdn_cp_wait_prev() { // every group but the newest has landed
-#if STRATA_GDN_CP_ASYNC
+#if DACAN_GDN_CP_ASYNC
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
     asm volatile("cp.async.wait_group 1;\n" ::);
 #else
@@ -1227,8 +1227,8 @@ __dpct_inline__ void gdn_rec_kh_kernel(float *__restrict__ state,
 // cards).
 bool gdn_keyhead_ok() {
     // SYCL port: upstream picks it by SM count and occupancy (NVIDIA thresholds, measured on Ada/Ampere). On Xe the
-    // key-head kernel is an A/B until measured: STRATA_GDN_KEYHEAD=1 runs it, anything else keeps the kernel before.
-    static const bool on = [] { const char* v = std::getenv("STRATA_GDN_KEYHEAD"); return v != nullptr && std::atoi(v) == 1; }();
+    // key-head kernel is an A/B until measured: DACAN_GDN_KEYHEAD=1 runs it, anything else keeps the kernel before.
+    static const bool on = [] { const char* v = std::getenv("DACAN_GDN_KEYHEAD"); return v != nullptr && std::atoi(v) == 1; }();
     return on;
 }
 #endif
@@ -1241,7 +1241,7 @@ bool gdn_keyhead_ok() {
 // loaded into registers while this one computes, and a token's k and q rows are read into registers before its
 // products (one LDS latency per token, not one per load).  The old kernels took ~4 barriers per token and ~3.5 us
 // per token and layer on the Radeon 8060S; the output norm runs after it in gdn_out_norm_warp_kernel.
-// STRATA_GDN_HEAD=0: the old kernels.
+// DACAN_GDN_HEAD=0: the old kernels.
 constexpr int HT = 4;                           // tokens per staged chunk (LDS ~10 KB: all 192 blocks resident)
 constexpr int QCB = 32;                         // columns per block
 constexpr int QTH = QCB * 4;                    // threads per block: 4 lanes per column
@@ -1350,7 +1350,7 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad_kernel(float* __restrict__ s
         for (int r = 0; r < 32; ++r) base[(size_t) r * HV * S] = s[r];
     }
 }
-// Aurora (S23, opt-in STRATA_GDN_PP=1): gdn_rec_quad_kernel with the same arithmetic in the same order, two changes in
+// Aurora (S23, opt-in DACAN_GDN_PP=1): gdn_rec_quad_kernel with the same arithmetic in the same order, two changes in
 // how it is compiled.  (1) The VGPR count: the 32 state-row addresses of the first loads were kept live across the
 // whole walk to be reused by the final stores (64 VGPRs, 196 in all = 7 waves a SIMD for the 192 blocks of 4 waves
 // that need 9.6): the stores' lane offset goes through an asm so the addresses are made again, 133 VGPRs, all blocks
@@ -1476,7 +1476,7 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad_pp_kernel(float* __restrict_
     }
 }
 
-// Aurora (S23, opt-in STRATA_GDN_PP=2): gdn_rec_quad_kernel with two columns per lane (a wave: 4 row groups x 8 lanes x
+// Aurora (S23, opt-in DACAN_GDN_PP=2): gdn_rec_quad_kernel with two columns per lane (a wave: 4 row groups x 8 lanes x
 // 2 columns = 16 columns; a block of 4 waves 64 columns, 96 blocks).  A lane's two columns share the k / q rows it
 // reads from shared memory (half the LDS reads and shuffles per column, the kernel's limit) and give each wave two
 // independent dependency chains; the 384 waves fit in one round at 230 VGPRs.  Per column the same arithmetic in
@@ -1631,7 +1631,7 @@ __global__ void __launch_bounds__(S) gdn_out_norm_loop_kernel(const float* __res
             y[at] = v;
             y16[o16] = hf(v);
         } else {
-            // STRATA_GDN_NOY=1: nothing reads the FP32 result (403 MB per 16K chunk).  The FP16 value is what the
+            // DACAN_GDN_NOY=1: nothing reads the FP32 result (403 MB per 16K chunk).  The FP16 value is what the
             // compiler makes of hf(v) next to the store: v_fma_mixlo_f16, the product rounded to FP16 once
             unsigned r;
             asm("v_fma_mixlo_f16 %0, %1, %2, 0" : "=v"(r) : "v"(sg), "v"(bp));
@@ -1729,7 +1729,7 @@ __dpct_inline__ void route_kernel(const float *__restrict__ logits,
     selected_sum = sycl::fmax(warp_sum(selected_sum), 6.103515625e-5f);
     if (lane < 10) wout[t * 10 + lane] = selected / selected_sum;
 }
-// Strata blob: gate/up codes [1280][640 B], down codes [2560][160 B], gate/up scales [1280][40] f16, down scales [2560][10] f16
+// DACAN blob: gate/up codes [1280][640 B], down codes [2560][160 B], gate/up scales [1280][40] f16, down scales [2560][10] f16
 template <bool HALF>
 /*
 DPCT1110: The total declared local variable size in device function
@@ -1891,7 +1891,7 @@ auto &sh = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[32]>(
     for (int64_t c = item_ct1.get_local_id(2); c < cols;
          c += item_ct1.get_local_range(2)) r[c] = s * r[c] * w[c];
 }
-// TAB (#280, STRATA_ROPE_TABLE=1): the angles from the session's float64 table.  The host launches <false> whenever
+// TAB (#280, DACAN_ROPE_TABLE=1): the angles from the session's float64 table.  The host launches <false> whenever
 // no table applies - the default - so the default kernel is 0.1.31's code exactly (the table read is not in it;
 // with it merely skipped at run time, the compiled default path changed its results).
 template <bool TAB>
@@ -1899,19 +1899,19 @@ __dpct_inline__ void
 rope_kernel(float *__restrict__ x, int64_t heads, int64_t dim, int64_t ld,
             int64_t pos0, float theta_scale, float freq_scale, float corr_low,
             float corr_high, float ext_factor, float mscale,
-            const int32_t *__restrict__ mtab, strata::kernels::RopeTab rt) {
+            const int32_t *__restrict__ mtab, dacan::kernels::RopeTab rt) {
     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
     const int64_t row = item_ct1.get_group(2); // t * heads + h
     const int pair = item_ct1.get_local_id(2); // 0..31
     const int64_t t = row / heads, h = row % heads;
     float* p = x + t * ld + h * dim;
     float c, s;
-    if (!(TAB && strata::kernels::rope_tab_cs(rt, strata::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
+    if (!(TAB && dacan::kernels::rope_tab_cs(rt, dacan::kernels::mrope_pos(mtab, (int) (pos0 + t), pair), pair, c,
                                               s))) {
         const float theta_extrap =
-            (float)strata::kernels::mrope_pos(mtab, (int)(pos0 + t), pair) *
+            (float)dacan::kernels::mrope_pos(mtab, (int)(pos0 + t), pair) *
             dpct::pow(theta_scale, (float)pair);
-        strata::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
+        dacan::kernels::rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale,
                                            pair, c, s);
     }
     const float a = p[pair], b = p[pair + 32];
@@ -1950,8 +1950,8 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
                  int64_t pos0, const int32_t *__restrict__ table,
                  int64_t page_size, uint16_t *k_pool, uint16_t *v_pool,
                  int8_t *k_q, int8_t *v_q, uint16_t *k_scale, uint16_t *v_scale,
-                 strata::kernels::KvHostPools host,
-                 strata::kernels::KvHostPools stage) {
+                 dacan::kernels::KvHostPools host,
+                 dacan::kernels::KvHostPools stage) {
     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
     const int64_t t = item_ct1.get_group(2);
     const int kvh = item_ct1.get_group(1), g = item_ct1.get_group(0) >> 1;
@@ -2057,7 +2057,7 @@ __dpct_inline__ void to_bf16_kernel(const float *__restrict__ x,
     }
 }
 
-// S23 (opt-in STRATA_HC_UPMIX=1, gfx11): the hyper-connection read's up projection with gr_mix_r as its epilogue.  The
+// S23 (opt-in DACAN_HC_UPMIX=1, gfx11): the hyper-connection read's up projection with gr_mix_r as its epilogue.  The
 // up GEMM's FP32 output `gated` (T x 10240: 671 MB per 16K chunk) is never written or read back: a block computes a
 // tile of 64 tokens x 64 columns for all 4 streams on the matrix cores (BF16 in, FP32 accumulate over K = 320; the
 // lo16 and w_up tiles staged in LDS), and each lane already holds the 4 streams' values of its (token, column) - the
@@ -2132,20 +2132,20 @@ __global__ void __launch_bounds__(256) gr_upmix_kernel(const uint16_t* __restric
 
 void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const int32_t* page_table, int64_t page_size,
                uint16_t* k_pool, uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
-               void* stream, const strata::kernels::KvHostPools* host, const strata::kernels::KvHostPools* stage) {
+               void* stream, const dacan::kernels::KvHostPools* host, const dacan::kernels::KvHostPools* stage) {
     if (T <= 0) return;
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
-                strata::kernels::KvHostPools
-                    host_host_strata_kernels_KvHostPools_ct11 =
-                        host ? *host : strata::kernels::KvHostPools{};
-                strata::kernels::KvHostPools
-                    stage_stage_strata_kernels_KvHostPools_ct12 =
-                        stage ? *stage : strata::kernels::KvHostPools{};
+                dacan::kernels::KvHostPools
+                    host_host_dacan_kernels_KvHostPools_ct11 =
+                        host ? *host : dacan::kernels::KvHostPools{};
+                dacan::kernels::KvHostPools
+                    stage_stage_dacan_kernels_KvHostPools_ct12 =
+                        stage ? *stage : dacan::kernels::KvHostPools{};
 
                 cgh.parallel_for<
                     dpct_kernel_name<class kv_append_kernel_850222>>(
@@ -2158,8 +2158,8 @@ void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const in
                             kv_append_kernel(
                                 K, V, pos0, page_table, page_size, k_pool,
                                 v_pool, k_q, v_q, k_scale, v_scale,
-                                host_host_strata_kernels_KvHostPools_ct11,
-                                stage_stage_strata_kernels_KvHostPools_ct12);
+                                host_host_dacan_kernels_KvHostPools_ct11,
+                                stage_stage_dacan_kernels_KvHostPools_ct12);
                         });
             });
     }
@@ -2183,7 +2183,7 @@ void to_f16(const float* x, uint16_t* y, int64_t n, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class to_f16_kernel_c8575f>>(
                 sycl::nd_range<3>(sycl::range(1, 1,
                                               (unsigned)((n + 255) / 256 < 4096
@@ -2203,7 +2203,7 @@ void round_f16(const float* x, float* y, int64_t n, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class round_f16_kernel_877aa1>>(
                 sycl::nd_range<3>(sycl::range(1, 1,
                                               (unsigned)((n + 255) / 256 < 4096
@@ -2223,7 +2223,7 @@ void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream, uint16_t* ylo
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class to_bf16_kernel_44d81a>>(
                 sycl::nd_range<3>(sycl::range(1, 1,
                                               (unsigned)((n + 255) / 256 < 4096
@@ -2244,7 +2244,7 @@ void gr_norm(const float* R, const float* w_norm, float eps, float* xn, uint16_t
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gr_norm_kernel_f38542>>(
                 sycl::nd_range<3>(sycl::range(1, 1, (unsigned)(T * HC)) *
                                       sycl::range(1, 1, 256),
@@ -2263,7 +2263,7 @@ void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint1
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto ldx_ldx_D_ct6 = ldx > 0 ? ldx : D;
 
@@ -2288,7 +2288,7 @@ void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float*
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gr_mix_r_kernel_a64dc1>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * N)) *
                                       sycl::range(1, 1, 256),
@@ -2307,7 +2307,7 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
         int dev = 0;
         cudaDeviceProp p;
         if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&p, dev) != cudaSuccess) return false;
-        return strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName);
+        return dacan::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName);
     }();
     if (!gfx11 || T <= 0) return false;
     gr_upmix_kernel<<<dim3(N / UM_D, (unsigned) ((T + UM_T - 1) / UM_T)), 256, 0, (cudaStream_t) stream>>>(
@@ -2326,7 +2326,7 @@ void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_l
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto ldx_ldx_D_ct9 = ldx > 0 ? ldx : D;
 
@@ -2353,7 +2353,7 @@ void gr_write_cvec_norm_rs(float* R, const float* bo, const float* inj, int64_t 
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto ldx_ldx_D_ct13 = ldx > 0 ? ldx : D;
 
@@ -2379,7 +2379,7 @@ void gr_silu(const float* lo, uint16_t* lo16, int64_t T, void* stream, uint16_t*
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto T_LR_ct3 = T * LR;
 
@@ -2400,7 +2400,7 @@ void gr_mix(const float* xn, const float* gated, float* mixed, uint16_t* mixed16
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gr_mix_kernel_d9dd98>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * N)) *
                                       sycl::range(1, 1, 256),
@@ -2417,7 +2417,7 @@ void gr_write(float* R, const float* bo, const float* inj, int64_t inj_ld, int64
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gr_write_kernel_b96cec>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * D)) *
                                       sycl::range(1, 1, 256),
@@ -2433,7 +2433,7 @@ void gr_broadcast(const float* e, float* R, int64_t T, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gr_broadcast_kernel_3dedc6>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * D)) *
                                       sycl::range(1, 1, 256),
@@ -2449,7 +2449,7 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gdn_gates_kernel_e66d35>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * HV)) *
                                       sycl::range(1, 1, 256),
@@ -2461,12 +2461,12 @@ void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate
     check("gdn_gates");
 }
 void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, int64_t T, float eps, void* stream) {
-    static const bool serial = std::getenv("STRATA_GDN_CONV_SERIAL") != nullptr;   // the old walk (A/B)
+    static const bool serial = std::getenv("DACAN_GDN_CONV_SERIAL") != nullptr;   // the old walk (A/B)
     if (serial || T <= CONV_TILE) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gdn_conv_kernel_df787b>>(
                 sycl::nd_range<3>(sycl::range(1, 1, C / 128) *
                                       sycl::range(1, 1, 128),
@@ -2475,13 +2475,13 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
                     gdn_conv_kernel(history, qkv, conv_w, h, T);
                 });
     } else {
-        static const bool fused = [] { const char* v = std::getenv("STRATA_GDN_CONVL2"); return v && std::atoi(v) != 0; }();
+        static const bool fused = [] { const char* v = std::getenv("DACAN_GDN_CONVL2"); return v && std::atoi(v) != 0; }();
         if (fused) {
             {
                 auto exp_props = sycl::ext::oneapi::experimental::properties{
                     sycl::ext::oneapi::experimental::use_root_sync};
 
-                strata::q_of(stream)
+                dacan::q_of(stream)
                     ->parallel_for<
                         dpct_kernel_name<class gdn_conv_l2_kernel_8e7204>>(
                         sycl::nd_range<3>(
@@ -2501,7 +2501,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
                 auto exp_props = sycl::ext::oneapi::experimental::properties{
                     sycl::ext::oneapi::experimental::use_root_sync};
 
-                strata::q_of(stream)
+                dacan::q_of(stream)
                     ->parallel_for<
                         dpct_kernel_name<class gdn_conv_hist_kernel_e391a1>>(
                         sycl::nd_range<3>(sycl::range(1, 1, C / 128) *
@@ -2518,7 +2518,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_conv_tiled_kernel_532f01>>(
                     sycl::nd_range<3>(
@@ -2535,7 +2535,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_conv_hist_kernel_e391a2>>(
                     sycl::nd_range<3>(sycl::range(1, 1, C / 128) *
@@ -2550,7 +2550,7 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gdn_l2_kernel_d82250>>(
                 sycl::nd_range<3>(sycl::range(1, (unsigned)T, 2 * HK) *
                                       sycl::range(1, 1, S),
@@ -2589,14 +2589,14 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
     }
     if (variant == 1) {
         if (T > 0) {
-            static const int pp = [] { const char* v = std::getenv("STRATA_GDN_PP"); return v ? std::atoi(v) : 0; }();
+            static const int pp = [] { const char* v = std::getenv("DACAN_GDN_PP"); return v ? std::atoi(v) : 0; }();
             if (pp == 2)
                 gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else if (pp)
                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else
                 gdn_rec_quad_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
-            static const bool noy = [] { const char* v = std::getenv("STRATA_GDN_NOY"); return v && std::atoi(v) != 0; }();
+            static const bool noy = [] { const char* v = std::getenv("DACAN_GDN_NOY"); return v && std::atoi(v) != 0; }();
             if (noy)
                 gdn_out_norm_loop_kernel<false><<<(unsigned) std::min<int64_t>(T * HV, 4096), S, 0, (cudaStream_t) stream>>>(
                     z, gamma, eps, y, y16, T * HV, ld16);
@@ -2610,7 +2610,7 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
 #else
     (void) variant;   // the quad recurrence kernels are AMD-only
 #endif
-    static const bool serial = std::getenv("STRATA_GDN_REC_HEADS") != nullptr;   // the one-block-per-head kernel (A/B)
+    static const bool serial = std::getenv("DACAN_GDN_REC_HEADS") != nullptr;   // the one-block-per-head kernel (A/B)
     if (serial || T <= 0 || variant == 2) {
         /*
         DPCT1049: The work-group size passed to the SYCL kernel may exceed
@@ -2620,7 +2620,7 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gdn_rec_kernel_923fed>>(
                 sycl::nd_range<3>(sycl::range(1, 1, HV) * sycl::range(1, RG, S),
                                   sycl::range(1, RG, S)),
@@ -2631,14 +2631,14 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
                                        y16, T, ld16);
                     });
     } else {
-        static const bool pipe = [] { const char* v = std::getenv("STRATA_GDN_PIPELINE"); return v == nullptr || std::atoi(v) != 0; }();
+        static const bool pipe = [] { const char* v = std::getenv("DACAN_GDN_PIPELINE"); return v == nullptr || std::atoi(v) != 0; }();
 #if !defined(__HIPCC__)
         if (pipe && gdn_keyhead_ok())   // the value heads of a key head in one thread (same bits)
         {
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_rec_kh_kernel_c88399>>(
                     sycl::nd_range<3>(sycl::range(1, 1, HK * NCB) *
@@ -2654,7 +2654,7 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_rec_cols_pipe_kernel_c6cea3>>(
                     sycl::nd_range<3>(sycl::range(1, 1, HV * NCB) *
@@ -2667,7 +2667,7 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_rec_cols_kernel_496541>>(
                     sycl::nd_range<3>(sycl::range(1, 1, HV * NCB) *
@@ -2681,7 +2681,7 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class gdn_out_norm_kernel_43e92c>>(
                     sycl::nd_range<3>(sycl::range(1, HV, (unsigned)T) *
@@ -2699,10 +2699,10 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
 void gdn_recurrence(float* state, const float* h, const float* gate, const float* beta, const float* z,
                     const float* gamma, float eps, float* y, uint16_t* y16, int64_t T, void* stream, int64_t ld16) {
     // Aurora (S23): four lanes per column + the grid-stride norm, the same bits (tests/hip/gdn_rec_head.cpp);
-    // STRATA_GDN_HEAD=1 (on by default on gfx1151; off with STRATA_GDN_HEAD=0 or STRATA_GDN_REC_HEADS) takes them
-    // (AMD builds only; the arch defaults set STRATA_GDN_HEAD=1 on gfx1151 and leave other cards on the earlier kernels)
-    static const bool head = [] { const char* v = std::getenv("STRATA_GDN_HEAD"); return v != nullptr && std::atoi(v) != 0; }();
-    static const bool serial = std::getenv("STRATA_GDN_REC_HEADS") != nullptr;
+    // DACAN_GDN_HEAD=1 (on by default on gfx1151; off with DACAN_GDN_HEAD=0 or DACAN_GDN_REC_HEADS) takes them
+    // (AMD builds only; the arch defaults set DACAN_GDN_HEAD=1 on gfx1151 and leave other cards on the earlier kernels)
+    static const bool head = [] { const char* v = std::getenv("DACAN_GDN_HEAD"); return v != nullptr && std::atoi(v) != 0; }();
+    static const bool serial = std::getenv("DACAN_GDN_REC_HEADS") != nullptr;
     gdn_recurrence_variant(head && !serial ? 1 : 0, state, h, gate, beta, z, gamma, eps, y, y16, T, stream, ld16);
 }
 void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream) {
@@ -2711,7 +2711,7 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class route_kernel_ceb296,
                                             dpct_kernel_scalar<16>>>(
                 sycl::nd_range<3>(sycl::range(1, 1, (unsigned)((T + 7) / 8)) *
@@ -2727,7 +2727,7 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class route_kernel_4c3133,
                                             dpct_kernel_scalar<8>>>(
                 sycl::nd_range<3>(sycl::range(1, 1, (unsigned)((T + 7) / 8)) *
@@ -2739,7 +2739,7 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
                         route_kernel<8>(logits, ids, weights, T);
                     });
     } else
-        strata::kernels::router_top10(logits, (int) T, (int) n_expert, 10, ids, weights, stream);
+        dacan::kernels::router_top10(logits, (int) T, (int) n_expert, 10, ids, weights, stream);
     check("route");
 }
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
@@ -2747,7 +2747,7 @@ void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* s
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class blob_dequant_kernel_252bb1,
                                             dpct_kernel_scalar<false>>>(
                 sycl::nd_range<3>(
@@ -2765,7 +2765,7 @@ void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, voi
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class blob_dequant_kernel_1d812a,
                                             dpct_kernel_scalar<true>>>(
                 sycl::nd_range<3>(
@@ -2784,7 +2784,7 @@ void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream)
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class swiglu_il_kernel_98d495>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(n * 640)) *
                                       sycl::range(1, 1, 256),
@@ -2800,7 +2800,7 @@ void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void*
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class swiglu_pair_kernel_ab28da>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(n * 640)) *
                                       sycl::range(1, 1, 256),
@@ -2846,7 +2846,7 @@ void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class copy_f4_kernel_bb4110>>(
                 sycl::nd_range<3>(sycl::range(1, 1, (unsigned)b) *
                                       sycl::range(1, 1, 256),
@@ -2866,7 +2866,7 @@ void copy_i32(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class copy_i32_kernel_1c95ea>>(
                 sycl::nd_range<3>(
                     sycl::range(1, 1, (unsigned)(b < 256 ? b : 256)) *
@@ -2884,7 +2884,7 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class gather_rows16_kernel_d9d697>>(
                 sycl::nd_range<3>(
                     sycl::range(1, 1, blocks_for(n * (width / 8))) *
@@ -2898,13 +2898,13 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
 }
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
                  int64_t T, void* stream) {
-#ifndef STRATA_W_NO_COMB
+#ifndef DACAN_W_NO_COMB
     if (((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
         {
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
 
-            strata::q_of(stream)
+            dacan::q_of(stream)
                 ->parallel_for<
                     dpct_kernel_name<class moe_combine4_kernel_1c986f>>(
                     sycl::nd_range<3>(
@@ -2926,7 +2926,7 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const flo
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class moe_combine_kernel_60f865>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * N)) *
                                       sycl::range(1, 1, 256),
@@ -2943,7 +2943,7 @@ void rms_rows(float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, 
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class rms_rows_kernel_c88408>>(
                 sycl::nd_range<3>(sycl::range(1, 1, (unsigned)rows) *
                                       sycl::range(1, 1, 256),
@@ -2957,25 +2957,25 @@ void rms_rows(float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, 
     check("rms_rows");
 }
 void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t pos0,
-          const strata::kernels::RopeScaling& scaling, void* stream) {
+          const dacan::kernels::RopeScaling& scaling, void* stream) {
     // The engine validates the resolved config at startup with the same rule (generate.cpp), so this only
     // fires for a caller that bypassed it; the prompt path has no error return here, so it stops the process.
-    if (const char* why = strata::kernels::rope_scaling_invalid(scaling)) {
+    if (const char* why = dacan::kernels::rope_scaling_invalid(scaling)) {
         std::fprintf(stderr, "prefill rope: invalid rope scaling: %s\n", why);
         std::exit(1);
     }
     const float theta_scale = powf((float) scaling.freq_base, -2.0f / 64.0f);
-    const strata::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
-    const strata::kernels::RopeTab rt = strata::kernels::rope_table_for(scaling);
+    const dacan::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
+    const dacan::kernels::RopeTab rt = dacan::kernels::rope_table_for(scaling);
     if (rt.cos != nullptr)
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
-                auto strata_kernels_mrope_table_ct11 =
-                    strata::kernels::mrope_table();
+                auto dacan_kernels_mrope_table_ct11 =
+                    dacan::kernels::mrope_table();
 
                 cgh.parallel_for<dpct_kernel_name<class rope_kernel_4d58b9,
                                                   dpct_kernel_scalar<true>>>(
@@ -2986,17 +2986,17 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
                         rope_kernel<true>(x, heads, dim, ld, pos0, theta_scale,
                                           k.freq_scale, k.corr_low, k.corr_high,
                                           k.ext_factor, k.attn_factor,
-                                          strata_kernels_mrope_table_ct11, rt);
+                                          dacan_kernels_mrope_table_ct11, rt);
                     });
             });
     } else {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
-                auto strata_kernels_mrope_table_ct11 =
-                    strata::kernels::mrope_table();
+                auto dacan_kernels_mrope_table_ct11 =
+                    dacan::kernels::mrope_table();
 
                 cgh.parallel_for<dpct_kernel_name<class rope_kernel_4d58b9,
                                                   dpct_kernel_scalar<false>>>(
@@ -3007,7 +3007,7 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
                         rope_kernel<false>(
                             x, heads, dim, ld, pos0, theta_scale, k.freq_scale,
                             k.corr_low, k.corr_high, k.ext_factor,
-                            k.attn_factor, strata_kernels_mrope_table_ct11, rt);
+                            k.attn_factor, dacan_kernels_mrope_table_ct11, rt);
                     });
             });
     }
@@ -3018,7 +3018,7 @@ void split_q(const float* q_full, float* q, int64_t T, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->parallel_for<dpct_kernel_name<class split_q_kernel_83c16c>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * 24 * 256)) *
                                       sycl::range(1, 1, 256),
@@ -3034,7 +3034,7 @@ void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t 
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto ld16_ld16_ct4 = ld16 > 0 ? ld16 : 24 * 256;
 
@@ -3052,4 +3052,4 @@ void gate_attn(const float* attn, const float* q_full, uint16_t* out16, int64_t 
     check("gate_attn");
 }
 
-}  // namespace strata::prefill
+}  // namespace dacan::prefill

@@ -7,14 +7,14 @@
 #include <cstring>
 #include <vector>
 
-namespace strata::prefill::detail {
+namespace dacan::prefill::detail {
 
 inline bool mmq_resident_sort_flag(const char* value) {
     return value != nullptr && std::strcmp(value, "1") == 0;
 }
 
 inline bool mmq_resident_sort_requested() {
-    static const bool on = mmq_resident_sort_flag(std::getenv("STRATA_MMQ_RESIDENT_SORT_NE"));
+    static const bool on = mmq_resident_sort_flag(std::getenv("DACAN_MMQ_RESIDENT_SORT_NE"));
     return on;
 }
 
@@ -59,4 +59,4 @@ inline void mmq_resident_sort_rows(const int32_t* ids, int64_t routes, int32_t k
     }
 }
 
-}  // namespace strata::prefill::detail
+}  // namespace dacan::prefill::detail

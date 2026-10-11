@@ -9,8 +9,8 @@ setup.py's, unchanged.  What is replaced:
 
   - the GPU check: the Intel Arc is offered through setup's AMD path (the one that compiles locally and has no
     images), named and sized from sysfs;
-  - the engine step: the SYCL build (build-sycl-aot/strata, run in the strata-sycl-dev image by
-    sycl/serve/strata-sycl.sh; docs/INTEL.md) instead of a CUDA/HIP build;
+  - the engine step: the SYCL build (build-sycl-aot/dacan, run in the dacan-sycl-dev image by
+    sycl/serve/dacan-sycl.sh; docs/INTEL.md) instead of a CUDA/HIP build;
   - the RAM rule: the CUDA engine keeps every expert in RAM, the SYCL port streams them from the GGUF into VRAM
     (--stream-experts), so RAM only bounds the KV streaming;
   - the config: the container's paths, the SYCL flags, backend "sycl"; the run script starts
@@ -34,10 +34,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import setup as S  # noqa: E402
 
-SYCL_WRAPPER = ROOT / "sycl" / "serve" / "strata-sycl.sh"
-SYCL_IMAGE = "strata-sycl-dev"
+SYCL_WRAPPER = ROOT / "sycl" / "serve" / "dacan-sycl.sh"
+SYCL_IMAGE = "dacan-sycl-dev"
 SERVER = ROOT / "sycl" / "serve" / "server_intel.py"
-MOUNT = Path(os.environ.get("STRATA_SYCL_ROOT") or ROOT.parent)   # what strata-sycl.sh mounts at /work
+MOUNT = Path(os.environ.get("DACAN_SYCL_ROOT") or ROOT.parent)   # what dacan-sycl.sh mounts at /work
 
 # Battlemage / Alchemist PCI device ids -> (name, VRAM GB). lspci's database lags new cards (an Arc Pro B70 reads
 # "Intel Corporation Device [8086:e223]"), so the sysfs id is the reliable signal and the name table is ours.
@@ -49,7 +49,7 @@ INTEL_ARC = {"e223": ("Arc Pro B70", 32.0), "e221": ("Arc Pro B60", 24.0), "e211
 
 # Alchemist (DG2, the A-series) has no FP64 hardware and carries the driver's FP64 emulation. On i915 (the A750) a
 # single sycl::malloc_host past ~3 GiB also fails, so the experts load into a CPU-computed RAM arena instead of the
-# pinned mirror (--mmap-experts + STRATA_VERIFY_NO_HOST=0 - docs/INTEL.md, "Arc A750"). On xe (the A770) the mirror is
+# pinned mirror (--mmap-experts + DACAN_VERIFY_NO_HOST=0 - docs/INTEL.md, "Arc A750"). On xe (the A770) the mirror is
 # built in chunks past that limit and the A-series uses the ordinary streamed path; see to_sycl().
 ALCHEMIST_IDS = frozenset({"56a0", "56a1", "56a2", "56a5", "56a6", "5690"})
 
@@ -90,14 +90,14 @@ def sycl_engine():
     """The SYCL build: (binary, why-not)."""
     if S.WIN:
         return None, "the SYCL port runs on Linux only"
-    exe = next((b for b in (ROOT / "build-sycl-aot" / "strata", ROOT / "build-sycl" / "strata") if b.exists()), None)
+    exe = next((b for b in (ROOT / "build-sycl-aot" / "dacan", ROOT / "build-sycl" / "dacan") if b.exists()), None)
     if exe is None:
         return None, "it is not built (docs/INTEL.md, \"How to build it\": Docker, then sycl/tools/build.sh in the image)"
     return exe, None
 
 
 def sycl_path(path) -> str:
-    """A host path as the engine's container sees it: the folder above the Strata checkout (or STRATA_SYCL_ROOT) is
+    """A host path as the engine's container sees it: the folder above the DACAN checkout (or DACAN_SYCL_ROOT) is
     mounted at /work."""
     p, root = Path(path).resolve(), MOUNT.resolve()
     try:
@@ -140,7 +140,7 @@ def to_sycl(cfg: dict, exe: Path, ram: float, keep: dict, vram_gb: float = 0.0, 
 
     An Alchemist card (the A-series, i915 or xe) has no FP64 hardware, so its config carries the driver's FP64
     emulation (a kernel on the sampled path declares double). On i915 (the A750) the experts load into a RAM arena
-    and the CPU computes the ones the card does not hold (--ple-io ram, STRATA_VERIFY_NO_HOST=0 - docs/INTEL.md,
+    and the CPU computes the ones the card does not hold (--ple-io ram, DACAN_VERIFY_NO_HOST=0 - docs/INTEL.md,
     "Arc A750"). On xe (the A770) the experts are streamed into VRAM like any other Arc; the mirror is built in
     chunks so DG2's >3 GiB single pinned-host allocation limit is not hit, and the build passes
     -ze-opt-greater-than-4GB-buffer-required so the prompt path is correct past the cache's 4 GiB (docs/INTEL.md,
@@ -183,16 +183,16 @@ def to_sycl(cfg: dict, exe: Path, ram: float, keep: dict, vram_gb: float = 0.0, 
     if alchemist:
         if driver == "i915":
             # on i915 the CPU computes the misses and the GPU waits for them at every layer (NO_HOST=0). On xe the
-            # experts are streamed and the mirror is used, so strata-sycl.sh's NO_HOST=1 default stands.
-            env["STRATA_VERIFY_NO_HOST"] = "0"
+            # experts are streamed and the mirror is used, so dacan-sycl.sh's NO_HOST=1 default stands.
+            env["DACAN_VERIFY_NO_HOST"] = "0"
         # an Alchemist has no FP64 hardware: a kernel that declares double (one is on the sampled path) is refused at its
         # first launch - "'double' is not supported in ... device", the engine dies on the first request with a
         # temperature - unless the driver emulates it (docs/INTEL.md)
         env.update({"IGC_EnableDPEmulation": "1", "OverrideDefaultFP64Settings": "1", "NEOReadDebugKeys": "1"})
-    if exe != ROOT / "build-sycl-aot" / "strata":
-        env["STRATA_SYCL_BIN"] = exe.relative_to(ROOT).as_posix()
+    if exe != ROOT / "build-sycl-aot" / "dacan":
+        env["DACAN_SYCL_BIN"] = exe.relative_to(ROOT).as_posix()
     if MOUNT.resolve() != ROOT.parent.resolve():
-        env["STRATA_SYCL_ROOT"] = str(MOUNT)
+        env["DACAN_SYCL_ROOT"] = str(MOUNT)
     if env:
         out["env"] = env
     out.update(keep)
@@ -205,7 +205,7 @@ def install(argv) -> None:
         S.fail("no Intel Arc found (an xe or i915 card in /sys/class/drm)", "on an NVIDIA or AMD card, run ./setup.sh")
     exe, why = sycl_engine()
     if exe is None:
-        S.fail(f"Strata's SYCL engine cannot be used: {why}", "docs/INTEL.md: build it, then run this again")
+        S.fail(f"DACAN's SYCL engine cannot be used: {why}", "docs/INTEL.md: build it, then run this again")
     for name in ("gpus", "amd_gpus", "amd_problem", "hip_vision", "build_engine_hip", "hipblaslt_table", "ram_gb",
                  "write_run_script", "start", "say", "main"):
         if not callable(getattr(S, name, None)):
@@ -213,13 +213,13 @@ def install(argv) -> None:
 
     real_ram = S.ram_gb()
     keep = {}                                           # hand-set keys setup does not write: kept across a rerun
-    for p in ROOT.glob("strata-*.json"):
+    for p in ROOT.glob("dacan-*.json"):
         try:
             c = json.loads(p.read_text(encoding="utf-8-sig"))
             keep[p.name] = {k: c[k] for k in ("model_switcher", "sampling") if k in c}
         except (OSError, ValueError):
             pass
-    stub = Path(tempfile.mkdtemp(prefix="strata-sycl-"))  # setup reads the engine's BUILD.json; the SYCL build has none
+    stub = Path(tempfile.mkdtemp(prefix="dacan-sycl-"))  # setup reads the engine's BUILD.json; the SYCL build has none
     atexit.register(shutil.rmtree, stub, True)
     (stub / "BUILD.json").write_text(json.dumps({"version": sycl_version(), "source": "local", "lib_dirs": []}))
 
@@ -298,7 +298,7 @@ def install(argv) -> None:
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8-sig"))
         if cfg.get("backend") != "sycl":
             return start(cfg_path, *a, **k)
-        script = ROOT / f"run-{Path(cfg_path).stem[len('strata-'):]}.sh"
+        script = ROOT / f"run-{Path(cfg_path).stem[len('dacan-'):]}.sh"
         S.say(f"\nstarting {script.name} ...")
         os.execv("/bin/sh", ["/bin/sh", str(script)])
     S.start = start_sycl

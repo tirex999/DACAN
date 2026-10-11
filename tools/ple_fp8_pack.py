@@ -89,7 +89,7 @@ def main():
            kv_string("general.name", "PLE n-gram table, FP8 E4M3 as shipped"),
            kv_string("strata.ple.format", "f8_e4m3"),
            kv_f32("strata.ple.scale", scale),
-           kv_string("strata.ple.source", model.name)]
+           kv_string("dacan.ple.source", model.name)]
     head = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs)) + b"".join(kvs)
     head += gguf_string("per_layer_token_embd.weight") + struct.pack("<I", 2) + struct.pack("<QQ", dim, rows)
     head += struct.pack("<I", GGML_TYPE_I8) + struct.pack("<Q", 0)

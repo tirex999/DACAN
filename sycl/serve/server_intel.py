@@ -1,6 +1,6 @@
 """serve/server.py for an Intel Arc: the same server, with the Intel pieces added from outside.
 
-    python sycl/serve/server_intel.py --engine strata --config strata-<model>.json --port 8080 [...]
+    python sycl/serve/server_intel.py --engine dacan --config dacan-<model>.json --port 8080 [...]
 
 Every argument is serve/server.py's.  Nothing in serve/ is edited (the SYCL port keeps out of the shared files so
 upstream merges stay clean); this wrapper adds, at run time:
@@ -134,9 +134,9 @@ def install_switcher(argv):
 
 def install_logprobs():
     """`LP` lines next to their tokens, the request's `logprobs` to the engine, OpenAI's `logprobs` in the reply."""
-    Eng = S.StrataEngine
+    Eng = S.DacanEngine
 
-    def _pump(self):   # serve/server.py's StrataEngine._pump, plus: an LP line goes beside its token, not in the queue
+    def _pump(self):   # serve/server.py's DacanEngine._pump, plus: an LP line goes beside its token, not in the queue
         proc, lines = self.proc, self.lines
         slot_q = self.slot_q
         lp = self.__dict__.setdefault("lp_lines", collections.deque())
@@ -265,7 +265,7 @@ def install_narrator():
                 last = time.time()
                 print(text, flush=True)
 
-        say("weights", "[strata] starting the engine: reading the model's weights ...")
+        say("weights", "[dacan] starting the engine: reading the model's weights ...")
         pos = offset
         while not done.wait(0.5):
             try:
@@ -279,19 +279,19 @@ def install_narrator():
                 pos += cut
                 for line in chunk[:cut].decode("utf-8", "replace").splitlines():
                     if "PLE on" in line or "expert arena:" in line:
-                        say("arena", "[strata] streaming the experts from the model files into the GPU's memory "
+                        say("arena", "[dacan] streaming the experts from the model files into the GPU's memory "
                                      "(and a pinned RAM mirror for what does not fit); the first start takes a few minutes ...")
                     elif " loaded " in line and "GiB at" in line:
-                        say("loaded", "[strata] experts loaded: " + line.split(" loaded ", 1)[1].strip() +
+                        say("loaded", "[dacan] experts loaded: " + line.split(" loaded ", 1)[1].strip() +
                             f" ({time.time() - t0:.0f} s so far)")
                     elif "expert cache " in line and " slots, " in line and "auto" not in line:
                         n = line.split("expert cache ", 1)[1].split(";")[0].replace(" slots,", " experts,").strip()
-                        say("cache", f"[strata] filling the GPU's expert cache ({n}) ...")
+                        say("cache", f"[dacan] filling the GPU's expert cache ({n}) ...")
                     elif "session is up" in line:
-                        say("up", "[strata] almost ready ...")
+                        say("up", "[dacan] almost ready ...")
             if time.time() - last > heartbeat:
                 last = time.time()
-                print(f"[strata] still starting ({time.time() - t0:.0f} s) - please wait ...", flush=True)
+                print(f"[dacan] still starting ({time.time() - t0:.0f} s) - please wait ...", flush=True)
     S.narrate_start = narrate_start
 
 

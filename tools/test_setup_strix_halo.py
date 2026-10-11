@@ -90,9 +90,9 @@ class ExactArch(unittest.TestCase):
         self.assertFalse(setup.is_strix_halo({}))
 
     def test_matches_the_engines_header(self):
-        """include/strata/kernels/gfx_arch.hpp is the reference: gfx1151 has the WMMA kernels and the gfx1151 defaults;
+        """include/dacan/kernels/gfx_arch.hpp is the reference: gfx1151 has the WMMA kernels and the gfx1151 defaults;
         gfx1103 and gfx1152 are outside its list."""
-        hpp = (ROOT / "include/strata/kernels/gfx_arch.hpp").read_text(encoding="utf-8")
+        hpp = (ROOT / "include/dacan/kernels/gfx_arch.hpp").read_text(encoding="utf-8")
         wmma = re.search(r"gfx_arch_is_gfx11_wmma.*?\n}", hpp, re.S).group(0)
         listed = set(re.findall(r'"(gfx\d+)"', wmma))
         self.assertIn("gfx1151", listed)
@@ -397,7 +397,7 @@ class WindowsZip(unittest.TestCase):
         self.assertIn("no gfx1151 code", msg)
         self.assertIn("docs/STRIX_HALO.md", msg)
         self.assertIn("build_windows.bat", msg)
-        self.assertFalse((self.root / "engine" / "strata-windows-x64-hip.zip").exists())   # dropped
+        self.assertFalse((self.root / "engine" / "dacan-windows-x64-hip.zip").exists())   # dropped
         self.assertFalse((self.root / "engine" / setup.EXE).exists())                      # nothing installed
 
     def test_zip_with_gfx1151_is_installed(self):
@@ -414,7 +414,7 @@ class WindowsZip(unittest.TestCase):
 
     def test_windows_build_script_lists_gfx1151(self):
         bat = (ROOT / "tools/hip/build_windows.bat").read_text(encoding="utf-8")
-        m = re.search(r'if not defined STRATA_HIP_ARCHS set "STRATA_HIP_ARCHS=([^"]+)"', bat)
+        m = re.search(r'if not defined DACAN_HIP_ARCHS set "DACAN_HIP_ARCHS=([^"]+)"', bat)
         self.assertIn("gfx1151", m.group(1).split(";"))
         self.assertTrue({"gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030"} <= set(m.group(1).split(";")))
 
@@ -485,7 +485,7 @@ class IgpuTextIsArchExact(unittest.TestCase):
             with mock.patch.object(setup, "WIN", win):
                 text = chr(10).join(setup.igpu_notes(self.gpu("gfx1103", "AMD Radeon 780M Graphics"), 61.0))
             self.assertIn("gfx1103", text)
-            self.assertIn("STRATA_EXPERIMENTAL_GFX1103=1", text)
+            self.assertIn("DACAN_EXPERIMENTAL_GFX1103=1", text)
             for bad in ("gfx1151", "Ryzen AI Max", "STRIX_HALO", "Recommended model"):
                 self.assertNotIn(bad, text)
             self.assertNotIn("Strix Halo (gfx1151", text)

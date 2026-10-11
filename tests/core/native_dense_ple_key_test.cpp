@@ -10,8 +10,8 @@
 // Synthetic files at small dimensions; needs a CUDA device for the arena (exits 77 without one).
 #include "gguf_fixture.hpp"
 
-#include "strata/core/native_dense.hpp"
-#include "strata/core/weights.hpp"
+#include "dacan/core/native_dense.hpp"
+#include "dacan/core/weights.hpp"
 
 #include <cuda_runtime.h>
 
@@ -24,8 +24,8 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using strata::core::NativeDense;
-using strata::core::WeightTable;
+using dacan::core::NativeDense;
+using dacan::core::WeightTable;
 
 namespace {
 int g_fail = 0;

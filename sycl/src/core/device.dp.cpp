@@ -2,13 +2,13 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/core/device.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/core/device.hpp"
 
 #include <cstdio>
 #include <cstring>
 
-namespace strata::core {
+namespace dacan::core {
 
 namespace {
 
@@ -42,9 +42,9 @@ __dpct_inline__ void poison_kernel(float *p, uint64_t n_floats) {
     if (i < n_floats) p[i] = sycl::bit_cast<float>(0x7fc00000);
 }
 
-#if defined(STRATA_USE_HIP)
-#if !defined(STRATA_HIP_ARCHS)
-#error "STRATA_HIP_ARCHS (the compiled HIP architectures) is set by cmake/hip_backend.cmake"
+#if defined(DACAN_USE_HIP)
+#if !defined(DACAN_HIP_ARCHS)
+#error "DACAN_HIP_ARCHS (the compiled HIP architectures) is set by cmake/hip_backend.cmake"
 #endif
 // "gfx1201:sramecc-:xnack-" -> "gfx1201"
 std::string base_arch(const char* gcn_arch_name) {
@@ -55,7 +55,7 @@ std::string base_arch(const char* gcn_arch_name) {
 }
 
 bool compiled_for(const std::string& arch) {
-    const std::string list = STRATA_HIP_ARCHS;
+    const std::string list = DACAN_HIP_ARCHS;
     size_t a = 0;
     while (a <= list.size()) {
         size_t b = list.find(',', a);
@@ -70,12 +70,12 @@ std::string arch_problem(const cudaDeviceProp& p, int ordinal) {
     const std::string arch = base_arch(p.gcnArchName);
     const std::string card = "GPU " + std::to_string(ordinal) + " (" + p.name + ", " + arch + ")";
     if (!compiled_for(arch)) {
-        return card + " is not an architecture this Strata engine was compiled for (" + STRATA_HIP_ARCHS +
+        return card + " is not an architecture this DACAN engine was compiled for (" + DACAN_HIP_ARCHS +
                "); compile it for this card (./setup.sh --backend hip, or -DCMAKE_HIP_ARCHITECTURES=" + arch +
                ", docs/AMD_HIP.md) or choose another GPU with HIP_VISIBLE_DEVICES";
     }
     if (p.warpSize != 32) {
-        return card + " runs wave" + std::to_string(p.warpSize) + "; Strata's HIP kernels need wave32";
+        return card + " runs wave" + std::to_string(p.warpSize) + "; DACAN's HIP kernels need wave32";
     }
     return "";
 }
@@ -84,8 +84,8 @@ std::string arch_problem(const cudaDeviceProp& p, int ordinal) {
 }  // namespace
 
 const char* compiled_gpu_archs() {
-#if defined(STRATA_USE_HIP)
-    return STRATA_HIP_ARCHS;
+#if defined(DACAN_USE_HIP)
+    return DACAN_HIP_ARCHS;
 #else
     return "";
 #endif
@@ -120,7 +120,7 @@ bool device_summary(int ordinal, std::string &name, std::string &detail) try {
         return false;
     }
     char buf[160];
-#if defined(STRATA_USE_HIP)
+#if defined(DACAN_USE_HIP)
     std::snprintf(buf, sizeof(buf), "arch %s, %.1f GiB, wave%d", base_arch(p.gcnArchName).c_str(),
                   (double) p.totalGlobalMem / (1024.0 * 1024 * 1024), p.warpSize);
 #else
@@ -142,10 +142,10 @@ catch (sycl::exception const &exc) {
   std::exit(1);
 }
 
-}  // namespace strata::core
+}  // namespace dacan::core
 
-#if defined(STRATA_USE_HIP) && defined(_WIN32)
-// The free VRAM figure on Windows HIP (include/strata/hip_compat/cuda_runtime.h maps cudaMemGetInfo here).
+#if defined(DACAN_USE_HIP) && defined(_WIN32)
+// The free VRAM figure on Windows HIP (include/dacan/hip_compat/cuda_runtime.h maps cudaMemGetInfo here).
 //
 // hipMemGetInfo (ROCclr's PAL backend, Device::globalFreeMemory) is the card's size minus this process's own
 // allocations: it asks Windows for this process's usage only, never for what the desktop and other programs hold.
@@ -170,7 +170,7 @@ catch (sycl::exception const &exc) {
 #include <cstdlib>
 #include <mutex>
 
-namespace strata::hip_compat {
+namespace dacan::hip_compat {
 namespace {
 IDXGIAdapter3* budget_adapter(int device) {
     constexpr int kMaxDevices = 16;
@@ -212,10 +212,10 @@ static hipError_t first_mem_get_info(size_t* free_bytes, size_t* total_bytes) {
     hipError_t e = hipMemGetInfo(free_bytes, total_bytes);
     if (e == hipErrorInvalidValue && !retried.exchange(true)) {
         (void) hipGetLastError();
-        std::fprintf(stderr, "strata: hipMemGetInfo failed (%s); retrying once after 250 ms\n", hipGetErrorString(e));
+        std::fprintf(stderr, "dacan: hipMemGetInfo failed (%s); retrying once after 250 ms\n", hipGetErrorString(e));
         Sleep(250);
         e = hipMemGetInfo(free_bytes, total_bytes);
-        std::fprintf(stderr, "strata: hipMemGetInfo retry: %s\n", e == hipSuccess ? "ok" : hipGetErrorString(e));
+        std::fprintf(stderr, "dacan: hipMemGetInfo retry: %s\n", e == hipSuccess ? "ok" : hipGetErrorString(e));
     }
     return e;
 }
@@ -224,7 +224,7 @@ hipError_t mem_get_info(size_t* free_bytes, size_t* total_bytes) {
     if (free_bytes == nullptr || total_bytes == nullptr) return hipMemGetInfo(free_bytes, total_bytes);
     const hipError_t e = first_mem_get_info(free_bytes, total_bytes);
     static const bool off = [] {
-        const char* v = std::getenv("STRATA_WDDM_BUDGET");
+        const char* v = std::getenv("DACAN_WDDM_BUDGET");
         return v != nullptr && std::atoi(v) == 0;
     }();
     if (e != hipSuccess || off || free_bytes == nullptr || total_bytes == nullptr) return e;
@@ -241,20 +241,20 @@ hipError_t mem_get_info(size_t* free_bytes, size_t* total_bytes) {
     const size_t withheld = *total_bytes - (size_t) local.Budget;   // the desktop's and other programs' share
     static std::atomic<bool> said{false};
     if (!said.exchange(true)) {
-        std::fprintf(stderr, "strata: Windows budgets %llu of this card's %llu MiB for this process; free VRAM is "
-                             "counted within that (STRATA_WDDM_BUDGET=0: off)\n",
+        std::fprintf(stderr, "dacan: Windows budgets %llu of this card's %llu MiB for this process; free VRAM is "
+                             "counted within that (DACAN_WDDM_BUDGET=0: off)\n",
                      (unsigned long long) (local.Budget >> 20), (unsigned long long) (*total_bytes >> 20));
     }
     *free_bytes = *free_bytes > withheld ? *free_bytes - withheld : 0;
     return e;
 }
-}  // namespace strata::hip_compat
+}  // namespace dacan::hip_compat
 #endif
 
-namespace strata::core {
+namespace dacan::core {
 
 std::string gpu_arch_problem(int ordinal) {
-#if defined(STRATA_USE_HIP)
+#if defined(DACAN_USE_HIP)
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || ordinal < 0 || ordinal >= count) {
         cudaGetLastError();
@@ -273,8 +273,8 @@ std::string gpu_arch_problem(int ordinal) {
 }
 
 std::string device_code_error() try {
-#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
-    return "";   // gpu_arch_problem() checks the HIP architectures against STRATA_HIP_ARCHS, before this point
+#if defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)
+    return "";   // gpu_arch_problem() checks the HIP architectures against DACAN_HIP_ARCHS, before this point
 #else
     // every .cu of the engine is compiled for the same CMAKE_CUDA_ARCHITECTURES, so this kernel stands for all
     dpct::kernel_function_info a{};
@@ -303,10 +303,10 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(DPCT_CHECK_ERROR(count = dpct::device_count()), "cudaGetDeviceCount");
     if (count == 0) {
-#if defined(STRATA_USE_HIP)
-        throw CudaError(std::string("no HIP device is present; this engine was compiled for ") + STRATA_HIP_ARCHS, -1);
+#if defined(DACAN_USE_HIP)
+        throw CudaError(std::string("no HIP device is present; this engine was compiled for ") + DACAN_HIP_ARCHS, -1);
 #else
-        throw CudaError("no CUDA device is present; Strata needs an NVIDIA GPU (RTX 20 series or newer)", -1);
+        throw CudaError("no CUDA device is present; DACAN needs an NVIDIA GPU (RTX 20 series or newer)", -1);
 #endif
     }
     if (ordinal < 0 || ordinal >= count) {
@@ -370,8 +370,8 @@ DeviceInfo device_info(int ordinal) {
     // supported arch is enforced by CMake; RUNNING on an older card is caught here, because a binary can be carried
     // to a machine with an older card and would otherwise silently take whatever path the driver chose.  The HIP
     // backend checks the card against the architectures the binary was compiled for (and wave32).
-#if defined(STRATA_HIP_GFX906)
-    // AMD gfx906 (the STRATA_HIP_GFX906 compat build, not STRATA_USE_HIP): the build targets one gfx arch
+#if defined(DACAN_HIP_GFX906)
+    // AMD gfx906 (the DACAN_HIP_GFX906 compat build, not DACAN_USE_HIP): the build targets one gfx arch
     // (CMAKE_HIP_ARCHITECTURES, wave64); a card of another arch fails at the first kernel launch with
     // hipErrorInvalidDeviceFunction.  gcnArchName says which it is.
     {
@@ -380,13 +380,13 @@ DeviceInfo device_info(int ordinal) {
         d.arch = arch;
     }
     if (p.gcnArchName[0] != 0) d.name += std::string(" (") + p.gcnArchName + ")";
-#elif defined(STRATA_USE_HIP)
+#elif defined(DACAN_USE_HIP)
     d.arch = base_arch(p.gcnArchName);
     if (const std::string why = arch_problem(p, ordinal); !why.empty()) throw CudaError(why, -1);
 #else
-    // #236: the experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON: Pascal sm_60, Volta sm_70) runs on the cards it
+    // #236: the experimental build (-DDACAN_EXPERIMENTAL_SM60=ON: Pascal sm_60, Volta sm_70) runs on the cards it
     // was built for - refusing them below 7.5 there made the flag useless; the release engine keeps 7.5
-#if defined(STRATA_EXPERIMENTAL_SM60)
+#if defined(DACAN_EXPERIMENTAL_SM60)
     constexpr int kMinCc = 60;
     const char* const kNeed = "6.0 or newer (this is the experimental Pascal / Volta build)";
 #else
@@ -395,7 +395,7 @@ DeviceInfo device_info(int ordinal) {
 #endif
     if (d.cc_major * 10 + d.cc_minor < kMinCc) {
         throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) +
-                            "." + std::to_string(d.cc_minor) + "; Strata needs compute capability " + kNeed,
+                            "." + std::to_string(d.cc_minor) + "; DACAN needs compute capability " + kNeed,
                         -1);
     }
 #endif
@@ -412,7 +412,7 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
     check(DPCT_CHECK_ERROR(dpct::select_device(ordinal)), "cudaSetDevice");
     // One allocation for the whole region.  cudaMalloc of a large block is the thing that can fail late, so it
     // happens once, here, before anything depends on it.
-    check(DPCT_CHECK_ERROR(base_ = (void *)strata::malloc_device_guarded(
+    check(DPCT_CHECK_ERROR(base_ = (void *)dacan::malloc_device_guarded(
                                (size_t)bytes, dpct::get_in_order_queue())),
           "cudaMalloc");
     if (poison_) {
@@ -482,4 +482,4 @@ void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {
     return (char*) base_ + start;
 }
 
-}  // namespace strata::core
+}  // namespace dacan::core

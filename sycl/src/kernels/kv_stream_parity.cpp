@@ -13,11 +13,11 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/kernels/kv_q4.hpp"
-#include "strata/kernels/kv_q8.hpp"
-#include "strata/kernels/kv_stream.hpp"
-#include "strata/kernels/qsa.hpp"
-#include "strata/kernels/qsa_decode_attn.hpp"
+#include "dacan/kernels/kv_q4.hpp"
+#include "dacan/kernels/kv_q8.hpp"
+#include "dacan/kernels/kv_stream.hpp"
+#include "dacan/kernels/qsa.hpp"
+#include "dacan/kernels/qsa_decode_attn.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -27,7 +27,7 @@
 #include <set>
 #include <vector>
 
-namespace k = strata::kernels;
+namespace k = dacan::kernels;
 
 namespace {
 int g_fail = 0;

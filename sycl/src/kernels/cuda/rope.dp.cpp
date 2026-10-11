@@ -28,15 +28,15 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/kernels/rope.hpp"
-#include "strata/kernels/mrope.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/kernels/rope.hpp"
+#include "dacan/kernels/mrope.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 
 namespace {
 // The process's rope config (rope_scaling.hpp).  One writer - the engine's startup thread, before
@@ -137,7 +137,7 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        strata::q_of(stream)
+        dacan::q_of(stream)
             ->submit([&](sycl::handler &cgh) {
                 auto mrope_table_ct8 = mrope_table();
 
@@ -162,4 +162,4 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
     if (stream == nullptr) dpct::get_current_device().queues_wait_and_throw();
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

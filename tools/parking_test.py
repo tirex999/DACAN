@@ -3,7 +3,7 @@
 live (reference engine: A, then the follow-up) or came back from the parking cache (second engine: A, then B, which
 parks A, then the follow-up).  Greedy; run with --extra "--pcie-frac 0 --adapt-every 1000000" for exactness.
 
-  python3 tools/parking_test.py --exe engine/strata --config strata-<model>.json \
+  python3 tools/parking_test.py --exe engine/dacan --config dacan-<model>.json \
       --extra "--layer-split 12,24,36 --conversation-cache-mib 8192 --conversation-cache-slots 4 --pcie-frac 0"
 """
 import argparse, json, re, sys, time
@@ -34,8 +34,8 @@ def gen(eng, out, ids, n):
 
 
 def run(a, cfg, tok, with_b):
-    # STRATA_SNAPSHOT_VERIFY: the engine reads the restored draft ring back (on the GPU that holds it) after a restore
-    eng = Engine(a.exe, cfg, 0, {"STRATA_IQ_MT_MIN": "1", "STRATA_SNAPSHOT_VERIFY": "1"}, a.extra.split())
+    # DACAN_SNAPSHOT_VERIFY: the engine reads the restored draft ring back (on the GPU that holds it) after a restore
+    eng = Engine(a.exe, cfg, 0, {"DACAN_IQ_MT_MIN": "1", "DACAN_SNAPSHOT_VERIFY": "1"}, a.extra.split())
     out = eng.lines()
     pa = tok.encode(chat(DOC * a.repeat + "\nSummarize this text in five sentences."), parse_special=True)
     ans, _ = gen(eng, out, pa, a.max_new)

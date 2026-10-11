@@ -1,5 +1,5 @@
 @echo off
-title Strata IQ2_XS (default)
-cd /d "D:\AI\Strata\Strata-main\Strata-main"
-"D:\AI\Strata\Strata-main\Strata-main\.venv\Scripts\python.exe" "D:\AI\Strata\Strata-main\Strata-main\serve\server.py" "--engine" "strata" "--config" "D:\AI\Strata\Strata-main\Strata-main\strata-iq2_xs.json" "--port" "8080" "--open"
+title DACAN IQ2_XS (default)
+cd /d "D:\AI\DACAN\DACAN-main\DACAN-main"
+"D:\AI\DACAN\DACAN-main\DACAN-main\.venv\Scripts\python.exe" "D:\AI\DACAN\DACAN-main\DACAN-main\serve\server.py" "--engine" "dacan" "--config" "D:\AI\DACAN\DACAN-main\DACAN-main\dacan-iq2_xs.json" "--port" "8080" "--open"
 if errorlevel 1 pause

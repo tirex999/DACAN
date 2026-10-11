@@ -1,7 +1,7 @@
-# How does Strata work?
+# How does DACAN work?
 
 Models like Qwen3.8-Flash-Next normally run on servers with hundreds of gigabytes of graphics memory. Your graphics
-card has 12-24 GB. Strata makes it fit by **sharing the work across your whole PC** - the same idea as a kitchen, where
+card has 12-24 GB. DACAN makes it fit by **sharing the work across your whole PC** - the same idea as a kitchen, where
 the things you use all the time stay on the counter and the rest waits in the pantry. Back to the
 [README](../README.md#how-does-it-work).
 
@@ -49,13 +49,13 @@ This works the same on NVIDIA (CUDA) and AMD (HIP) cards: the same engine, compi
 
 **Long texts are read in big pieces** (up to 8,192 tokens - pieces of words - at a time), which is why a long
 document or code base is read at over 1,000 tokens per second. The experts of the next layer stream to the GPU over
-PCIe while the current layer's attention runs. After the first message, Strata keeps the conversation and reads only
+PCIe while the current layer's attention runs. After the first message, DACAN keeps the conversation and reads only
 what is new, so follow-ups start in seconds.
 
 ## More
 
 The [details](DETAILS.md#how-it-works) explain every part and its numbers, and the
-[paper](paper/Strata-Paper.pdf) tells the whole story, with the measurements behind it.
+[paper](paper/DACAN-Paper.pdf) tells the whole story, with the measurements behind it.
 
 ## Credits
 
@@ -63,7 +63,7 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF);
   [Swift 1.5](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) by UkisAI; the experimental
   [UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) by Unsloth (its support follows
-  [eddoursul/Strata](https://github.com/eddoursul/Strata)). Their licenses apply to the model files.
+  [eddoursul/DACAN](https://github.com/eddoursul/DACAN)). Their licenses apply to the model files.
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
@@ -71,7 +71,7 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 
 ## License
 
-Strata is open source under the [MIT License](../LICENSE). A few parts carry their own licenses: `third_party/ggml`
+DACAN is open source under the [MIT License](../LICENSE). A few parts carry their own licenses: `third_party/ggml`
 (MIT, llama.cpp / ggml), the web app's font (SIL Open Font License 1.1) and the experimental speed projection's
 vector in `data/experimental-speed-projection` (Qwen Community License 1.0, from the model's activations). The
 models are not part of this repository; each model's own license applies to its files.

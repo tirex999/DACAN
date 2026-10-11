@@ -6,12 +6,12 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/kernels/s2_gemv.hpp"
+#include "dacan/kernels/s2_gemv.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
 constexpr int QK = 64;
@@ -82,4 +82,4 @@ catch (sycl::exception const &exc) {
   std::exit(1);
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

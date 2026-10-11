@@ -2,7 +2,7 @@
 // NVFP4 x Q8_0 dot, bit for bit, for 1..8 tokens and the model's two row lengths (n_embd 2560, n_ff 640); then the
 // speed of both on one core, over one expert's gate+up rows (the pool's inner loop).
 //     build/nvfp4_parity [rows]       run it on one core: taskset -c N
-#include "strata/kernels/cpu/nvfp4_avx512.hpp"
+#include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 
 #include "ggml.h"
 #include "ggml-cpu.h"
@@ -15,7 +15,7 @@
 #include <random>
 #include <vector>
 
-using namespace strata::kernels::cpu;
+using namespace dacan::kernels::cpu;
 
 int main(int argc, char** argv) {
     const int rows = argc > 1 ? std::atoi(argv[1]) : 64;

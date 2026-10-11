@@ -20,7 +20,7 @@ import calibrate as CAL  # noqa: E402
 
 
 class FakeEngine:
-    """Speed = f(pcie_frac, spec_min_p, workers): the GEN line's tune keys arrive as `strata_tune`."""
+    """Speed = f(pcie_frac, spec_min_p, workers): the GEN line's tune keys arrive as `dacan_tune`."""
 
     def __init__(self, args, speed, info_workers=6, starts=None, adapt=None):
         self.args = list(args)
@@ -35,7 +35,7 @@ class FakeEngine:
             starts.append(list(args))
 
     def generate(self, ids, max_new, sampling, cancel):
-        tune = sampling.get("strata_tune") or {}
+        tune = sampling.get("dacan_tune") or {}
         rate = self.speed(tune.get("pcie_frac", 0.55), tune.get("spec_min_p", self.info["spec_min_p"]), self.workers)
         rate *= self.adapt_bonus
         for _ in range(max_new):
@@ -160,7 +160,7 @@ class Calibrate(unittest.TestCase):
             CAL.measure = lambda args, ids_list, start_engine, say=print, extra=(): seen.append(args) or {}
             fake = type("ST", (), {"Tokenizer": lambda *a: type("T", (), {"encode": lambda s, t, **k: [0]})()})
             try:
-                with mock.patch.dict(sys.modules, {"strata_tokenizer": fake}):
+                with mock.patch.dict(sys.modules, {"dacan_tokenizer": fake}):
                     CAL.run({"tokenizer": d, "args": list(BASE), "gpu": [0]}, start_engine=lambda a: None)
             finally:
                 CAL.measure = saved
@@ -168,13 +168,13 @@ class Calibrate(unittest.TestCase):
 
     def test_engine_error(self):
         with tempfile.TemporaryDirectory() as d:
-            log = Path(d) / "strata-x.log"
-            log.write_text("strata generate: an old error\n", encoding="utf-8")
+            log = Path(d) / "dacan-x.log"
+            log.write_text("dacan generate: an old error\n", encoding="utf-8")
             since = log.stat().st_size
             with open(log, "a", encoding="utf-8") as f:
-                f.write("loading ...\nstrata generate: --expert-cache-remote with a layer split needs a GPU that runs "
+                f.write("loading ...\ndacan generate: --expert-cache-remote with a layer split needs a GPU that runs "
                         "no stage (2 visible, 2 used by the split)\n\n")
-            self.assertEqual(CAL.engine_error(str(log), since), "strata generate: --expert-cache-remote with a layer "
+            self.assertEqual(CAL.engine_error(str(log), since), "dacan generate: --expert-cache-remote with a layer "
                              "split needs a GPU that runs no stage (2 visible, 2 used by the split)")
             with open(log, "a", encoding="utf-8") as f:
                 f.write("Segmentation fault\n")
@@ -221,7 +221,7 @@ class SetupIntegration(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_calibrate_config_writes_and_remembers(self):
-        cfg_path = Path(self.tmp.name) / "strata-q2_0.json"
+        cfg_path = Path(self.tmp.name) / "dacan-q2_0.json"
         cfg = {"exe": "x", "args": list(BASE), "model_name": "qwen3.8-flash-next-q2_0"}
         cfg_path.write_text(json.dumps(cfg))
         CAL.run = lambda c, say=print, start_engine=None: {"settings": {"--pcie-frac": "0.20"}, "report": {"tok_s": 61.2}}
@@ -237,7 +237,7 @@ class SetupIntegration(unittest.TestCase):
         self.assertIsNone(self.S.saved_calibration(other))
 
     def test_failed_calibration_keeps_defaults(self):
-        cfg_path = Path(self.tmp.name) / "strata-q2_0.json"
+        cfg_path = Path(self.tmp.name) / "dacan-q2_0.json"
         cfg_path.write_text(json.dumps({"exe": "x", "args": list(BASE), "model_name": "m"}))
 
         def boom(*a, **k):
@@ -251,20 +251,20 @@ class SetupIntegration(unittest.TestCase):
         # #447: the engine's last error line is printed, and the --calibrate run repeats the failure before it starts
         import contextlib
         import io
-        log = Path(self.tmp.name) / "strata-q2_0.log"
-        log.write_text("strata generate: an error of an earlier start\n", encoding="utf-8")
-        cfg_path = Path(self.tmp.name) / "strata-q2_0.json"
+        log = Path(self.tmp.name) / "dacan-q2_0.log"
+        log.write_text("dacan generate: an error of an earlier start\n", encoding="utf-8")
+        cfg_path = Path(self.tmp.name) / "dacan-q2_0.json"
         cfg_path.write_text(json.dumps({"exe": "x", "args": list(BASE), "model_name": "m", "log": str(log)}))
 
         def boom(*a, **k):
             with open(log, "a", encoding="utf-8") as f:
-                f.write("strata generate: --expert-cache-remote with a layer split needs a GPU that runs no stage\n")
+                f.write("dacan generate: --expert-cache-remote with a layer split needs a GPU that runs no stage\n")
             raise RuntimeError(f"the engine exited before it was ready (see {log})")
         CAL.run = boom
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertFalse(self.S.calibrate_config(cfg_path))
-        self.assertIn("the engine said: strata generate: --expert-cache-remote with a layer split", out.getvalue())
+        self.assertIn("the engine said: dacan generate: --expert-cache-remote with a layer split", out.getvalue())
         self.assertNotIn("an earlier start", out.getvalue())
         out = io.StringIO()
         with mock.patch.object(self.S, "ROOT", Path(self.tmp.name)), \

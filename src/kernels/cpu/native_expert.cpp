@@ -1,14 +1,14 @@
 // src/kernels/cpu/native_expert.cpp - plan v0.3 P6: native (GGUF-form) experts on the CPU through ggml-cpu.
-// See the header.  Nothing here is Strata arithmetic: the activation quantizers and the row dot products are
+// See the header.  Nothing here is DACAN arithmetic: the activation quantizers and the row dot products are
 // ggml-cpu's, so an IQ expert computes what llama.cpp's CPU backend computes for it.
-#include "strata/kernels/cpu/native_expert.hpp"
-#include "strata/kernels/cpu/expert.hpp"
-#include "strata/kernels/cpu/iq_avx512.hpp"
-#include "strata/kernels/cpu/iq_avx2.hpp"
-#include "strata/kernels/cpu/iq_avx1.hpp"
-#include "strata/kernels/cpu/kq_avx2.hpp"
-#include "strata/kernels/cpu/nvfp4_avx512.hpp"
-#include "strata/kernels/cpu/expert_layout.hpp"
+#include "dacan/kernels/cpu/native_expert.hpp"
+#include "dacan/kernels/cpu/expert.hpp"
+#include "dacan/kernels/cpu/iq_avx512.hpp"
+#include "dacan/kernels/cpu/iq_avx2.hpp"
+#include "dacan/kernels/cpu/iq_avx1.hpp"
+#include "dacan/kernels/cpu/kq_avx2.hpp"
+#include "dacan/kernels/cpu/nvfp4_avx512.hpp"
+#include "dacan/kernels/cpu/expert_layout.hpp"
 
 #include "ggml.h"
 #include "ggml-cpu.h"
@@ -19,7 +19,7 @@
 #include <memory>
 #include <mutex>
 
-namespace strata::kernels::cpu {
+namespace dacan::kernels::cpu {
 namespace {
 
 const ggml_type_traits_cpu* traits(int type) { return ggml_get_type_traits_cpu((ggml_type) type); }
@@ -92,16 +92,16 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 namespace {
 // Q8_K (the activations of every i-quant row): ggml-cpu's x86 quantizer is the scalar reference, ~3 us per token
 // and layer on the host before the pool can start; q8k_quant_avx2 writes the same bytes.  cpu_avx2_ok() too:
-// iq_avx2.cpp is compiled for AVX2 (an AVX-only CPU, or STRATA_FORCE_ISA=avx, keeps ggml's).  STRATA_NO_Q8K_AVX2=1:
+// iq_avx2.cpp is compiled for AVX2 (an AVX-only CPU, or DACAN_FORCE_ISA=avx, keeps ggml's).  DACAN_NO_Q8K_AVX2=1:
 // ggml's on any CPU.
 bool q8k_avx2(int type) {
-    static const bool on = cpu_avx2_ok() && std::getenv("STRATA_NO_Q8K_AVX2") == nullptr;
+    static const bool on = cpu_avx2_ok() && std::getenv("DACAN_NO_Q8K_AVX2") == nullptr;
     return on && type == (int) GGML_TYPE_Q8_K;
 }
 // the older CPUs' copy (iq_avx1.cpp): byte-identical like the AVX-2 one, and only where AVX2 is absent (same
-// policy as STRATA_NO_IQ128 above; STRATA_NO_Q8K_AVX1=1 keeps ggml's scalar reference on those CPUs).
+// policy as DACAN_NO_IQ128 above; DACAN_NO_Q8K_AVX1=1 keeps ggml's scalar reference on those CPUs).
 bool q8k_avx1(int type) {
-    static const bool on = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("STRATA_NO_Q8K_AVX1") == nullptr;
+    static const bool on = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("DACAN_NO_Q8K_AVX1") == nullptr;
     return on && type == (int) GGML_TYPE_Q8_K;
 }
 }  // namespace
@@ -121,18 +121,18 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 int native_gu_mt_min(int gu_type) {
     // #152: from how many tokens the multi-token kernels run (ggml's vec_dot below that).  The default 2 is the
     // measured-fastest rule, but a token's expert rows then round differently alone than in a group, so greedy output
-    // can depend on how many drafts a verify window held.  STRATA_IQ_MT_MIN=1 (opt-in, 0.1.30) uses the multi-token
+    // can depend on how many drafts a verify window held.  DACAN_IQ_MT_MIN=1 (opt-in, 0.1.30) uses the multi-token
     // kernels for every group: output independent of the drafting, at a measured -1..-3% decode on IQ3_S (AVX-512).
-    static const char* env = std::getenv("STRATA_IQ_MT_MIN");
+    static const char* env = std::getenv("DACAN_IQ_MT_MIN");
     static const int mt_min = env ? std::atoi(env) : 2;
-    // IQ3_S where the AVX-2 kernel gathers its grid (cpu_gather_fast, unless STRATA_IQ256_GATHER=0) on a CPU without
+    // IQ3_S where the AVX-2 kernel gathers its grid (cpu_gather_fast, unless DACAN_IQ256_GATHER=0) on a CPU without
     // AVX-512: there that kernel beats ggml's dot for ONE token too (14900KF P-core, an expert's gate/up rows: 0.34 ->
     // 0.19 ms; its E-cores, which keep the scalar decode: 0.71 -> 0.68), and in decode most CPU experts serve one token
     // of the window.  So IQ3_S takes it for every group, and those rows no longer depend on the drafting.  A machine-
     // wide rule, not a per-core one: every core rounds an expert the same.  Every probe here is in expert_layout.cpp
-    // and cpu_avx2_ok() comes first, so no AVX2 code runs before the check.  STRATA_IQ_MT_MIN set keeps its rule.
-    // Opt-in (STRATA_IQ3S_MT1=1): it changes a lone token's IQ3_S rounding on those CPUs, so the default stays 0.1.39's.
-    static const bool iq3s_one = env == nullptr && std::getenv("STRATA_IQ3S_MT1") != nullptr && cpu_avx2_ok() && std::getenv("STRATA_NO_IQ256") == nullptr &&
+    // and cpu_avx2_ok() comes first, so no AVX2 code runs before the check.  DACAN_IQ_MT_MIN set keeps its rule.
+    // Opt-in (DACAN_IQ3S_MT1=1): it changes a lone token's IQ3_S rounding on those CPUs, so the default stays 0.1.39's.
+    static const bool iq3s_one = env == nullptr && std::getenv("DACAN_IQ3S_MT1") != nullptr && cpu_avx2_ok() && std::getenv("DACAN_NO_IQ256") == nullptr &&
                                  !cpu_avx512_ok() && iq256_gather_setting() != 0 && cpu_gather_fast();
     return iq3s_one && gu_type == 21 ? 1 : mt_min;
 }
@@ -141,31 +141,31 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
                     int r0, int r1) {
     // the multi-token kernels decode the weights once for all tokens: 2.0-2.4x ggml-cpu at three tokens, no faster
     // at one (all are bound by the codebook lookups, ~5 GB/s per core), measured by native_expert_parity.  AVX-512
-    // first, then the AVX-2 one (Zen 2/3, Intel 12th-14th gen).  STRATA_NO_IQ512 drops an AVX-512 CPU to the
-    // AVX-2 kernel, STRATA_NO_IQ256 drops the AVX-2 kernel; ggml-cpu's single-token vec_dot is reached only with
-    // both set (and on a CPU without AVX-512, STRATA_NO_IQ512 changes nothing).
-    static const bool avx512 = cpu_avx512_ok() && std::getenv("STRATA_NO_IQ512") == nullptr;
-    // STRATA_NO_IQ256 drops the AVX-2 kernel.  cpu_avx2_ok() is ALSO required: iq_avx2.cpp and kq_avx2.cpp
+    // first, then the AVX-2 one (Zen 2/3, Intel 12th-14th gen).  DACAN_NO_IQ512 drops an AVX-512 CPU to the
+    // AVX-2 kernel, DACAN_NO_IQ256 drops the AVX-2 kernel; ggml-cpu's single-token vec_dot is reached only with
+    // both set (and on a CPU without AVX-512, DACAN_NO_IQ512 changes nothing).
+    static const bool avx512 = cpu_avx512_ok() && std::getenv("DACAN_NO_IQ512") == nullptr;
+    // DACAN_NO_IQ256 drops the AVX-2 kernel.  cpu_avx2_ok() is ALSO required: iq_avx2.cpp and kq_avx2.cpp
     // are compiled /arch:AVX2 and use AVX2 and FMA3, so calling them on a CPU without either is an
     // illegal instruction, not a slow path.  The gate sat next to `avx512` above, which does test
     // cpu_avx512_ok(), and that asymmetry is what let a pre-Haswell CPU reach iq256_gu_rows.
     // Without it this falls through to ggml-cpu's vec_dot below, which is compiled for whatever
     // baseline the build selected (AVX1 here) and covers the same types - IQ2_XXS and IQ2_S among
     // them.  That path loops over tokens itself, so it is correct for any `nt`, not just one.
-    static const bool avx2 = cpu_avx2_ok() && std::getenv("STRATA_NO_IQ256") == nullptr;
-    // The older-CPU tier (STRATA_ISA_FLOOR=avx builds): without it every expert on such a CPU runs on ggml-cpu's
+    static const bool avx2 = cpu_avx2_ok() && std::getenv("DACAN_NO_IQ256") == nullptr;
+    // The older-CPU tier (DACAN_ISA_FLOOR=avx builds): without it every expert on such a CPU runs on ggml-cpu's
     // scalar _generic dots.  Only where AVX2 is absent, so a modern CPU's rounding never moves (and
-    // STRATA_NO_IQ256=1 there still means ggml, as before).  iq_avx1.cpp is compiled for AVX and gated on
+    // DACAN_NO_IQ256=1 there still means ggml, as before).  iq_avx1.cpp is compiled for AVX and gated on
     // cpu_avx1_ok().  Measured on an E5-2470 v2 (iq_avx1_parity --bench): 1.2-3.1x ggml's dot from two tokens on,
     // at one token ggml's auto-vectorized generic loop matches the 128-bit kernel - so the same #152 mt_min rule
-    // as the AVX-2 kernels, and STRATA_IQ_MT_MIN=1 takes the kernel for one token too (its rows are then
+    // as the AVX-2 kernels, and DACAN_IQ_MT_MIN=1 takes the kernel for one token too (its rows are then
     // independent of the drafting: iq_avx1_parity checks every width bit for bit).
-    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("STRATA_NO_IQ128") == nullptr;
+    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("DACAN_NO_IQ128") == nullptr;
     const int mt_min = native_gu_mt_min(f.gu_type);   // #152
     // Unsloth UD-Q4_K_XL's Q4_K gate/up: the multi-token kernel is bit-exact against ggml's per-token dot (any group
-    // size, no #152 rule).  Opt-in, STRATA_KQ256=1: measured no faster in the engine (a window's expert groups hold
+    // size, no #152 rule).  Opt-in, DACAN_KQ256=1: measured no faster in the engine (a window's expert groups hold
     // ~1.4 tokens and the weights stay in L1 across ggml's per-token calls; 1.01-1.13x in native_expert_parity).
-    static const bool kq = [] { const char* v = std::getenv("STRATA_KQ256"); return cpu_avx2_ok() && v != nullptr && std::atoi(v) != 0; }();
+    static const bool kq = [] { const char* v = std::getenv("DACAN_KQ256"); return cpu_avx2_ok() && v != nullptr && std::atoi(v) != 0; }();
     // DACAN (27.09.2026): the expert's global scales (NVFP4 from ModelOpt), on the row results before SiLU - as
     // llama.cpp applies its `.scale` tensors
     float sg = 1.f, su = 1.f;
@@ -174,8 +174,8 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         std::memcpy(&su, blob + f.scale_off + 4, 4);
     }
     // DACAN (28.09 / 07.10.2026): NVFP4 on AVX-512 VNNI - a row's codes decoded once for all tokens, two rows per
-    // register (dots2g); ggml-cpu's NVFP4 dot is AVX2 and one token per call.  STRATA_NO_NVFP4_512=1 keeps ggml's.
-    static const bool nv512 = nvfp4_avx512_ok() && std::getenv("STRATA_NO_NVFP4_512") == nullptr;
+    // register (dots2g); ggml-cpu's NVFP4 dot is AVX2 and one token per call.  DACAN_NO_NVFP4_512=1 keeps ggml's.
+    static const bool nv512 = nvfp4_avx512_ok() && std::getenv("DACAN_NO_NVFP4_512") == nullptr;
     if (nv512 && f.gu_type == (int) GGML_TYPE_NVFP4 && nt <= 8 && f.n_embd <= kNvfp4MaxN) {
         thread_local const std::unique_ptr<Nvfp4Act[]> prep_own(new Nvfp4Act[8]);   // aligned new keeps the 64 bytes
         Nvfp4Act* const prep = prep_own.get();                                       // the aligned stores need (TLS alignment is the loader's)
@@ -233,17 +233,17 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1) {
     // IQ4_NL down rows: the AVX-2 multi-token kernel decodes the nibbles and absolutises the weights once per
-    // block instead of once per token; ggml-cpu's dot is single-token.  STRATA_NO_IQ4NL falls back to it.
-    static const bool iq4nl_mt = std::getenv("STRATA_NO_IQ4NL") == nullptr;
-    static const int mt_min = [] { const char* e = std::getenv("STRATA_IQ_MT_MIN"); return e ? std::atoi(e) : 2; }();
-    static const bool kq = [] { const char* v = std::getenv("STRATA_KQ256"); return v != nullptr && std::atoi(v) != 0; }();
+    // block instead of once per token; ggml-cpu's dot is single-token.  DACAN_NO_IQ4NL falls back to it.
+    static const bool iq4nl_mt = std::getenv("DACAN_NO_IQ4NL") == nullptr;
+    static const int mt_min = [] { const char* e = std::getenv("DACAN_IQ_MT_MIN"); return e ? std::atoi(e) : 2; }();
+    static const bool kq = [] { const char* v = std::getenv("DACAN_KQ256"); return v != nullptr && std::atoi(v) != 0; }();
     // Both multi-token kernels below are /arch:AVX2 translation units (kq_avx2.cpp and iq_avx2.cpp),
     // so a CPU without AVX2 has to reach ggml-cpu's vec_dot instead - same reasoning as the gate/up
     // rows above, where `avx512` tested cpu_avx512_ok() and `avx2` did not.
     // DACAN: s_down of a scaled (NVFP4) layer, and its AVX-512 rows (see native_gu_rows)
     float sd = 1.f;
     if (f.scaled) std::memcpy(&sd, blob + f.scale_off + 8, 4);
-    static const bool nv512 = nvfp4_avx512_ok() && std::getenv("STRATA_NO_NVFP4_512") == nullptr;
+    static const bool nv512 = nvfp4_avx512_ok() && std::getenv("DACAN_NO_NVFP4_512") == nullptr;
     if (nv512 && f.d_type == (int) GGML_TYPE_NVFP4 && nt <= 8 && f.n_ff <= kNvfp4MaxN) {
         thread_local const std::unique_ptr<Nvfp4Act[]> prep_own(new Nvfp4Act[8]);   // aligned new keeps the 64 bytes
         Nvfp4Act* const prep = prep_own.get();                                       // the aligned stores need (TLS alignment is the loader's)
@@ -273,7 +273,7 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         return;
     }
     // the older-CPU tier: IQ4_NL and Q2_0 down rows in 128-bit (ggml-cpu's dots for both are scalar here)
-    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("STRATA_NO_IQ128") == nullptr;
+    static const bool avx1 = !cpu_avx2_ok() && cpu_avx1_ok() && std::getenv("DACAN_NO_IQ128") == nullptr;
     if (avx1 && iq128_down_supported(f.d_type)) {
         iq128_down_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
@@ -290,4 +290,4 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     }
 }
 
-}  // namespace strata::kernels::cpu
+}  // namespace dacan::kernels::cpu

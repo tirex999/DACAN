@@ -1,8 +1,8 @@
 // src/core/weights.cpp - the dense-weight loader.  See the header for the engine-vs-pack distinction.
-#include "strata/core/weights.hpp"
+#include "dacan/core/weights.hpp"
 
-#include "strata/kernels/f16_bits.hpp"
-#include "strata/platform/memory.hpp"
+#include "dacan/kernels/f16_bits.hpp"
+#include "dacan/platform/memory.hpp"
 
 #include <cinttypes>
 #include <cuda_runtime.h>
@@ -19,7 +19,7 @@
 #include <unistd.h>
 #endif
 
-namespace strata::core {
+namespace dacan::core {
 namespace {
 
 constexpr uint64_t CHUNK = 8ull << 20;   // 8 MiB of SOURCE per staging round
@@ -285,7 +285,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
             // ask for this file's remaining rows up front so their reads overlap
             for (size_t j = row_i; j < rows.size(); ++j)
                 if (rows[j].file == r.file && !skipped[j])
-                    strata::platform::advise_willneed(fileno(cur), rows[j].src_off, rows[j].src_bytes);
+                    dacan::platform::advise_willneed(fileno(cur), rows[j].src_off, rows[j].src_bytes);
 #endif
         }
 
@@ -403,7 +403,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
                         for (uint64_t i = 0; i < elems; ++i) {
                             float v;
                             std::memcpy(&v, src + i * 4, 4);
-                            const uint16_t h = strata::kernels::f16_from_f32(v);
+                            const uint16_t h = dacan::kernels::f16_from_f32(v);
                             std::memcpy(o + i * 2, &h, 2);
                         }
                         host_src = stage_out;
@@ -420,7 +420,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
                         for (uint64_t i = 0; i < elems; ++i) {
                             uint16_t h;
                             std::memcpy(&h, src + i * 2, 2);
-                            o[i] = strata::kernels::f32_from_f16(h);
+                            o[i] = dacan::kernels::f32_from_f16(h);
                         }
                         host_src = stage_out;
                         out_at = s.dst_off + done * 2;
@@ -484,4 +484,4 @@ const WeightRef* WeightTable::find(const std::string& name) const {
     return it == table_.end() ? nullptr : &it->second;
 }
 
-}  // namespace strata::core
+}  // namespace dacan::core

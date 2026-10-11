@@ -1,4 +1,4 @@
-// src/kernels/cpu/nvfp4_avx512.cpp - see include/strata/kernels/cpu/nvfp4_avx512.hpp.
+// src/kernels/cpu/nvfp4_avx512.cpp - see include/dacan/kernels/cpu/nvfp4_avx512.hpp.
 //
 // ggml's AVX2 kernel, per 64-element block ib of a row and one token (y = its Q8_0 blocks 2ib and 2ib+1):
 //     q4_01 = the 32 codes of sub-blocks 0-1 as int8 values (kvalues_fp4), q4_23 those of sub-blocks 2-3
@@ -15,7 +15,7 @@
 // prepared in that order, and the lanes go back to ggml's order before the horizontal sum).  Two rows share a
 // register: lanes 0-7 one row's half block, 8-15 the other's, for half the work per row.  The scale products are
 // the same IEEE products lane by lane, and the floats go through the same FMAs in the same order.
-#include "strata/kernels/cpu/nvfp4_avx512.hpp"
+#include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 
 #include <immintrin.h>
 
@@ -24,7 +24,7 @@
 #include <cstring>
 #include <memory>
 
-namespace strata::kernels::cpu {
+namespace dacan::kernels::cpu {
 namespace {
 
 struct BlockNvfp4 {   // ggml's block_nvfp4
@@ -260,7 +260,7 @@ void dots2g_nt(const BlockNvfp4* x0, const BlockNvfp4* x1, int nb, const Nvfp4Ac
 
 bool use_dots2g() {
     static const bool v = [] {
-        const char* e = std::getenv("STRATA_NVFP4_G");
+        const char* e = std::getenv("DACAN_NVFP4_G");
         return !(e != nullptr && std::strcmp(e, "0") == 0);
     }();
     return v;
@@ -336,4 +336,4 @@ void nvfp4_row2_dots(const uint8_t* row0, const uint8_t* row1, int n, const void
     nvfp4_dots2(row0, row1, n, p, nt, o0, o1);
 }
 
-}  // namespace strata::kernels::cpu
+}  // namespace dacan::kernels::cpu

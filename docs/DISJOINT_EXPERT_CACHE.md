@@ -12,7 +12,7 @@ in both the server and command-line generation paths.
 
 ## Use
 
-Set `STRATA_DISJOINT_ADAPT=1` before starting the engine. It is off by default.
+Set `DACAN_DISJOINT_ADAPT=1` before starting the engine. It is off by default.
 It leaves the existing peer-tier check and expert arithmetic unchanged.
 The check is live: each promotion candidate is asked of the helper's own cache (`RemoteExperts::holds`), so an expert
 the helper's tier swaps in or out later is followed (a mask copied at load would go stale). Needs the helper-share
@@ -28,7 +28,7 @@ change (#854) for `holds`.
 - Medium thinking: 2,048-token reasoning cap, 8,192-token output cap.
 - Physical GPU power limits stayed at 250 W and 280 W. No power increase.
 - Historical performance tests used an isolated engine based on official
-  v0.1.38 plus reviewed architectds/Strata changes (best, 05c0f36).
+  v0.1.38 plus reviewed architectds/DACAN changes (best, 05c0f36).
   This PR contains only our change, ported to official main (99f3dbd).
   The historical timings are NOT a measured speedup of this pure-upstream port.
 

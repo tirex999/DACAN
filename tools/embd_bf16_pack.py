@@ -59,7 +59,7 @@ def main():
 
     kvs = [kv_string("general.architecture", "strata-embd"),
            kv_string("general.name", "token embedding, BF16 as shipped"),
-           kv_string("strata.embd.source", model.name)]
+           kv_string("dacan.embd.source", model.name)]
     head = b"GGUF" + struct.pack("<IQQ", 3, 1, len(kvs)) + b"".join(kvs)
     head += gguf_string("token_embd.weight") + struct.pack("<I", 2) + struct.pack("<QQ", dim, vocab)
     head += struct.pack("<I", GGML_TYPE_BF16) + struct.pack("<Q", 0)

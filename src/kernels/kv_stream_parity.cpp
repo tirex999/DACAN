@@ -10,11 +10,11 @@
 //   4. a ring (the MTP drafter's layout) restored from the host copy reads the same values as the resident pool.
 // INT8, FP16, Q4_0 (PR #21) and hybrid K8V4 pools; K8V4's appends are the engine's folded calls (layer.cpp), its host
 // copy written through kv_hybrid_k_half / kv_hybrid_v_half.
-#include "strata/kernels/kv_q4.hpp"
-#include "strata/kernels/kv_q8.hpp"
-#include "strata/kernels/kv_stream.hpp"
-#include "strata/kernels/qsa.hpp"
-#include "strata/kernels/qsa_decode_attn.hpp"
+#include "dacan/kernels/kv_q4.hpp"
+#include "dacan/kernels/kv_q8.hpp"
+#include "dacan/kernels/kv_stream.hpp"
+#include "dacan/kernels/qsa.hpp"
+#include "dacan/kernels/qsa_decode_attn.hpp"
 
 #include <cuda_runtime.h>
 
@@ -26,7 +26,7 @@
 #include <set>
 #include <vector>
 
-namespace k = strata::kernels;
+namespace k = dacan::kernels;
 
 namespace {
 int g_fail = 0;

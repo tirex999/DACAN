@@ -5,11 +5,11 @@
 //   3. --batch-mtp (or --adapt-async 1) turns that default into one group, and says which feature did it;
 //   4. a number or `auto` given explicitly is honoured, with or without those features;
 //   5. no layer split: the number given (1) stays.
-#include "strata/program/batch_groups.hpp"
+#include "dacan/program/batch_groups.hpp"
 
 #include <cstdio>
 
-namespace bg = strata::program::batch_groups;
+namespace bg = dacan::program::batch_groups;
 
 namespace {
 int g_fail = 0;

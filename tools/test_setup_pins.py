@@ -76,7 +76,7 @@ class HuggingFacePins(unittest.TestCase):
 
         # the pinned Hugging Face path itself (setup's --source huggingface; auto may pick ModelScope)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(setup.urllib.request, "urlopen", urlopen), \
-                mock.patch.dict(setup.os.environ, {"STRATA_SOURCE": "huggingface"}):
+                mock.patch.dict(setup.os.environ, {"DACAN_SOURCE": "huggingface"}):
             dst = Path(d) / "m.gguf"
             _, out = quiet(setup.download, setup.FAMILIES["qwen"]["mmproj_hf"] + "m.gguf", dst)
             self.assertEqual(dst.read_bytes(), b"model bytes")
@@ -303,12 +303,12 @@ class Requirements(unittest.TestCase):
         ran = []
         with tempfile.TemporaryDirectory() as d:
             if stamp is not None:
-                (Path(d) / ".strata-pip.json").write_text(json.dumps(stamp))
+                (Path(d) / ".dacan-pip.json").write_text(json.dumps(stamp))
             with mock.patch.object(setup.sys, "prefix", d), \
                     mock.patch.object(setup, "run", lambda cmd, **kw: ran.append(cmd)), \
                     mock.patch.object(setup, "_installed", lambda name: name in installed):
                 quiet(setup.pip_install, packages, "the packages")
-            after = json.loads((Path(d) / ".strata-pip.json").read_text()) if ran else stamp
+            after = json.loads((Path(d) / ".dacan-pip.json").read_text()) if ran else stamp
         return [c for cmd in ran for c in cmd if "==" in c or c in setup.PY_PACKAGES], after
 
     def test_fresh_install_gets_every_pin(self):

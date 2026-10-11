@@ -22,7 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "strata/kernels/native_gr_postops.hpp"
+#include "dacan/kernels/native_gr_postops.hpp"
 #include <cuda_runtime.h>
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +30,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 constexpr int THREADS = 256;
 __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
@@ -158,4 +158,4 @@ void native_gr_post_multi(const float* residual, const float* block_out, const f
         residual, block_out, inject, output, n_embd, hc, 1.0f / float(hc), r_stride, b_stride, i_stride);
     check_launch();
 }
-} // namespace strata::kernels
+} // namespace dacan::kernels

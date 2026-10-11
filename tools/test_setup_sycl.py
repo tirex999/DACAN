@@ -102,8 +102,8 @@ class SyclBackend(unittest.TestCase):
 class CMakeOption(unittest.TestCase):
     def test_sycl_is_off_by_default_and_exclusive(self):
         src = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8-sig")
-        self.assertIn('option(STRATA_ENABLE_SYCL "EXPERIMENTAL', src)
-        self.assertRegex(src, r'option\(STRATA_ENABLE_SYCL "[^"]*" OFF\)')
+        self.assertIn('option(DACAN_ENABLE_SYCL "EXPERIMENTAL', src)
+        self.assertRegex(src, r'option\(DACAN_ENABLE_SYCL "[^"]*" OFF\)')
         self.assertIn("add_subdirectory(sycl)", src)
 
 
@@ -124,11 +124,11 @@ class SyclVersion(unittest.TestCase):
     def test_version_follows_a_source_hotfix_with_a_variable_sycl_project(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "CMakeLists.txt").write_text("project(strata VERSION 0.1.41.2 LANGUAGES CXX)\n", encoding="utf-8")
+            (root / "CMakeLists.txt").write_text("project(dacan VERSION 0.1.41.2 LANGUAGES CXX)\n", encoding="utf-8")
             (root / "sycl").mkdir()
             (root / "sycl" / "CMakeLists.txt").write_text(
-                "set(STRATA_SYCL_VERSION 0.1.40.2)\n"
-                "project(strata_sycl VERSION ${STRATA_SYCL_VERSION} LANGUAGES C CXX)\n", encoding="utf-8")
+                "set(DACAN_SYCL_VERSION 0.1.40.2)\n"
+                "project(dacan_sycl VERSION ${DACAN_SYCL_VERSION} LANGUAGES C CXX)\n", encoding="utf-8")
             with mock.patch.object(self.mod, "ROOT", root), mock.patch.object(setup, "ROOT", root):
                 self.assertEqual(self.mod.sycl_version(), "0.1.41.2")
 
@@ -174,26 +174,26 @@ class ToSycl(unittest.TestCase):
 
     def test_b_series_streams_and_defaults_the_reserve(self):
         m = self.mod()
-        c = m.to_sycl(self.cfg(m), m.ROOT / "build-sycl-aot" / "strata", 64.0, {}, 32.0, "xe")
+        c = m.to_sycl(self.cfg(m), m.ROOT / "build-sycl-aot" / "dacan", 64.0, {}, 32.0, "xe")
         self.assertIn("--stream-experts", c["args"])
         self.assertEqual(c["args"][c["args"].index("--vram-reserve-mib") + 1], "1024")
-        self.assertNotIn("STRATA_VERIFY_NO_HOST", c.get("env", {}))
+        self.assertNotIn("DACAN_VERIFY_NO_HOST", c.get("env", {}))
 
     def test_an_explicit_reserve_is_kept_on_both_drivers(self):
         m = self.mod()
         for vram, drv in ((32.0, "xe"), (8.0, "i915")):
-            c = m.to_sycl(self.cfg(m, ["--vram-reserve-mib", "500"]), m.ROOT / "build-sycl-aot" / "strata", 64.0, {}, vram, drv)
+            c = m.to_sycl(self.cfg(m, ["--vram-reserve-mib", "500"]), m.ROOT / "build-sycl-aot" / "dacan", 64.0, {}, vram, drv)
             self.assertEqual(c["args"].count("--vram-reserve-mib"), 1)
             self.assertEqual(c["args"][c["args"].index("--vram-reserve-mib") + 1], "500")
 
     def test_a_series_loads_experts_into_ram_and_leaves_no_host_off(self):
         m = self.mod()
-        c = m.to_sycl(self.cfg(m), m.ROOT / "build-sycl" / "strata", 64.0, {}, 8.0, "i915")
+        c = m.to_sycl(self.cfg(m), m.ROOT / "build-sycl" / "dacan", 64.0, {}, 8.0, "i915")
         self.assertNotIn("--stream-experts", c["args"])
         self.assertEqual(c["args"][c["args"].index("--ple-io") + 1], "ram")
         self.assertEqual(c["args"][c["args"].index("--vram-reserve-mib") + 1], "300")
-        self.assertEqual(c["env"]["STRATA_VERIFY_NO_HOST"], "0")
-        self.assertEqual(c["env"]["STRATA_SYCL_BIN"], "build-sycl/strata")
+        self.assertEqual(c["env"]["DACAN_VERIFY_NO_HOST"], "0")
+        self.assertEqual(c["env"]["DACAN_SYCL_BIN"], "build-sycl/dacan")
 
     def test_small_card_rule(self):
         m = self.mod()

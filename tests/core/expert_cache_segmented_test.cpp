@@ -1,7 +1,7 @@
 // #533: the segmented expert cache (--vram-elastic).  A shrink gives the last segments' VRAM back to the driver and
 // keeps every slot left exactly as it was (same address, same bytes); a grow maps them again at the same addresses.
 // Uniform and sized slots.  Needs a CUDA device with virtual memory management (exits 77 without one).
-#include "strata/core/expert_cache.hpp"
+#include "dacan/core/expert_cache.hpp"
 
 #include <cuda_runtime.h>
 
@@ -22,7 +22,7 @@ size_t free_vram() {
 }
 
 // slot i holds the byte (i * 7 + 1) everywhere
-bool fill(strata::core::ExpertCache& c, int64_t from, int64_t to, int64_t blob) {
+bool fill(dacan::core::ExpertCache& c, int64_t from, int64_t to, int64_t blob) {
     std::vector<uint8_t> b((size_t) blob);
     for (int64_t i = from; i < to; ++i) {
         std::fill(b.begin(), b.end(), (uint8_t) (i * 7 + 1));
@@ -32,7 +32,7 @@ bool fill(strata::core::ExpertCache& c, int64_t from, int64_t to, int64_t blob) 
     return true;
 }
 
-bool check(const strata::core::ExpertCache& c, int64_t to, int64_t blob) {
+bool check(const dacan::core::ExpertCache& c, int64_t to, int64_t blob) {
     std::vector<uint8_t> b((size_t) blob);
     for (int64_t i = 0; i < to; ++i) {
         if (cudaMemcpy(b.data(), c.device_slot((int32_t) i), (size_t) blob, cudaMemcpyDeviceToHost) != cudaSuccess)
@@ -52,7 +52,7 @@ int main() {
     }
     constexpr int64_t kBlob = 1 << 20, kSlots = 96, kSeg = 8ll << 20;
     for (int sized = 0; sized < 2; ++sized) {
-        strata::core::ExpertCache c;
+        dacan::core::ExpertCache c;
         c.set_segment_bytes(kSeg);
         std::string err;
         const bool ok = sized ? c.open_sized(std::vector<int64_t>(kSlots, kBlob), 4, 64, err)
@@ -93,7 +93,7 @@ int main() {
         if (c.valid() || c.slots() != 0) return fail("close");
     }
     // the default (no segment size): one allocation, shrink refused
-    strata::core::ExpertCache d;
+    dacan::core::ExpertCache d;
     std::string err;
     if (!d.open(8, 2, 4, kBlob, err) || d.segmented() || d.shrink(0, err)) return fail("unsegmented", err);
     std::puts("expert cache segments: shrink gives VRAM back and keeps the slots, grow maps them again");

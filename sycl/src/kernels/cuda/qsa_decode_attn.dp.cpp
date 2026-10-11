@@ -1,18 +1,18 @@
-// src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
+// src/kernels/cuda/qsa_decode_attn.cu - see include/dacan/kernels/qsa_decode_attn.hpp.
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/kernels/qsa_decode_attn.hpp"
-#include "strata/kernels/kv_q8.hpp"
-#include "strata/kernels/kv_q4.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/kernels/qsa_decode_attn.hpp"
+#include "dacan/kernels/kv_q8.hpp"
+#include "dacan/kernels/kv_q4.hpp"
 
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
 constexpr int HD = 256;          // head_dim
@@ -177,7 +177,7 @@ attn_chunk_kernel(const float *__restrict__ q, QsaAttnPools p,
     */
     item_ct1.barrier();
     if constexpr (LANE_CELL) {
-        // S25 (STRATA_ATTN_LANECELL=1): thread t scores cell t % 64 for heads 3 (t / 64) .. +2 by itself - the same
+        // S25 (DACAN_ATTN_LANECELL=1): thread t scores cell t % 64 for heads 3 (t / 64) .. +2 by itself - the same
         // 8-dimension partial per former lane (the identical expression), then the former warp_sum's butterfly as
         // lane 0 ran it (a[l] += a[l + o] for o = 16 .. 1), so every score is bit-identical without 12 shuffle
         // reductions per cell
@@ -308,8 +308,8 @@ attn_chunk_kernel(const float *__restrict__ q, QsaAttnPools p,
 // PR #540 (sskver): the same attention with fewer shuffles and less shared-memory traffic, bit for bit the kernel
 // above (same operands, same order); +7% prompt speed on a V100, where this kernel reads every prompt chunk.  It
 // uses more registers (80 vs 38 on sm_70), so it runs on cards below sm_75 only, and exists only in the experimental
-// build (-DSTRATA_EXPERIMENTAL_SM60=ON): the ready-made engine keeps exactly the kernel above.
-#if defined(STRATA_EXPERIMENTAL_SM60)
+// build (-DDACAN_EXPERIMENTAL_SM60=ON): the ready-made engine keeps exactly the kernel above.
+#if defined(DACAN_EXPERIMENTAL_SM60)
 // The 12 heads' lane sums (`part[12..15]` zero), reduce-scattered with warp_sum's pairing order (xor 16, 8, 4, 2, 1):
 // every output adds the same two operands at every level, so each sum is bit for bit warp_sum's (float add commutes),
 // for 16 shuffles instead of 12 x 5.  Lane l ends holding head head_of_lane(l); lanes l and l^1 agree.
@@ -514,7 +514,7 @@ __global__ void __launch_bounds__(THREADS) attn_chunk_kernel_pre75(const float* 
 #pragma unroll
     for (int h = 0; h < G; ++h) part_acc[((size_t) slot * G + h) * HD + t] = acc[h];
 }
-#endif  // STRATA_EXPERIMENTAL_SM60
+#endif  // DACAN_EXPERIMENTAL_SM60
 
 __dpct_inline__ void attn_merge_kernel(const float *__restrict__ part_acc,
                                        const float *__restrict__ part_m,
@@ -547,12 +547,12 @@ __dpct_inline__ void attn_merge_kernel(const float *__restrict__ part_acc,
     attn[(size_t) h * HD + d] = L > 0.0f ? acc / L : 0.0f;
 }
 
-#if defined(STRATA_EXPERIMENTAL_SM60)
-// the current device is below sm_75 (per device: a layer split can mix cards); STRATA_ATTN_PRE75=0 turns PR #540's
+#if defined(DACAN_EXPERIMENTAL_SM60)
+// the current device is below sm_75 (per device: a layer split can mix cards); DACAN_ATTN_PRE75=0 turns PR #540's
 // kernel off (A/B)
 bool pre75_attn() {
     static const bool off = [] {
-        const char* e = std::getenv("STRATA_ATTN_PRE75");
+        const char* e = std::getenv("DACAN_ATTN_PRE75");
         return e != nullptr && e[0] == '0';
     }();
     static int cc[64] = {};
@@ -570,9 +570,9 @@ bool pre75_attn() {
     }
     return cc[dev] < 75;
 }
-#define STRATA_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M> : attn_chunk_kernel<M>)
+#define DACAN_ATTN_CHUNK(M) (pre75_attn() ? attn_chunk_kernel_pre75<M> : attn_chunk_kernel<M>)
 #else
-#define STRATA_ATTN_CHUNK(M) attn_chunk_kernel<M>
+#define DACAN_ATTN_CHUNK(M) attn_chunk_kernel<M>
 #endif
 
 }  // namespace
@@ -596,10 +596,10 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     const float scale = 1.0f / sqrtf((float) HD);
     const dpct::dim3 grid((unsigned)n_chunks, (unsigned)s.n_head_kv,
                           (unsigned)n_q);
-    dpct::queue_ptr st = strata::q_of(stream);
-    // S25: STRATA_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
-    static const bool lane_cell = [] { const char* v = std::getenv("STRATA_ATTN_LANECELL"); return v && v[0] == '1'; }();
-#define STRATA_ATTN_LC(M)                                                      \
+    dpct::queue_ptr st = dacan::q_of(stream);
+    // S25: DACAN_ATTN_LANECELL=1 - the score phase one cell per thread (bit-identical scores, no shuffle reductions)
+    static const bool lane_cell = [] { const char* v = std::getenv("DACAN_ATTN_LANECELL"); return v && v[0] == '1'; }();
+#define DACAN_ATTN_LC(M)                                                      \
     {                                                                          \
         auto exp_props = sycl::ext::oneapi::experimental::properties{          \
             sycl::ext::oneapi::experimental::use_root_sync};                   \
@@ -637,12 +637,12 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
         });                                                                    \
     }
     if (lane_cell) {
-        if (kv_mode == 3) { STRATA_ATTN_LC(3); }
-        else if (kv_mode == 2) { STRATA_ATTN_LC(2); }
-        else if (kv_mode == 1) { STRATA_ATTN_LC(1); }
-        else { STRATA_ATTN_LC(0); }
+        if (kv_mode == 3) { DACAN_ATTN_LC(3); }
+        else if (kv_mode == 2) { DACAN_ATTN_LC(2); }
+        else if (kv_mode == 1) { DACAN_ATTN_LC(1); }
+        else { DACAN_ATTN_LC(0); }
     } else
-#undef STRATA_ATTN_LC
+#undef DACAN_ATTN_LC
     if (kv_mode == 3)
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
@@ -755,7 +755,7 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     float* part_l = part_m + (size_t) n_chunks * s.n_head;
     const float scale = 1.0f / sqrtf((float) HD);
     const dpct::dim3 grid((unsigned)n_chunks, (unsigned)s.n_head_kv);
-    dpct::queue_ptr st = strata::q_of(stream);
+    dpct::queue_ptr st = dacan::q_of(stream);
     if (kv_mode == 3)
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
@@ -840,4 +840,4 @@ void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32
     const dpct::err0 e = 0;
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

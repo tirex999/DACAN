@@ -6,7 +6,7 @@ same model the other packs use:
 Build it for engine 0.1.38 or newer (earlier engines read `per_layer_token_embd.weight` in IQ4_NL, Q5_0 or FP8 only,
 below). UD-Q4_K_XL's manual workflow asks nothing of setup, and neither does this one.
 
-> **0.1.40 status.** The Q6_K gate/up kernels are an opt-in build (`-DSTRATA_Q6K_EXPERTS=ON`, plus `-DSTRATA_MMQ_KQUANTS=ON`
+> **0.1.40 status.** The Q6_K gate/up kernels are an opt-in build (`-DDACAN_Q6K_EXPERTS=ON`, plus `-DDACAN_MMQ_KQUANTS=ON`
 > for the prompt kernels): every grouped-kernel instance is loaded at start and would cost other models expert slots. The
 > Q8_0 PLE table reader is not in this release (it comes with the PLE format series, PR #651); until then this file does
 > not load. The parity programs below have not been run on a GPU yet.
@@ -81,7 +81,7 @@ it. `mtp/rt` is the base model's draft layer as always.
 
 ```json
 {
-  "exe": "build/strata",
+  "exe": "build/dacan",
   "args": [
     "--pack", "packs/ud-q6_k_xl",
     "--native", "/path/to/Qwen3.8-Flash-Next-UD-Q6_K_XL-00001-of-00006.gguf",
@@ -91,7 +91,7 @@ it. `mtp/rt` is the base model's draft layer as always.
   "cwd": ".",
   "tokenizer": "packs/ud-q6_k_xl/tokenizer",
   "model_name": "qwen3.8-flash-next-ud-q6_k_xl",
-  "log": "strata-ud-q6_k_xl.log",
+  "log": "dacan-ud-q6_k_xl.log",
   "host": "127.0.0.1",
   "port": 8080
 }
@@ -108,7 +108,7 @@ it (the PLE Q8_0 reader is the other half):
 - **Decode windows:** the grouped expert kernels (`native_expert_grouped`) take gate/up Q6_K — a pinned copy of
   llama.cpp's `vec_dot_q6_K_q8_1` behind `Fmt<14>`, and the dequantizer (`dequantize_q6_K` folded onto the kernel's
   32 threads). Per-token MMVQ (`native_mmvq`) already had Q6_K.
-- **The prompt path:** llama.cpp's MMQ prompt kernels now instantiate Q6_K (`STRATA_MMQ_KQUANTS=ON` builds
+- **The prompt path:** llama.cpp's MMQ prompt kernels now instantiate Q6_K (`DACAN_MMQ_KQUANTS=ON` builds
   `template-instances/mmq-instance-q6_k.cu` alongside q4_k/q5_k/q5_1; `moe_mmq` accepts and dispatches it).
 - **The gates:** `native_expert_supported` took Q6_K/Q8_0 pairs (gate/up Q8_0 as in layer 2 was already in the
   lists) — the engine previously refused the whole pack with "no GPU kernels for".

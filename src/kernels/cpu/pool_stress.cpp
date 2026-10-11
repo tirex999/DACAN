@@ -8,8 +8,8 @@
 // hang into a failure instead of a frozen test.
 //
 //   pool_stress [seconds]        (default 20)
-#include "strata/kernels/cpu/pool.hpp"
-#include "strata/kernels/cpu/expert.hpp"
+#include "dacan/kernels/cpu/pool.hpp"
+#include "dacan/kernels/cpu/expert.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -20,7 +20,7 @@
 #include <thread>
 #include <vector>
 
-namespace cpu = strata::kernels::cpu;
+namespace cpu = dacan::kernels::cpu;
 
 int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;

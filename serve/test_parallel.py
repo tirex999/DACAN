@@ -1,7 +1,7 @@
 """#465: "parallel": N - several requests decode together in the engine's batch slots (--batch N).
 
 A fake engine (a Python script speaking the engine's GEN / BGEN / BT / BDONE / BADM / BSTOP lines) runs behind the
-real StrataEngine and Service, so the server's side is tested without a GPU: requests up to N run at once, more
+real DacanEngine and Service, so the server's side is tested without a GPU: requests up to N run at once, more
 wait for a slot, /metrics shows the slots, each request's history row is its own, and a conversation's next turn
 goes back to the slot that holds it."""
 import json
@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, Service, StrataEngine, engine_args, parallel_args, serve
+from serve.server import ByteTokenizer, Service, DacanEngine, engine_args, parallel_args, serve
 
 # The fake engine: one token every STEP seconds per active slot (a "window" serves every active slot at once);
 # GEN (solo) streams T lines; BGEN reads the prompt (one T line, DONE), answers BADM and continues in the slot.
@@ -167,19 +167,19 @@ class ParallelArgs(unittest.TestCase):
         import contextlib, io, os
         def said(args, env):
             buf = io.StringIO()
-            old = os.environ.get("STRATA_BATCH_MTP")
+            old = os.environ.get("DACAN_BATCH_MTP")
             if env is None:
-                os.environ.pop("STRATA_BATCH_MTP", None)
+                os.environ.pop("DACAN_BATCH_MTP", None)
             else:
-                os.environ["STRATA_BATCH_MTP"] = env
+                os.environ["DACAN_BATCH_MTP"] = env
             try:
                 with contextlib.redirect_stdout(buf):
                     r = parallel_args({"parallel": 12}, args)
             finally:
                 if old is None:
-                    os.environ.pop("STRATA_BATCH_MTP", None)
+                    os.environ.pop("DACAN_BATCH_MTP", None)
                 else:
-                    os.environ["STRATA_BATCH_MTP"] = old
+                    os.environ["DACAN_BATCH_MTP"] = old
             self.assertEqual(r, ["--batch", "12"])
             return "at most" in buf.getvalue()
         self.assertTrue(said([], None))                  # 0.1.39: the window holds 8 rows
@@ -193,7 +193,7 @@ class ParallelArgs(unittest.TestCase):
 
 class PickSlot(unittest.TestCase):
     def engine(self, n):
-        e = StrataEngine("missing-executable", [], lazy=True)
+        e = DacanEngine("missing-executable", [], lazy=True)
         e.batch = n
         e.slot_order = list(range(n))
         e.slot_busy = [False] * n
@@ -244,12 +244,12 @@ class PickSlot(unittest.TestCase):
 
 
 class ParallelService(unittest.TestCase):
-    """The real StrataEngine and Service over HTTP, the fake engine behind them."""
+    """The real DacanEngine and Service over HTTP, the fake engine behind them."""
 
     def start(self, slots, fit=None, slot_cache=False, fail=False, reuse=False, says_groups=0, more=()):
         import serve.server as server
         self.tmp = tempfile.TemporaryDirectory()
-        script = Path(self.tmp.name) / "fake_strata.py"
+        script = Path(self.tmp.name) / "fake_dacan.py"
         script.write_text(FAKE_BATCH, encoding="utf-8")
         self.log = Path(self.tmp.name) / "requests.log"
         real = server.subprocess.Popen
@@ -261,7 +261,7 @@ class ParallelService(unittest.TestCase):
         extra += list(more)
         with mock.patch.object(server.subprocess, "Popen",
                                lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
-            self.engine = StrataEngine("strata", extra)
+            self.engine = DacanEngine("dacan", extra)
         tok = ByteTokenizer()
         self.svc = Service(self.engine, tok, ChatTemplate(Path(__file__).parent / "chat_template.jinja"))
         self.httpd = serve(self.svc, port=0)
@@ -322,7 +322,7 @@ class ParallelService(unittest.TestCase):
 
     def test_a_burst_of_connections_is_not_reset(self):
         """30-40 clients at once got "connection reset by peer" with the listen backlog of 5 (4 x R9700 burst): the
-        server listens with a deep backlog (STRATA_HTTP_BACKLOG, 256), so 60 simultaneous requests all get answers."""
+        server listens with a deep backlog (DACAN_HTTP_BACKLOG, 256), so 60 simultaneous requests all get answers."""
         import serve.server as server
         self.assertGreaterEqual(server.Server.request_queue_size, 64)
         self.start(2)
@@ -633,7 +633,7 @@ class ParallelService(unittest.TestCase):
         finally:
             self.svc.fifo.release()
         import serve.server as server
-        script, real = Path(self.tmp.name) / "fake_strata.py", server.subprocess.Popen
+        script, real = Path(self.tmp.name) / "fake_dacan.py", server.subprocess.Popen
         patch = mock.patch.object(server.subprocess, "Popen",      # the reload starts the fake again
                                   lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw))
         patch.start()

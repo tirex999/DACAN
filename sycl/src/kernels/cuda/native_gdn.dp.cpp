@@ -1,6 +1,6 @@
 // Arithmetic adapted from gated_delta_net.cu at pinned llama.cpp
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d. Only state addressing differs:
-// each warp owns one Strata (head,column) and retains its four rows in registers.
+// each warp owns one DACAN (head,column) and retains its four rows in registers.
 // Compile with --use_fast_math to match the pinned CUDA implementation.
 //
 // MIT License
@@ -26,15 +26,15 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/kernels/native_gdn.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/kernels/native_gdn.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 std::atomic<bool> enabled{false};
 constexpr int S = 128;
@@ -131,7 +131,7 @@ void native_gdn_step(float* state, const float* q, const float* k, const float* 
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<class step_134598>>(
                 sycl::nd_range<3>(sycl::range(S / 4, 1, unsigned(shape.h_v)) *
                                       sycl::range(1, 4, 32),
@@ -164,4 +164,4 @@ void native_gdn_step(float* state, const float* q, const float* k, const float* 
     if (error !=
         0) throw std::runtime_error(dpct::get_error_string_dummy(error));
 }
-} // namespace strata::kernels
+} // namespace dacan::kernels

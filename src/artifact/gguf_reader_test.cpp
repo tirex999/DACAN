@@ -14,7 +14,7 @@
 // The fixture is a minimal GGUF v3 written here (header, no metadata, two F32[8] tensors, 32-byte
 // alignment), so the test needs neither gguf-py nor a shard.  The file is closed before it is removed:
 // on Windows an open mapping keeps it.
-#include "strata/artifact/gguf_reader.hpp"
+#include "dacan/artifact/gguf_reader.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -57,7 +57,7 @@ std::filesystem::path write_gguf(const std::vector<std::string>& names, bool hea
         put<uint64_t>(b, 32 * i);    // offset from data_start
     }
     if (!header_only) b.resize((b.size() + 31) / 32 * 32 + 32 * names.size(), 0);
-    const auto path = std::filesystem::temp_directory_path() / "strata_gguf_reader_test.gguf";
+    const auto path = std::filesystem::temp_directory_path() / "dacan_gguf_reader_test.gguf";
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), (std::streamsize)b.size());
     return path;
 }
@@ -71,7 +71,7 @@ int main() {
         size_t n = 0;
         bool both = false;
         try {
-            strata::GgufFile g(path.string());
+            dacan::GgufFile g(path.string());
             n = g.tensors().size();
             both = g.find("blk.0.attn_q.weight") && g.find("blk.0.attn_k.weight");
         } catch (const std::exception& e) {
@@ -84,7 +84,7 @@ int main() {
         const auto path = write_gguf({"blk.0.attn_q.weight", "blk.0.attn_q.weight"});
         std::string err;
         try {
-            strata::GgufFile g(path.string());
+            dacan::GgufFile g(path.string());
         } catch (const std::exception& e) {
             err = e.what();
         }
@@ -100,7 +100,7 @@ int main() {
         uint64_t size = 0, start = 1;
         size_t n = 1;
         try {
-            strata::GgufFile g(path.string());
+            dacan::GgufFile g(path.string());
             size = g.file_size();
             start = g.data_start();
             n = g.tensors().size();
@@ -116,7 +116,7 @@ int main() {
         const auto path = write_gguf({"blk.0.attn_q.weight"}, true);
         std::string err;
         try {
-            strata::GgufFile g(path.string());
+            dacan::GgufFile g(path.string());
         } catch (const std::exception& e) {
             err = e.what();
         }

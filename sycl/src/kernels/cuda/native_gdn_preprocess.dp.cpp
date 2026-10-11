@@ -25,15 +25,15 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_queue.hpp"
-#include "strata/kernels/native_gdn_preprocess.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/kernels/native_gdn_preprocess.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 constexpr int S = 128;
 
@@ -244,7 +244,7 @@ void native_gdn_conv_silu(float* history, const float* input, const float* weigh
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<class conv_silu_1ba4e6>>(
                 sycl::nd_range<3>(
                     sycl::range(1, 1, unsigned((channels + 255) / 256)) *
@@ -264,7 +264,7 @@ void native_gdn_l2_norm(float* input, int64_t rows, int64_t cols, float epsilon,
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->submit([&](sycl::handler &cgh) {
                 auto epsilon_S_ct1 = epsilon / S;
                 auto sqrtf_float_S_ct2 = 1.0f / sqrtf(float(S));
@@ -289,7 +289,7 @@ void native_gdn_beta_gate(float* beta, int64_t heads, void* stream) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<class beta_sigmoid_fcf68f>>(
                 sycl::nd_range<3>(
                     sycl::range(1, 1, unsigned((heads + 255) / 256)) *
@@ -315,7 +315,7 @@ void native_gdn_gate(const float* alpha, const float* dt, const float* ssm_a,
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<class gate_softplus_a95cee>>(
                 sycl::nd_range<3>(
                     sycl::range(1, 1, unsigned((heads + 255) / 256)) *
@@ -342,7 +342,7 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<class out_norm_a49e35>>(
                 sycl::nd_range<3>(sycl::range(1, 1, unsigned(heads)) *
                                       sycl::range(1, 1, 256),
@@ -355,4 +355,4 @@ void native_gdn_out_norm(const float* output, const float* z, const float* gamma
     }
     check_launch();
 }
-} // namespace strata::kernels
+} // namespace dacan::kernels

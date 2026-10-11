@@ -1,12 +1,12 @@
-#include "strata/core/vmm.hpp"
+#include "dacan/core/vmm.hpp"
 
-#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+#if !defined(DACAN_USE_HIP) && !defined(DACAN_HIP_GFX906)
 #include <cuda.h>
 #include <cuda_runtime.h>
 
 #include <mutex>
 
-namespace strata::core {
+namespace dacan::core {
 namespace {
 
 struct Api {
@@ -149,11 +149,11 @@ VmmChunk VmmRange::unmap(int64_t i) {
     return h;
 }
 
-}  // namespace strata::core
+}  // namespace dacan::core
 
 #else  // HIP: no virtual memory here; the elastic K/V stays off
 
-namespace strata::core {
+namespace dacan::core {
 bool vmm_available() { return false; }
 uint64_t vmm_granularity() { return 0; }
 VmmChunk vmm_chunk_new() { return 0; }
@@ -165,6 +165,6 @@ bool VmmRange::map_one(int64_t, VmmChunk) { return false; }
 bool VmmRange::set_access(int64_t, int64_t) { return false; }
 bool VmmRange::commit_run(int64_t, int64_t) { return false; }
 VmmChunk VmmRange::unmap(int64_t) { return 0; }
-}  // namespace strata::core
+}  // namespace dacan::core
 
 #endif

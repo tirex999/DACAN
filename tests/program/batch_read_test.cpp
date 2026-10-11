@@ -1,9 +1,9 @@
 // batch_read_piece: the pieces of a --batch prompt read (synthetic: no model, no GPU).
-#include "strata/program/batch_read.hpp"
+#include "dacan/program/batch_read.hpp"
 
 #include <cstdio>
 
-using strata::program::batch_read_piece;
+using dacan::program::batch_read_piece;
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
@@ -20,7 +20,7 @@ int main() {
     // layer split, nobody decoding: pieces of 8 chunks - the BYIELD of a shorter request can be taken (it was one run)
     CHECK(batch_read_piece(true, false, true, false, 2048, 8) == 8 * 2048);
     CHECK(batch_read_piece(true, false, true, false, 1024, 4) == 4096);
-    // STRATA_BATCH_YIELD_CHUNKS=0 keeps the old single run
+    // DACAN_BATCH_YIELD_CHUNKS=0 keeps the old single run
     CHECK(batch_read_piece(true, false, true, false, 2048, 0) == 0);
     // a degenerate chunk never gives a zero piece
     CHECK(batch_read_piece(true, false, false, false, 0, 8) == 1);

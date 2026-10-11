@@ -25,11 +25,11 @@ requests; they do not establish speed at long context or on other workloads.
   rest). The page cache was dropped before every engine start (`posix_fadvise(DONTNEED)` on the model files).
 - **Storage:** SATA SSD (the models and the n-gram table).
 - **OS:** Ubuntu 24.04.3 LTS, kernel 7.0.0-34-generic, driver 580.178.04.
-- **Build:** source, CUDA 12.8 (V12.8.93), gcc 13.3, `-DSTRATA_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89
-  -DSTRATA_EXPERIMENTAL_SM60=ON` (as setup builds a CUDA 12 engine), llama.cpp at the pinned 3cf0325.
-  Source: [`1872183316/Strata` branch `oldhw`](https://github.com/1872183316/Strata/tree/oldhw) at 3b67090, which is
-  main 6f32ec0 (0.1.39) + #706's two commits + #764 ported + two measurement switches (`STRATA_LOOKAHEAD_STATS`,
-  `STRATA_ROUTE_TRACE`, both off here) + the setup PRs #907, #908, #911, #912 (setup only). One binary for both arms.
+- **Build:** source, CUDA 12.8 (V12.8.93), gcc 13.3, `-DDACAN_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89
+  -DDACAN_EXPERIMENTAL_SM60=ON` (as setup builds a CUDA 12 engine), llama.cpp at the pinned 3cf0325.
+  Source: [`1872183316/DACAN` branch `oldhw`](https://github.com/1872183316/DACAN/tree/oldhw) at 3b67090, which is
+  main 6f32ec0 (0.1.39) + #706's two commits + #764 ported + two measurement switches (`DACAN_LOOKAHEAD_STATS`,
+  `DACAN_ROUTE_TRACE`, both off here) + the setup PRs #907, #908, #911, #912 (setup only). One binary for both arms.
 
 ## Models
 
@@ -51,16 +51,16 @@ What setup writes for this PC ([config-0139-path.json](config-0139-path.json), [
 for IQ3_S; Q2_0 the same with its files): context 65,536, `--kv int8 --kv-resident 32768`, `--expert-cache auto`
 (Q2_0: 7,475 slots, 9.62 GiB; IQ3_S: 3,531 slots, 9.65 GiB; 700 MiB reserved), `--prefill auto`, `--spec 4
 --spec-min-p 0.5`, the MTP draft layer, PCIe share from the engine's probe (0.17 for both models). No vision, no calibration, no speed
-projection. `STRATA_DECODE_TIMING=1` in both arms (one log line per request).
+projection. `DACAN_DECODE_TIMING=1` in both arms (one log line per request).
 
-- **0.1.39 path:** `STRATA_Q2_LEGACY=1` (#706's switch back to the current Q2_0 kernel), `STRATA_ADAPT_LAG=1` (#463's
+- **0.1.39 path:** `DACAN_Q2_LEGACY=1` (#706's switch back to the current Q2_0 kernel), `DACAN_ADAPT_LAG=1` (#463's
   wait, #764's switch back), the default tier (every 4 rounds, 96 swaps, decay 0.7).
 - **Improved:** #706's kernel and #764's lag 2 (the branch's defaults), `--adapt-every 1 --adapt-swaps 160
   --adapt-decay 0.97`.
 
 ## Method
 
-[strata_bench.py](strata_bench.py) with [prompts.py](prompts.py), against the server (`serve/server.py`, port 8095):
+[dacan_bench.py](dacan_bench.py) with [prompts.py](prompts.py), against the server (`serve/server.py`, port 8095):
 one warm-up request ("你好", 16 tokens), then 4 prompts - a Chinese essay, a code edit (add type hints and docstrings
 to ~60 lines of Python), an English-to-Chinese translation, an explanation of TCP's handshakes - each twice, greedy
 (temperature 0), 512 tokens cap, thinking off (`enable_thinking: false`); then, in round c only, a 3,454-token
@@ -93,7 +93,7 @@ Generated tokens: explanation always 512; code edit 401-413; essay 362-435 (gree
 arms - other window sizes and other experts in VRAM round differently, #152); translation 103-112. All requests are in
 [results.json](results.json).
 
-Where the time goes (Q2_0, code edit, `STRATA_DECODE_TIMING`): 71.4 ms per verify window on the 0.1.39 path (40.1 ms
+Where the time goes (Q2_0, code edit, `DACAN_DECODE_TIMING`): 71.4 ms per verify window on the 0.1.39 path (40.1 ms
 the CPU's experts, 10.4 per layer-window) and 56.2 ms improved (28.8 ms, 7.5).
 
 ## Limits

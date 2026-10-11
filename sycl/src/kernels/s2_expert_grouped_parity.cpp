@@ -26,8 +26,8 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/kernels/f16_bits.hpp"
-#include "strata/kernels/s2_expert_grouped.hpp"
+#include "dacan/kernels/f16_bits.hpp"
+#include "dacan/kernels/s2_expert_grouped.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -41,7 +41,7 @@
 #include <string>
 #include <vector>
 
-namespace k = strata::kernels;
+namespace k = dacan::kernels;
 
 namespace {
 // The blob geometry, `cpu/expert.hpp`'s (restated as in the kernel).
@@ -689,7 +689,7 @@ void bench() {
     };
 
     // per-hit path, decode: 9 hits of 10 (5090-like residency), 5 of 10, and the low-residency 1-3 hits, where the
-    // new kernels' grid (80 gate/up blocks per hit) is below one block per SM - see `STRATA_GROUPED_PAIR_MIN_HITS`
+    // new kernels' grid (80 gate/up blocks per hit) is below one block per SM - see `DACAN_GROUPED_PAIR_MIN_HITS`
     for (const int n_hits : {9, 5, 3, 2, 1}) {
         std::vector<int32_t> slots((size_t) SETS * n_hits), dst(K);
         for (auto& v : slots) v = (int32_t) (rng() % nb);

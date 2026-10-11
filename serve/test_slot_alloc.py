@@ -1,4 +1,4 @@
-"""serve/test_slot_alloc.py - which batch slot a request gets (StrataEngine.pick_slot), no engine needed.
+"""serve/test_slot_alloc.py - which batch slot a request gets (DacanEngine.pick_slot), no engine needed.
 
     python -m unittest serve.test_slot_alloc -v
 """
@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve.server import StrataEngine  # noqa: E402
+from serve.server import DacanEngine  # noqa: E402
 
 
 def engine(batch, groups, pipelined=True):
-    e = object.__new__(StrataEngine)          # pick_slot reads only the slot tables
+    e = object.__new__(DacanEngine)          # pick_slot reads only the slot tables
     gs = batch // groups
     e.batch = batch
     e.slot_order = [g * gs + t for t in range(gs) for g in range(groups)]

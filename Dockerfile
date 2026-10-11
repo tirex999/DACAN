@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Strata: Qwen3.8-Flash-Next on NVIDIA GPUs (RTX 30/40/50, 12+ GB VRAM; two or
+# DACAN: Qwen3.8-Flash-Next on NVIDIA GPUs (RTX 30/40/50, 12+ GB VRAM; two or
 # three cards can share one model, 8 GB each - docs/MULTI_GPU.md).
 #
 # The engine is compiled during docker build, so the first container start only
@@ -11,16 +11,16 @@
 # build; a card outside the set needs a rebuild with its own arch.
 #
 # Build:
-#   docker build -t strata .
-#   docker build -t strata --build-arg CUDA_ARCHITECTURES=89 .        # RTX 40 only
+#   docker build -t dacan .
+#   docker build -t dacan --build-arg CUDA_ARCHITECTURES=89 .        # RTX 40 only
 #
 # Run (host needs an NVIDIA driver >= 580 and nvidia-container-toolkit):
 #   docker run --rm --gpus all \
 #     -p 8080:8080 \
 #     --ulimit memlock=-1 \
-#     -v strata-data:/data \
+#     -v dacan-data:/data \
 #     -e MODEL=IQ2_XS \
-#     strata
+#     dacan
 #
 # Setup choices are env vars, read by docker-entrypoint.sh: FAMILY, MODEL, CONTEXT,
 # VISION (no | yes | cpu), KV (int8 | q4_0 | k8v4), GPU (one card) or GPUS ("0,2"
@@ -28,7 +28,7 @@
 # GGUF_DIR (GGUF files you already have), RESIDENT_BUDGET_GIB, KV_STREAMING.
 #
 # Only the model files, the prepared pack, the MTP layer and the install config
-# live in the /data volume; the engine is part of the image. Strata loads 32-62 GB
+# live in the /data volume; the engine is part of the image. DACAN loads 32-62 GB
 # into RAM, so a capped container needs -e LOW_RAM=on: setup.py reads the RAM from
 # /proc/meminfo, which here is the host's total, not the container's limit. Add an
 # API key before exposing the port to a network: -e API_KEY=<secret>. Pass
@@ -41,17 +41,17 @@
 
 FROM nvidia/cuda:13.0.0-devel-ubuntu24.04
 
-# STRATA_EXECV=1: setup.py replaces itself with the server, so the server is PID 1
+# DACAN_EXECV=1: setup.py replaces itself with the server, so the server is PID 1
 # and docker stop's SIGTERM reaches it (see setup.start). Normal Linux starts, which
 # don't set it, keep spawning the server as a child.
-ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 STRATA_EXECV=1
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 DACAN_EXECV=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git libatomic1 libgomp1 \
         python3 python3-pip python3-venv unzip \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /opt/strata
+WORKDIR /opt/dacan
 COPY . .
 
 # RTX 20 (75), RTX 30 (86), RTX 40 (89), RTX 50 (120), plus 80 for A-series. CMakeLists
@@ -78,13 +78,13 @@ nvcc, _ = setup.find_nvcc()
 arch = os.environ.get("CUDA_ARCHITECTURES", "75;80;86;89;120").strip().strip('"').replace(",", ";")
 vision = "gpu" if os.environ.get("BUILD_VISION", "1") == "1" else "none"
 
-setup.cmake_build(setup.ROOT, setup.ROOT / "build", "strata",
-    ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF",
+setup.cmake_build(setup.ROOT, setup.ROOT / "build", "dacan",
+    ["-DDACAN_ENABLE_CUDA=ON", "-DDACAN_BUILD_TESTS=OFF",
      f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}",
-     f"-DSTRATA_GGML_DIR={llama}"], None, "build-strata.bat")
+     f"-DDACAN_GGML_DIR={llama}"], None, "build-dacan.bat")
 if vision != "none":
-    setup.cmake_build(setup.ROOT / "tools" / "vision", setup.ROOT / "build-vision", "strata-vision",
-        [f"-DLLAMA_DIR={llama}", "-DSTRATA_VISION_CUDA=ON", "-DSTRATA_PORTABLE=OFF",
+    setup.cmake_build(setup.ROOT / "tools" / "vision", setup.ROOT / "build-vision", "dacan-vision",
+        [f"-DLLAMA_DIR={llama}", "-DDACAN_VISION_CUDA=ON", "-DDACAN_PORTABLE=OFF",
          f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}"], None, "build-vision.bat")
 
 eng = setup.ROOT / "engine"

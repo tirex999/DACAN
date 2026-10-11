@@ -26,12 +26,12 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/sycl_math.hpp"
-#include "strata/sycl_queue.hpp"
-#include "strata/kernels/native_mmvq.hpp"
-#include "strata/kernels/dp4a.hpp"
-#include "strata/kernels/q8_1_finite.hpp"
-#include "strata/kernels/iq_kernels.hpp"
+#include "dacan/sycl_math.hpp"
+#include "dacan/sycl_queue.hpp"
+#include "dacan/kernels/native_mmvq.hpp"
+#include "dacan/kernels/dp4a.hpp"
+#include "dacan/kernels/q8_1_finite.hpp"
+#include "dacan/kernels/iq_kernels.hpp"
 #include "s26_tsum.dp.hpp"
 
 #include <algorithm>
@@ -47,11 +47,11 @@
 #include <vector>
 #include <cmath>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
-#ifndef STRATA_MMVQ_UNROLL
-#define STRATA_MMVQ_UNROLL 2
+#ifndef DACAN_MMVQ_UNROLL
+#define DACAN_MMVQ_UNROLL 2
 #endif
 constexpr int QK = 256;
 constexpr int Q8K = 32;
@@ -158,11 +158,11 @@ template <int SG> __dpct_inline__ float sg_sum(float x) {   // SYCL port: warp_s
     return x;
 }
 // SYCL port: the decode mmvq kernels as Xe2-native SIMD16 sub-groups (twice the registers per lane, same 128
-// threads per group) or as the CUDA-shaped 32-lane warp (default). STRATA_MMVQ_SG: 16 = all SIMD16, 1 = IQ4_XS
+// threads per group) or as the CUDA-shaped 32-lane warp (default). DACAN_MMVQ_SG: 16 = all SIMD16, 1 = IQ4_XS
 // only, 2 = short outputs (n_out <= 1024) only, 3 = both. mmvq_sg_bench alone: SIMD16 wins on IQ4_XS (up to
 // 1.45x) and short outputs (up to 1.3x), loses 10-25% on the large K-quant projections.
 inline int mmvq_sg() {
-    static const int v = std::getenv("STRATA_MMVQ_SG") ? std::atoi(std::getenv("STRATA_MMVQ_SG")) : 32;
+    static const int v = std::getenv("DACAN_MMVQ_SG") ? std::atoi(std::getenv("DACAN_MMVQ_SG")) : 32;
     return v;
 }
 inline bool mmvq_sg16(bool iq4xs, int n_out) {
@@ -243,8 +243,8 @@ q5_q8_dot_impl(const int *__restrict__ vl, const int *__restrict__ vh,
         const int vh1i = ((vh[1] >> i) << 4) & 0x10101010;
         const int v0i = vl0i | vh0i;
         const int v1i = vl1i | vh1i;
-        const int dot1 = STRATA_DP4A(v0i, u[2 * i], STRATA_DP4A(v1i, u[2 * i + 1], 0));
-        const int dot2 = STRATA_DP4A(0x01010101, u[2 * i], STRATA_DP4A(0x01010101, u[2 * i + 1], 0));
+        const int dot1 = DACAN_DP4A(v0i, u[2 * i], DACAN_DP4A(v1i, u[2 * i + 1], 0));
+        const int dot2 = DACAN_DP4A(0x01010101, u[2 * i], DACAN_DP4A(0x01010101, u[2 * i + 1], 0));
         sumf_d += d8[i] * (dot1 * sc[i]);
         sumf_m += d8[i] * (dot2 * m[i]);
     }
@@ -372,8 +372,8 @@ __dpct_inline__ float q2_q8_dot(const Q20Block *__restrict__ w,
         const int qo = dpct::byte_level_permute(0x020100ff, 0x020100ff, q >> 2);
         const int qx = dpct::byte_level_permute(qe, qo, 0x5140);
         const int qy = dpct::byte_level_permute(qe, qo, 0x7362);
-        sumi = STRATA_DP4A(u, qx, sumi);
-        sumi = STRATA_DP4A(v, qy, sumi);
+        sumi = DACAN_DP4A(u, qx, sumi);
+        sumi = DACAN_DP4A(v, qy, sumi);
     }
     const float d8 = chunk->ds[0];
     return d2 * d8 * sumi;
@@ -460,7 +460,7 @@ __dpct_inline__ float q3_q8_dot_impl(int vl, int vh, const int *__restrict__ u,
         const int vih = ((vh >> i) << 2) & 0x04040404;
         const int vi =
             dpct::vectorized_binary<sycl::char4>(vil, vih, dpct::sub_sat());
-        sumf += d8[i] * (STRATA_DP4A(vi, u[i], 0) * sc);
+        sumf += d8[i] * (DACAN_DP4A(vi, u[i], 0) * sc);
     }
     return d3 * sumf;
 }
@@ -541,7 +541,7 @@ inline dpct::global_memory<int8_t, 1>& iq4nl_values = *new dpct::global_memory<i
 
 static constexpr int8_t kIq4nlTable[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 __dpct_inline__ sycl::int2 iq4_table_lookup(int q4, int8_t *iq4nl_values) {
-#if defined(STRATA_HIP_GFX906)
+#if defined(DACAN_HIP_GFX906)
     // AMD: llama.cpp's HIP lookup (see iq_kernels.cu get_int_from_table_16): 4 v_perm_b32 per 8 values
     const uint32_t* v32 = reinterpret_cast<const uint32_t*>(iq4nl_values);
     const uint32_t q_even = (uint32_t) q4, q_odd = (uint32_t) q4 >> 4;
@@ -583,8 +583,8 @@ __dpct_inline__ float iq4_xs_q8_dot(const IQ4XSBlock *__restrict__ w,
         const sycl::int2 v = iq4_table_lookup(aux_q4, iq4nl_values);
         const int u0 = reinterpret_cast<const int*>(x[iqs / 4].qs)[j];
         const int u1 = reinterpret_cast<const int*>(x[iqs / 4].qs)[j + 4];
-        sumi = STRATA_DP4A(v.x(), u0, sumi);
-        sumi = STRATA_DP4A(v.y(), u1, sumi);
+        sumi = DACAN_DP4A(v.x(), u0, sumi);
+        sumi = DACAN_DP4A(v.y(), u1, sumi);
     }
     const int ls = ((w->scales_l[iqs / 8] >> (iqs & 0x04)) & 0x0f) |
                    (((w->scales_h >> (iqs / 2)) & 0x03) << 4);
@@ -658,8 +658,8 @@ q4_q8_dot_impl(const int *__restrict__ v, const int *__restrict__ u,
     for (int i = 0; i < 2; ++i) {
         const int v0i = (v[0] >> (4 * i)) & 0x0f0f0f0f;
         const int v1i = (v[1] >> (4 * i)) & 0x0f0f0f0f;
-        const int dot1 = STRATA_DP4A(v1i, u[2 * i + 1], STRATA_DP4A(v0i, u[2 * i], 0));
-        const int dot2 = STRATA_DP4A(0x01010101, u[2 * i + 1], STRATA_DP4A(0x01010101, u[2 * i], 0));
+        const int dot1 = DACAN_DP4A(v1i, u[2 * i + 1], DACAN_DP4A(v0i, u[2 * i], 0));
+        const int dot2 = DACAN_DP4A(0x01010101, u[2 * i + 1], DACAN_DP4A(0x01010101, u[2 * i], 0));
         sumf_d += d8[i] * (dot1 * sc[i]);
         sumf_m += d8[i] * (dot2 * m[i]);
     }
@@ -771,7 +771,7 @@ __dpct_inline__ float q6_q8_dot_impl(int vl, int vh, const int *__restrict__ u,
         const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
         const int vi = dpct::vectorized_binary<sycl::char4>(
             vil | vih, 0x20202020, dpct::sub_sat());
-        sumf += d8[i] * (STRATA_DP4A(vi, u[i], 0) * sc);
+        sumf += d8[i] * (DACAN_DP4A(vi, u[i], 0) * sc);
     }
     return d * sumf;
 }
@@ -857,8 +857,8 @@ __dpct_inline__ float small_q8_dot(const Q40Block *__restrict__ w,
         const int v = load_int_b2(w->qs, iqs + i);
         const int vi0 = (v >> 0) & 0x0f0f0f0f;
         const int vi1 = (v >> 4) & 0x0f0f0f0f;
-        sumi = STRATA_DP4A(vi0, reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
-        sumi = STRATA_DP4A(vi1, reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
+        sumi = DACAN_DP4A(vi0, reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
+        sumi = DACAN_DP4A(vi1, reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
     }
     const sycl::float2 ds =
         (x->ds).template convert<float, sycl::rounding_mode::automatic>();
@@ -879,13 +879,13 @@ __dpct_inline__ float small_q8_dot(const Q50Block *__restrict__ w,
         vi0 |= (vh << 11) & 0x00001000;
         vi0 |= (vh << 18) & 0x00100000;
         vi0 |= (vh << 25) & 0x10000000;
-        sumi = STRATA_DP4A(vi0, reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
+        sumi = DACAN_DP4A(vi0, reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
         int vi1 = (vl >> 4) & 0x0f0f0f0f;
         vi1 |= (vh >> 12) & 0x00000010;
         vi1 |= (vh >> 5) & 0x00001000;
         vi1 |= (vh << 2) & 0x00100000;
         vi1 |= (vh << 9) & 0x10000000;
-        sumi = STRATA_DP4A(vi1, reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
+        sumi = DACAN_DP4A(vi1, reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
     }
     const sycl::float2 ds =
         (x->ds).template convert<float, sycl::rounding_mode::automatic>();
@@ -901,7 +901,7 @@ __dpct_inline__ float small_q8_dot(const Q80Block *__restrict__ w,
     for (int i = 0; i < 2; ++i) {
         const int v = load_int_b2(w->qs, iqs + i);
         const int u = reinterpret_cast<const int*>(x->qs)[iqs + i];
-        sumi = STRATA_DP4A(v, u, sumi);
+        sumi = DACAN_DP4A(v, u, sumi);
     }
     const float d0 = w->d;
     const float d1 = x->ds[0];
@@ -917,8 +917,8 @@ __dpct_inline__ float small_q8_dot(const IQ4NLBlock *__restrict__ w,
     for (int i = 0; i < 2; ++i) {
         const sycl::int2 v =
             iq4_table_lookup(load_int_b2(w->qs, iqs + i), iq4nl_values);
-        sumi = STRATA_DP4A(v.x(), q8[i], sumi);
-        sumi = STRATA_DP4A(v.y(), q8[i + 4], sumi);
+        sumi = DACAN_DP4A(v.x(), q8[i], sumi);
+        sumi = DACAN_DP4A(v.y(), q8[i + 4], sumi);
     }
     const float d = sycl::vec<sycl::half, 1>(w->d)
                         .convert<float, sycl::rounding_mode::automatic>()[0] *
@@ -1101,8 +1101,8 @@ struct Q20Traits {
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            sumi = STRATA_DP4A(q8[j * 2], r.qx[j], sumi);
-            sumi = STRATA_DP4A(q8[j * 2 + 1], r.qy[j], sumi);
+            sumi = DACAN_DP4A(q8[j * 2], r.qx[j], sumi);
+            sumi = DACAN_DP4A(q8[j * 2 + 1], r.qy[j], sumi);
         }
         const float d8 = chunk->ds[0];
         return r.d2 * d8 * sumi;
@@ -1163,7 +1163,7 @@ struct Q6KTraits {
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
             const int u = reinterpret_cast<const int*>(x[r.bq8_offset + 2 * i].qs)[iqs % 8];
-            sumf += x[r.bq8_offset + 2 * i].ds[0] * r.dsc[i] * (float) strata::dp4a(r.vi[i], u, 0);
+            sumf += x[r.bq8_offset + 2 * i].ds[0] * r.dsc[i] * (float) dacan::dp4a(r.vi[i], u, 0);
         }
         return sumf;
     }
@@ -1181,8 +1181,8 @@ struct Q6KTraits {
         return a;
     }
     static float dot(const W& r, const A& a) {
-        return a.ds[0] * r.dsc[0] * (float) strata::dp4a(r.vi[0], a.u[0], 0) +
-               a.ds[1] * r.dsc[1] * (float) strata::dp4a(r.vi[1], a.u[1], 0);
+        return a.ds[0] * r.dsc[0] * (float) dacan::dp4a(r.vi[0], a.u[0], 0) +
+               a.ds[1] * r.dsc[1] * (float) dacan::dp4a(r.vi[1], a.u[1], 0);
     }
 };
 struct IQ4XSTraits {
@@ -1207,8 +1207,8 @@ struct IQ4XSTraits {
         for (int j = 0; j < 4; ++j) {
             const int u0 = reinterpret_cast<const int*>(x[iqs / 4].qs)[j];
             const int u1 = reinterpret_cast<const int*>(x[iqs / 4].qs)[j + 4];
-            sumi = STRATA_DP4A(r.v[j].x(), u0, sumi);
-            sumi = STRATA_DP4A(r.v[j].y(), u1, sumi);
+            sumi = DACAN_DP4A(r.v[j].x(), u0, sumi);
+            sumi = DACAN_DP4A(r.v[j].y(), u1, sumi);
         }
         sumi *= r.ls - 32;
         const float d = r.dw * x[iqs / 4].ds[0];
@@ -1216,7 +1216,7 @@ struct IQ4XSTraits {
     }
 };
 // The four 32-element formats: `load` decodes the two 32-bit weight chunks and block scale once per (row, block),
-// and `apply` runs the exact same STRATA_DP4A and scale arithmetic per activation column as `small_q8_dot`.
+// and `apply` runs the exact same DACAN_DP4A and scale arithmetic per activation column as `small_q8_dot`.
 template<typename Weight, int Qi>
 struct SmallTraits;
 
@@ -1241,8 +1241,8 @@ struct SmallTraits<Q40Block, 4> {
         int sumi = 0;
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            sumi = STRATA_DP4A(r.vi0[i], reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
-            sumi = STRATA_DP4A(r.vi1[i], reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
+            sumi = DACAN_DP4A(r.vi0[i], reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
+            sumi = DACAN_DP4A(r.vi1[i], reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
         }
         const sycl::float2 ds =
             (x->ds).template convert<float, sycl::rounding_mode::automatic>();
@@ -1283,8 +1283,8 @@ struct SmallTraits<Q50Block, 4> {
         int sumi = 0;
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            sumi = STRATA_DP4A(r.vi0[i], reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
-            sumi = STRATA_DP4A(r.vi1[i], reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
+            sumi = DACAN_DP4A(r.vi0[i], reinterpret_cast<const int*>(x->qs)[iqs + i], sumi);
+            sumi = DACAN_DP4A(r.vi1[i], reinterpret_cast<const int*>(x->qs)[iqs + i + 4], sumi);
         }
         const sycl::float2 ds =
             (x->ds).template convert<float, sycl::rounding_mode::automatic>();
@@ -1310,7 +1310,7 @@ struct SmallTraits<Q80Block, 8> {
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
             const int u = reinterpret_cast<const int*>(x->qs)[iqs + i];
-            sumi = STRATA_DP4A(r.v[i], u, sumi);
+            sumi = DACAN_DP4A(r.v[i], u, sumi);
         }
         const float d1 = x->ds[0];
         return r.d0 * d1 * float(sumi);
@@ -1338,8 +1338,8 @@ struct SmallTraits<IQ4NLBlock, 4> {
         int sumi = 0;
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            sumi = STRATA_DP4A(r.v[i].x(), q8[i], sumi);
-            sumi = STRATA_DP4A(r.v[i].y(), q8[i + 4], sumi);
+            sumi = DACAN_DP4A(r.v[i].x(), q8[i], sumi);
+            sumi = DACAN_DP4A(r.v[i].y(), q8[i + 4], sumi);
         }
         const float d = r.dw * x->ds[0];
         return d * sumi;
@@ -1352,13 +1352,13 @@ struct SmallTraits<IQ4NLBlock, 4> {
 // equal to ncols = 1 only to float rounding (the cross-warp reduction groups partial sums differently).
 bool g_multi_exact = true;   // until the upstream layout is timed on an idle GPU (plan rule: default only what is measured)
 
-// S26 STRATA_TSUM=1 (TS): warp 0's NCOLS x ROWS sums as one transposed butterfly (s26_tsum.cuh), bitwise the same
+// S26 DACAN_TSUM=1 (TS): warp 0's NCOLS x ROWS sums as one transposed butterfly (s26_tsum.cuh), bitwise the same
 static bool s26_tsum_on() {
-    static const bool on = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
+    static const bool on = [] { const char* v = std::getenv("DACAN_TSUM"); return v && v[0] == '1'; }();
     return on;
 }
 
-// S26 STRATA_LFUSE (PAIR): blocks n_out.. compute the same rows of w2 into y2 (two matrices of one shape on one
+// S26 DACAN_LFUSE (PAIR): blocks n_out.. compute the same rows of w2 into y2 (two matrices of one shape on one
 // input in one launch; each output's code is the single matrix's)
 template <typename F, int NCOLS, int NW, int ROWS, bool TS = false,
           bool PAIR = false, int SG = WARP>
@@ -1387,7 +1387,7 @@ native_mmvq_multi_kernel(const typename F::Block *__restrict__ w,
     const int blocks_per_row = n_in / F::DIV;
     const int x_stride = n_in / Q8K;                   // Q8_1 blocks per activation column
     float tmp[NCOLS][ROWS] = {};
-#pragma unroll STRATA_MMVQ_UNROLL   // SYCL port: several 256-blocks' loads in flight per warp (bytes in flight, not ALU)
+#pragma unroll DACAN_MMVQ_UNROLL   // SYCL port: several 256-blocks' loads in flight per warp (bytes in flight, not ALU)
     for (int kbx = tid / F::T; kbx < blocks_per_row; kbx += BPI) {
         const int kby = kbx * F::KBY;
         const int kqs = F::kqs(tid);
@@ -1531,8 +1531,8 @@ __dpct_inline__ sycl::int4 load16_a2(const void* p) {
     for (int i = 0; i < 4; ++i) o[i] = half ? (w[i] >> 16) | (w[i + 1] << 16) : w[i];
     return sycl::int4((int) o[0], (int) o[1], (int) o[2], (int) o[3]);
 }
-inline bool q6k_a2() {   // STRATA_MMVQ_A2=0 turns the aligned-load path off
-    static const bool v = std::getenv("STRATA_MMVQ_A2") == nullptr || std::atoi(std::getenv("STRATA_MMVQ_A2")) != 0;
+inline bool q6k_a2() {   // DACAN_MMVQ_A2=0 turns the aligned-load path off
+    static const bool v = std::getenv("DACAN_MMVQ_A2") == nullptr || std::atoi(std::getenv("DACAN_MMVQ_A2")) != 0;
     return v;
 }
 
@@ -1599,10 +1599,10 @@ void native_mmvq_q6k_wide_kernel(const Q6KBlock* __restrict__ w, const Q81Block*
 #pragma unroll
             for (int j = 0; j < NCOLS; ++j) {
                 int s0 = 0, s1 = 0;
-                s0 = strata::dp4a(vi0[0], u0[j].x(), s0); s0 = strata::dp4a(vi0[1], u0[j].y(), s0);
-                s0 = strata::dp4a(vi0[2], u0[j].z(), s0); s0 = strata::dp4a(vi0[3], u0[j].w(), s0);
-                s1 = strata::dp4a(vi1[0], u1[j].x(), s1); s1 = strata::dp4a(vi1[1], u1[j].y(), s1);
-                s1 = strata::dp4a(vi1[2], u1[j].z(), s1); s1 = strata::dp4a(vi1[3], u1[j].w(), s1);
+                s0 = dacan::dp4a(vi0[0], u0[j].x(), s0); s0 = dacan::dp4a(vi0[1], u0[j].y(), s0);
+                s0 = dacan::dp4a(vi0[2], u0[j].z(), s0); s0 = dacan::dp4a(vi0[3], u0[j].w(), s0);
+                s1 = dacan::dp4a(vi1[0], u1[j].x(), s1); s1 = dacan::dp4a(vi1[1], u1[j].y(), s1);
+                s1 = dacan::dp4a(vi1[2], u1[j].z(), s1); s1 = dacan::dp4a(vi1[3], u1[j].w(), s1);
                 acc[r][j] += ds0[j] * dsc0[r] * (float) s0 + ds1[j] * dsc1[r] * (float) s1;
             }
         }
@@ -1669,10 +1669,10 @@ void native_mmvq_q6k_pf_kernel(const Q6KBlock* __restrict__ w, const Q81Block* _
                 const sycl::int4 a0 = reinterpret_cast<const sycl::int4*>(xb[0].qs)[u_int4];
                 const sycl::int4 a1 = reinterpret_cast<const sycl::int4*>(xb[2].qs)[u_int4];
                 int s0 = 0, s1 = 0;
-                s0 = strata::dp4a(vi0[0], a0.x(), s0); s0 = strata::dp4a(vi0[1], a0.y(), s0);
-                s0 = strata::dp4a(vi0[2], a0.z(), s0); s0 = strata::dp4a(vi0[3], a0.w(), s0);
-                s1 = strata::dp4a(vi1[0], a1.x(), s1); s1 = strata::dp4a(vi1[1], a1.y(), s1);
-                s1 = strata::dp4a(vi1[2], a1.z(), s1); s1 = strata::dp4a(vi1[3], a1.w(), s1);
+                s0 = dacan::dp4a(vi0[0], a0.x(), s0); s0 = dacan::dp4a(vi0[1], a0.y(), s0);
+                s0 = dacan::dp4a(vi0[2], a0.z(), s0); s0 = dacan::dp4a(vi0[3], a0.w(), s0);
+                s1 = dacan::dp4a(vi1[0], a1.x(), s1); s1 = dacan::dp4a(vi1[1], a1.y(), s1);
+                s1 = dacan::dp4a(vi1[2], a1.z(), s1); s1 = dacan::dp4a(vi1[3], a1.w(), s1);
                 acc[j] += (float) xb[0].ds[0] * dsc0[u] * (float) s0 + (float) xb[2].ds[0] * dsc1[u] * (float) s1;
             }
         }
@@ -1686,12 +1686,12 @@ void native_mmvq_q6k_pf_kernel(const Q6KBlock* __restrict__ w, const Q81Block* _
         if (lane == 0) y[std::size_t(j) * n_out + row] = v;
     }
 }
-inline int q6k_pf() {   // STRATA_MMVQ_PF: weight-load steps issued ahead in the wide Q6_K kernel (0 = off)
-    static const int v = std::getenv("STRATA_MMVQ_PF") ? std::atoi(std::getenv("STRATA_MMVQ_PF")) : 0;
+inline int q6k_pf() {   // DACAN_MMVQ_PF: weight-load steps issued ahead in the wide Q6_K kernel (0 = off)
+    static const int v = std::getenv("DACAN_MMVQ_PF") ? std::atoi(std::getenv("DACAN_MMVQ_PF")) : 0;
     return v;
 }
 inline int q6k_wide_rpw() {
-    static const int v = std::getenv("STRATA_MMVQ_WIDE_RPW") ? std::atoi(std::getenv("STRATA_MMVQ_WIDE_RPW")) : 1;
+    static const int v = std::getenv("DACAN_MMVQ_WIDE_RPW") ? std::atoi(std::getenv("DACAN_MMVQ_WIDE_RPW")) : 1;
     return v;
 }
 template <int NCOLS>
@@ -1702,13 +1702,13 @@ void launch_q6k_wide(const void* weights, const void* x_q8_1, float* y, int n_in
     if (const int pf = q6k_pf(); pf > 0) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         const sycl::range<3> t(1, WARPS, WARP);
-#define STRATA_Q6PF(UU) if (pf == UU) { \
+#define DACAN_Q6PF(UU) if (pf == UU) { \
             s->parallel_for<dpct_kernel_name<class native_mmvq_q6k_pf, dpct_kernel_scalar<NCOLS>, dpct_kernel_scalar<UU>>>( \
                 sycl::nd_range<3>(sycl::range(1, 1, blocks) * t, t), \
                 [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_q6k_pf_kernel<NCOLS, UU>(w, x, y, n_in, n_out); }); \
             return; }
-        STRATA_Q6PF(2) STRATA_Q6PF(3) STRATA_Q6PF(4) STRATA_Q6PF(6)
-#undef STRATA_Q6PF
+        DACAN_Q6PF(2) DACAN_Q6PF(3) DACAN_Q6PF(4) DACAN_Q6PF(6)
+#undef DACAN_Q6PF
     }
     if (rpw == 1 && q6k_a2()) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -1727,14 +1727,14 @@ void launch_q6k_wide(const void* weights, const void* x_q8_1, float* y, int n_in
             [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(16)]] { native_mmvq_q6k_wide_kernel<NCOLS, 1, 16>(w, x, y, n_in, n_out); });
         return;
     }
-#define STRATA_Q6W(RP) if (rpw == RP) { \
+#define DACAN_Q6W(RP) if (rpw == RP) { \
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS * RP - 1) / (WARPS * RP)); \
         s->parallel_for<dpct_kernel_name<class native_mmvq_q6k_wide, dpct_kernel_scalar<NCOLS>, dpct_kernel_scalar<RP>>>( \
             sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)), \
             [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_q6k_wide_kernel<NCOLS, RP>(w, x, y, n_in, n_out); }); \
         return; }
-    STRATA_Q6W(1) STRATA_Q6W(2) STRATA_Q6W(4)
-#undef STRATA_Q6W
+    DACAN_Q6W(1) DACAN_Q6W(2) DACAN_Q6W(4)
+#undef DACAN_Q6W
     const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
     s->parallel_for<dpct_kernel_name<class native_mmvq_q6k_wide1, dpct_kernel_scalar<NCOLS>>>(
         sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)),
@@ -1752,8 +1752,8 @@ __dpct_inline__ sycl::int4 ld_q8_16(const Q81Block* b, int half) {   // Q8_1 qs 
     return sycl::int4(q[0], q[1], q[2], q[3]);
 }
 __dpct_inline__ int dp4a4(const sycl::int4 a, const sycl::int4 b, int acc) {
-    acc = strata::dp4a(a.x(), b.x(), acc); acc = strata::dp4a(a.y(), b.y(), acc);
-    acc = strata::dp4a(a.z(), b.z(), acc); return strata::dp4a(a.w(), b.w(), acc);
+    acc = dacan::dp4a(a.x(), b.x(), acc); acc = dacan::dp4a(a.y(), b.y(), acc);
+    acc = dacan::dp4a(a.z(), b.z(), acc); return dacan::dp4a(a.w(), b.w(), acc);
 }
 __dpct_inline__ void k4_scale_min(const uint8_t* sc, int j, float& s, float& m) {   // ggml get_scale_min_k4
     if (j < 4) { s = (float) (sc[j] & 63); m = (float) (sc[j + 4] & 63); }
@@ -1867,14 +1867,14 @@ void launch_wide(const void* weights, const void* x_q8_1, float* y, int n_in, in
         sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)),
         [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_wide_kernel<F, NCOLS>(w, x, y, n_in, n_out); });
 }
-inline bool wide_k() {   // STRATA_MMVQ_WIDE_K=0: Q4_K/Q5_K/IQ4_XS through the multi kernel (the old path)
-    static const bool v = std::getenv("STRATA_MMVQ_WIDE_K") == nullptr || std::atoi(std::getenv("STRATA_MMVQ_WIDE_K")) != 0;
+inline bool wide_k() {   // DACAN_MMVQ_WIDE_K=0: Q4_K/Q5_K/IQ4_XS through the multi kernel (the old path)
+    static const bool v = std::getenv("DACAN_MMVQ_WIDE_K") == nullptr || std::atoi(std::getenv("DACAN_MMVQ_WIDE_K")) != 0;
     return v;
 }
 template <typename F>
 bool try_wide(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
     if (!wide_k() || ncols < 1 || ncols > 8 || n_in % QK != 0) return false;
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 1: launch_wide<F, 1>(weights, x_q8_1, y, n_in, n_out, s); return true;
         case 2: launch_wide<F, 2>(weights, x_q8_1, y, n_in, n_out, s); return true;
@@ -1956,14 +1956,14 @@ void launch_wide32(const void* weights, const void* x_q8_1, float* y, int n_in, 
         sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)),
         [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_wide32_kernel<F, NCOLS>(w, x, y, n_in, n_out); });
 }
-inline bool wide_32() {   // STRATA_MMVQ_WIDE_32=0: Q8_0/IQ4_NL through the small/multi kernels (the old path)
-    static const bool v = std::getenv("STRATA_MMVQ_WIDE_32") == nullptr || std::atoi(std::getenv("STRATA_MMVQ_WIDE_32")) != 0;
+inline bool wide_32() {   // DACAN_MMVQ_WIDE_32=0: Q8_0/IQ4_NL through the small/multi kernels (the old path)
+    static const bool v = std::getenv("DACAN_MMVQ_WIDE_32") == nullptr || std::atoi(std::getenv("DACAN_MMVQ_WIDE_32")) != 0;
     return v;
 }
 template <typename F>
 bool try_wide32(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
     if (!wide_32() || ncols < 1 || ncols > 8 || n_in % 32 != 0) return false;
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 1: launch_wide32<F, 1>(weights, x_q8_1, y, n_in, n_out, s); return true;
         case 2: launch_wide32<F, 2>(weights, x_q8_1, y, n_in, n_out, s); return true;
@@ -1986,7 +1986,7 @@ void launch_q6k_wide224(const void* weights, const void* x_q8_1, float* y, int n
         sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)),
         [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_q6k_wide_kernel<NCOLS, 1, WARP, 224>(w, x, y, n_in, n_out); });
 }
-bool g_q6k_wide = std::getenv("STRATA_MMVQ_WIDE") == nullptr || std::atoi(std::getenv("STRATA_MMVQ_WIDE")) != 0;
+bool g_q6k_wide = std::getenv("DACAN_MMVQ_WIDE") == nullptr || std::atoi(std::getenv("DACAN_MMVQ_WIDE")) != 0;
 
 template <typename F, int NCOLS, int RPW>
 void launch_rowwarp(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, dpct::queue_ptr s) {
@@ -1997,8 +1997,8 @@ void launch_rowwarp(const void* weights, const void* x_q8_1, float* y, int n_in,
         sycl::nd_range<3>(sycl::range(1, 1, blocks) * sycl::range(1, WARPS, WARP), sycl::range(1, WARPS, WARP)),
         [=](sycl::nd_item<3>) [[sycl::reqd_sub_group_size(32)]] { native_mmvq_rowwarp_kernel<F, NCOLS, RPW>(w, x, y, n_in, n_out); });
 }
-inline int rowwarp_rpw() {   // STRATA_MMVQ_RPW: 0 = the shared kernel, 1/2/4 = rows per warp (bench knob)
-    static const int v = std::getenv("STRATA_MMVQ_RPW") ? std::atoi(std::getenv("STRATA_MMVQ_RPW")) : 0;   // default: the shared kernel (measured equal at warm clocks)
+inline int rowwarp_rpw() {   // DACAN_MMVQ_RPW: 0 = the shared kernel, 1/2/4 = rows per warp (bench knob)
+    static const int v = std::getenv("DACAN_MMVQ_RPW") ? std::atoi(std::getenv("DACAN_MMVQ_RPW")) : 0;   // default: the shared kernel (measured equal at warm clocks)
     return v;
 }
 
@@ -2047,9 +2047,9 @@ void launch_multi_n(const void *weights, const void *x_q8_1, float *y, int n_in,
     }
     const dpct::dim3 threads(WARP, WARPS);
     // #783 PR-h (stuchapin909): two rows per block for every K, not only small K - each row keeps its own partial sums and
-    // reduction, so a row's result does not depend on its neighbour; STRATA_NO_MMVQ_ROWS2=1 keeps one row for large K
+    // reduction, so a row's result does not depend on its neighbour; DACAN_NO_MMVQ_ROWS2=1 keeps one row for large K
     static const bool rows1 = [] {
-        const char* v = std::getenv("STRATA_NO_MMVQ_ROWS2");
+        const char* v = std::getenv("DACAN_NO_MMVQ_ROWS2");
         return v != nullptr && v[0] != '\0' && v[0] != '0';
     }();
     if (rows1 && n_in / F::DIV >= F::BPI) {
@@ -2104,7 +2104,7 @@ void launch_multi_n(const void *weights, const void *x_q8_1, float *y, int n_in,
 template<typename F>
 void launch_multi(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                   void* stream) {
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 2: launch_multi_n<F, 2>(weights, x_q8_1, y, n_in, n_out, s); break;
         case 3: launch_multi_n<F, 3>(weights, x_q8_1, y, n_in, n_out, s); break;
@@ -2157,13 +2157,13 @@ void launch_check() {
 }
 
 
-#if defined(STRATA_HIP_GFX906)
+#if defined(DACAN_HIP_GFX906)
 // ---- AMD (wave64) layout: one wavefront per R rows, four wavefronts per block, the row's blocks strided over the
 // 64 lanes exactly as the CUDA kernels stride them over a block (kbx = lane / T, stride 64 / T), and a 64-lane
 // butterfly instead of the LDS partials and __syncthreads of the one-block-per-row layout: on gfx906 a block per
 // 2 KB row spent most of its time being launched and joined.  The SAME kernel serves every column count 1..8, so a
-// column's sums do not depend on how many columns (verify tokens) ride along.  STRATA_MMVQ_WAVE=0: the CUDA layout.
-bool g_wave_off = std::getenv("STRATA_MMVQ_WAVE") && std::string(std::getenv("STRATA_MMVQ_WAVE")) == "0";
+// column's sums do not depend on how many columns (verify tokens) ride along.  DACAN_MMVQ_WAVE=0: the CUDA layout.
+bool g_wave_off = std::getenv("DACAN_MMVQ_WAVE") && std::string(std::getenv("DACAN_MMVQ_WAVE")) == "0";
 template<typename F, int NCOLS, int R>
 __launch_bounds__(256)
 __global__ void native_mmvq_wave_kernel(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
@@ -2221,10 +2221,10 @@ void wave_launch(const void* weights, const void* x_q8_1, float* y, int n_in, in
         default: throw std::invalid_argument("native MMVQ (wave) requires 1 <= ncols <= 8");
     }
 }
-#define STRATA_WAVE_MMVQ(...) \
+#define DACAN_WAVE_MMVQ(...) \
     if (!g_wave_off) { wave_launch<__VA_ARGS__>(weights, x_q8_1, y, n_in, n_out, ncols, stream); launch_check(); return; }
 #else
-#define STRATA_WAVE_MMVQ(...)
+#define DACAN_WAVE_MMVQ(...)
 #endif
 
 template<typename Weight, int Qi>
@@ -2236,7 +2236,7 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    STRATA_WAVE_MMVQ(SmallTraits<Weight, Qi>)
+    DACAN_WAVE_MMVQ(SmallTraits<Weight, Qi>)
     if (ncols > 1) {
         launch_multi<SmallTraits<Weight, Qi>>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -2244,7 +2244,7 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Weight*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 32 < 2 * WARPS * WARP / Qi) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -2319,7 +2319,7 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
     small_mmvq<Weight, Qi>(weights, scratch_q8_1, y, n_in, n_out, ncols, stream);
 }
 
-// ============================ STRATA_Q8_PACKED=1: the packed Q8_0 decode layout (opt-in) ============================
+// ============================ DACAN_Q8_PACKED=1: the packed Q8_0 decode layout (opt-in) ============================
 //
 // A lossless load-time repack of a Q8_0 matrix: the SAME int8 values in a qs plane (row-major, n_in bytes per row)
 // followed by the SAME fp16 scales in a d plane (row-major, n_in / 32 per row) - no requantization, same bytes.
@@ -2333,7 +2333,7 @@ void small_f32(const void* weights, const float* x, void* scratch_q8_1,
 // 6144/10240/12288 +10-12% per call (engine trace: -10.7% on those calls). 6144 -> 2560 (one workgroup per row)
 // was +2-4% standalone but -3% in the engine, and rows < 2048 lose: neither is packed.
 #if defined(__HIPCC__)
-#define STRATA_Q8P_LOAD(p) __builtin_nontemporal_load(p)
+#define DACAN_Q8P_LOAD(p) __builtin_nontemporal_load(p)
 #else
 /*
 DPCT1098: The '*' expression is used instead of the __ldcs call. These two
@@ -2344,7 +2344,7 @@ code for potential precision and/or performance issues.
 DPCT1064: Migrated __ldcs call is used in a macro/template definition and
 may not be valid for all macro/template uses. Adjust the code.
 */
-#define STRATA_Q8P_LOAD(p) (*(p))
+#define DACAN_Q8P_LOAD(p) (*(p))
 #endif
 constexpr int Q8P_PERSIST_GRID = 640;
 constexpr int Q8P_PERSIST_MAX_IN = 4096;
@@ -2377,16 +2377,16 @@ native_q8_0_packed_kernel(const int8_t *__restrict__ qs,
         for (int kbx = tid / 4; kbx < nb; kbx += 2 * WARPS * WARP / 8) {
             const std::size_t block = std::size_t(row) * nb + kbx;
             const int* p = reinterpret_cast<const int*>(qs + block * 32) + kqs;
-            const int v0 = STRATA_Q8P_LOAD(p);
-            const int v1 = STRATA_Q8P_LOAD(p + 1);
+            const int v0 = DACAN_Q8P_LOAD(p);
+            const int v1 = DACAN_Q8P_LOAD(p + 1);
             const float d0 = dpl[block];
 #pragma unroll
             for (int j = 0; j < NCOLS; ++j) {
                 const Q81Block* xb = x + std::size_t(j) * nb + kbx;
                 const int* u = reinterpret_cast<const int*>(xb->qs);
                 int sumi = 0;
-                sumi = STRATA_DP4A(v0, u[kqs], sumi);
-                sumi = STRATA_DP4A(v1, u[kqs + 1], sumi);
+                sumi = DACAN_DP4A(v0, u[kqs], sumi);
+                sumi = DACAN_DP4A(v1, u[kqs + 1], sumi);
                 const float d1 = xb->ds[0];
                 tmp[j] += d0 * d1 * float(sumi);
             }
@@ -2408,7 +2408,7 @@ native_q8_0_packed_kernel(const int8_t *__restrict__ qs,
         */
         item_ct1.barrier();
         if (TS && item_ct1.get_local_id(1) ==
-                      0) { // S26 STRATA_TSUM=1: one transposed butterfly,
+                      0) { // S26 DACAN_TSUM=1: one transposed butterfly,
                            // bitwise the same sums
             constexpr int P = s26ts::pow2_ceil(NCOLS);
             float v[P];
@@ -2503,7 +2503,7 @@ bool q8_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     validate_pointer(y);
     validate_stream(stream);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 1: q8_packed_launch<1>(found->second, x, y, s); break;
         case 2: q8_packed_launch<2>(found->second, x, y, s); break;
@@ -2520,7 +2520,7 @@ bool q8_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
 }
 
 
-// ============================ STRATA_Q6_PACKED=1: the packed Q6_K head layout (opt-in) ============================
+// ============================ DACAN_Q6_PACKED=1: the packed Q6_K head layout (opt-in) ============================
 //
 // The output heads (the main head, 248320 rows, and the MTP draft head's row subset) are Q6_K matrices of 2560-wide
 // rows: 10 blocks of 210 bytes each, so every int load is 2-byte aligned and a row is 2100 bytes. The packed copy
@@ -2528,11 +2528,11 @@ bool q8_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
 // two words are aligned dword loads (non-temporal). Thread ownership (block tid / 32 + 4 i, word tid % 32), the
 // q6_q8_dot_impl expression, the per-thread order and the reduction are those of native_q6_k_mmvq_kernel<false> /
 // native_mmvq_multi_kernel<Q6KTraits, NC, 4, 1>: every output is bitwise equal. Persistent workgroups.
-int g_q6p_grid_override = 0;   // the self-test's grid sweep (STRATA_Q6P_SELFTEST=2)
+int g_q6p_grid_override = 0;   // the self-test's grid sweep (DACAN_Q6P_SELFTEST=2)
 int q6p_grid() {
     if (g_q6p_grid_override > 0) return g_q6p_grid_override;
     static const int grid = [] {
-        const char* v = std::getenv("STRATA_Q6P_GRID");
+        const char* v = std::getenv("DACAN_Q6P_GRID");
         const int g = v ? std::atoi(v) : 0;
         return g > 0 ? g : 640;
     }();
@@ -2571,8 +2571,8 @@ __dpct_inline__ void native_q6_k_packed_kernel(
         float tmp[NCOLS] = {};
         for (int kbx = tid / 32; kbx < nb; kbx += WARPS * WARP / 32) {
             const std::size_t block = std::size_t(row) * nb + kbx;
-            const int vl = STRATA_Q8P_LOAD(ql + block * 32 + iqs);
-            const int vh = STRATA_Q8P_LOAD(qh + block * 16 + qh_word) >> vh_shift;
+            const int vl = DACAN_Q8P_LOAD(ql + block * 32 + iqs);
+            const int vh = DACAN_Q8P_LOAD(qh + block * 16 + qh_word) >> vh_shift;
             const int8_t* scales = sc + block * 16 + scale_offset;
             const float d = dpl[block];
             const int kby = kbx * 8;
@@ -2606,7 +2606,7 @@ __dpct_inline__ void native_q6_k_packed_kernel(
         */
         item_ct1.barrier();
         if (TS && item_ct1.get_local_id(1) ==
-                      0) { // S26 STRATA_TSUM=1: one transposed butterfly,
+                      0) { // S26 DACAN_TSUM=1: one transposed butterfly,
                            // bitwise the same sums
             constexpr int P = s26ts::pow2_ceil(NCOLS);
             float v[P];
@@ -2706,7 +2706,7 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     validate_pointer(y);
     validate_stream(stream);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 1: q6_packed_launch<1>(found->second, x, y, s); break;
         case 2: q6_packed_launch<2>(found->second, x, y, s); break;
@@ -2725,7 +2725,7 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
 
 bool native_q8_0_packed_enabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("STRATA_Q8_PACKED");
+        const char* v = std::getenv("DACAN_Q8_PACKED");
         return v && v[0] == '1' && v[1] == '\0';
     }();
     return enabled;
@@ -2762,7 +2762,7 @@ void native_q8_0_packed_unregister(const void* gguf_weights) { q8_packed_registr
 
 bool native_q6_k_packed_enabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("STRATA_Q6_PACKED");
+        const char* v = std::getenv("DACAN_Q6_PACKED");
         return v && v[0] == '1' && v[1] == '\0';
     }();
     return enabled;
@@ -2828,10 +2828,10 @@ bool native_q6_k_pack(const void *weights, int n_in, int n_out,
                  reinterpret_cast<const sycl::half *>(base + o_d),
                  n_in,
                  n_out};
-    std::fprintf(stderr, "strata: STRATA_Q6_PACKED=1 packed the %s (%d x %d, +%.1f MiB)\n", what, n_out, n_in,
+    std::fprintf(stderr, "dacan: DACAN_Q6_PACKED=1 packed the %s (%d x %d, +%.1f MiB)\n", what, n_out, n_in,
                  total / 1048576.0);
-    // STRATA_Q6P_SELFTEST=1: bitwise check against the GGUF-layout kernels (1..4 columns) and paired timings
-    if (const char* v = std::getenv("STRATA_Q6P_SELFTEST"); v && (v[0] == '1' || v[0] == '2')) {
+    // DACAN_Q6P_SELFTEST=1: bitwise check against the GGUF-layout kernels (1..4 columns) and paired timings
+    if (const char* v = std::getenv("DACAN_Q6P_SELFTEST"); v && (v[0] == '1' || v[0] == '2')) {
         dpct::queue_ptr s = &dpct::get_in_order_queue();
         /*
         DPCT1025: The SYCL queue is created ignoring the flag and priority
@@ -2897,10 +2897,10 @@ bool native_q6_k_pack(const void *weights, int n_in, int n_out,
             }
             g_q6_bypass = false;
             std::sort(tb.begin(), tb.end()); std::sort(tc.begin(), tc.end());
-            std::fprintf(stderr, "strata: Q6_K packed self-test %s ncols %d: GGUF %.1f us (%.1f-%.1f), packed %.1f us "
+            std::fprintf(stderr, "dacan: Q6_K packed self-test %s ncols %d: GGUF %.1f us (%.1f-%.1f), packed %.1f us "
                          "(%.1f-%.1f), 11 paired samples\n", what, nc, tb[5], tb[0], tb[10], tc[5], tc[0], tc[10]);
         }
-        std::fprintf(stderr, "strata: Q6_K packed self-test %s: outputs %s (1-4 columns)\n", what,
+        std::fprintf(stderr, "dacan: Q6_K packed self-test %s: outputs %s (1-4 columns)\n", what,
                      same ? "BITWISE EQUAL" : "DIFFER");
         if (v[0] == '2') {   // grid sweep of the packed kernel
             for (int grid : {160, 320, 640, 1280, 2560, 5120, 20480}) {
@@ -2922,7 +2922,7 @@ bool native_q6_k_pack(const void *weights, int n_in, int n_out,
                         tc.push_back(ms * 1000.0f / 5);
                     }
                     std::sort(tc.begin(), tc.end());
-                    std::fprintf(stderr, "strata: Q6_K packed grid sweep %s grid %d ncols %d: %.1f us (%.1f-%.1f)\n",
+                    std::fprintf(stderr, "dacan: Q6_K packed grid sweep %s grid %d ncols %d: %.1f us (%.1f-%.1f)\n",
                                  what, grid, nc, tc[3], tc[0], tc[6]);
                 }
             }
@@ -2955,7 +2955,7 @@ void native_mmvq_set_multi_exact(bool exact) { g_multi_exact = exact; }
 void native_mmvq_set_q6k_wide(bool on) { g_q6k_wide = on; }
 void native_q6_k_mmvq_stride224(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols,
                                 void* stream) {
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 1: launch_q6k_wide224<1>(weights, x_q8_1, y, n_in, n_out, s); return;
         case 2: launch_q6k_wide224<2>(weights, x_q8_1, y, n_in, n_out, s); return;
@@ -2984,7 +2984,7 @@ void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols, voi
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<
                 dpct_kernel_name<class native_quantize_q8_1_kernel_b480d2>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks) *
@@ -3013,11 +3013,11 @@ void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
         dpct::has_capability_or_fail(
-            ((sycl::queue *)(strata::q_of(stream)))
+            ((sycl::queue *)(dacan::q_of(stream)))
                 ->get_device(),
             {sycl::aspect::fp16});
 
-        ((sycl::queue *)(strata::q_of(stream)))
+        ((sycl::queue *)(dacan::q_of(stream)))
             ->parallel_for<dpct_kernel_name<
                 class native_swiglu_quantize_q8_1_kernel_85e13e>>(
                 sycl::nd_range<3>(sycl::range(1, 1, blocks) *
@@ -3042,7 +3042,7 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(y);
     validate_stream(stream);
     if (try_wide<WideQ5K>(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
-    STRATA_WAVE_MMVQ(Q5KTraits)
+    DACAN_WAVE_MMVQ(Q5KTraits)
     if (ncols > 1) {
         launch_multi<Q5KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3050,7 +3050,7 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q5KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / QK < VDR * WARPS * WARP / QI) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3118,7 +3118,7 @@ void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    STRATA_WAVE_MMVQ(Q20Traits)
+    DACAN_WAVE_MMVQ(Q20Traits)
     if (ncols > 1) {
         launch_multi<Q20Traits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3126,7 +3126,7 @@ void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q20Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 64 < WARPS * WARP / 2) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3191,7 +3191,7 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    STRATA_WAVE_MMVQ(Q3KTraits)
+    DACAN_WAVE_MMVQ(Q3KTraits)
     if (ncols > 1) {
         launch_multi<Q3KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3199,7 +3199,7 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q3KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3265,7 +3265,7 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(y);
     validate_stream(stream);
     if (try_wide<WideIQ4XS>(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
-    STRATA_WAVE_MMVQ(IQ4XSTraits)
+    DACAN_WAVE_MMVQ(IQ4XSTraits)
     if (ncols > 1) {
         launch_multi<IQ4XSTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3273,7 +3273,7 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const IQ4XSBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 256 < 4 * WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3356,7 +3356,7 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(y);
     validate_stream(stream);
     if (try_wide<WideQ4K>(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
-    STRATA_WAVE_MMVQ(Q4KTraits)
+    DACAN_WAVE_MMVQ(Q4KTraits)
     if (ncols > 1) {
         launch_multi<Q4KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3364,7 +3364,7 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q4KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3425,15 +3425,15 @@ void native_q4_k_f32(const void* weights, const float* x, void* scratch_q8_1,
 
 void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream) {
-    if (q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q6_PACKED=1 heads
+    if (q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // DACAN_Q6_PACKED=1 heads
     // SYCL port: 16-byte-load kernel for the decode shapes (ncols <= 4)
     // With the aligned loads (load16_a2) the wide kernel wins on every Q6_K shape and window width: 2.6-3.4x the
     // misaligned-load kernels in q6k_align_bench, decode 44.9 -> 54 tok/s on the Coder, output tokens identical.
-    // Without them (STRATA_MMVQ_A2=0) it won only on n_out >= 4096 at 1-4 columns, the old gate.
-    static const int wide_min = std::getenv("STRATA_MMVQ_WIDE_MIN") ? std::atoi(std::getenv("STRATA_MMVQ_WIDE_MIN")) : q6k_a2() ? 0 : 4096;
-    static const int wide_maxc = std::getenv("STRATA_MMVQ_WIDE_MAXC") ? std::atoi(std::getenv("STRATA_MMVQ_WIDE_MAXC")) : q6k_a2() ? 8 : 4;
+    // Without them (DACAN_MMVQ_A2=0) it won only on n_out >= 4096 at 1-4 columns, the old gate.
+    static const int wide_min = std::getenv("DACAN_MMVQ_WIDE_MIN") ? std::atoi(std::getenv("DACAN_MMVQ_WIDE_MIN")) : q6k_a2() ? 0 : 4096;
+    static const int wide_maxc = std::getenv("DACAN_MMVQ_WIDE_MAXC") ? std::atoi(std::getenv("DACAN_MMVQ_WIDE_MAXC")) : q6k_a2() ? 8 : 4;
     if (g_q6k_wide && ncols >= 1 && ncols <= wide_maxc && n_in % 256 == 0 && n_out >= wide_min) {
-        const auto s = strata::q_of(stream);
+        const auto s = dacan::q_of(stream);
         switch (ncols) {
             case 1: launch_q6k_wide<1>(weights, x_q8_1, y, n_in, n_out, s); return;
             case 2: launch_q6k_wide<2>(weights, x_q8_1, y, n_in, n_out, s); return;
@@ -3447,12 +3447,12 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     // SYCL port: the row-blocked kernel for the decode shapes (ncols <= 4)
     if (ncols >= 1 && ncols <= 4 && rowwarp_rpw() > 0 && n_in % 256 == 0) {
-        dpct::queue_ptr s = strata::q_of(stream);
+        dpct::queue_ptr s = dacan::q_of(stream);
         const int rpw = rowwarp_rpw();
-#define STRATA_RW(NC, RP) if (ncols == NC && rpw == RP) { launch_rowwarp<Q6KTraits, NC, RP>(weights, x_q8_1, y, n_in, n_out, s); return; }
-        STRATA_RW(1, 1) STRATA_RW(1, 2) STRATA_RW(1, 4) STRATA_RW(2, 1) STRATA_RW(2, 2) STRATA_RW(2, 4)
-        STRATA_RW(3, 1) STRATA_RW(3, 2) STRATA_RW(3, 4) STRATA_RW(4, 1) STRATA_RW(4, 2) STRATA_RW(4, 4)
-#undef STRATA_RW
+#define DACAN_RW(NC, RP) if (ncols == NC && rpw == RP) { launch_rowwarp<Q6KTraits, NC, RP>(weights, x_q8_1, y, n_in, n_out, s); return; }
+        DACAN_RW(1, 1) DACAN_RW(1, 2) DACAN_RW(1, 4) DACAN_RW(2, 1) DACAN_RW(2, 2) DACAN_RW(2, 4)
+        DACAN_RW(3, 1) DACAN_RW(3, 2) DACAN_RW(3, 4) DACAN_RW(4, 1) DACAN_RW(4, 2) DACAN_RW(4, 4)
+#undef DACAN_RW
     }
 
     validate_shape(n_in, ncols, 256);
@@ -3461,7 +3461,7 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     validate_pointer(x_q8_1);
     validate_pointer(y);
     validate_stream(stream);
-    STRATA_WAVE_MMVQ(Q6KTraits)
+    DACAN_WAVE_MMVQ(Q6KTraits)
     if (ncols > 1) {
         launch_multi<Q6KTraits>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
         launch_check();
@@ -3469,7 +3469,7 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     }
     const auto* w = static_cast<const Q6KBlock*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     const dpct::dim3 threads(WARP, WARPS);
     if (n_in / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
@@ -3611,7 +3611,7 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
     const auto* a = static_cast<const Q80Block*>(w1);
     const auto* b = static_cast<const Q80Block*>(w2);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const auto s = strata::q_of(stream);
+    const auto s = dacan::q_of(stream);
     switch (ncols) {
         case 2: q8_0_pair_launch<2>(a, b, x, y1, y2, n_in, n_out, s); break;
         case 3: q8_0_pair_launch<3>(a, b, x, y1, y2, n_in, n_out, s); break;
@@ -3627,7 +3627,7 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
 
 void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
-    if (q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q8_PACKED=1 tensors
+    if (q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // DACAN_Q8_PACKED=1 tensors
     if (try_wide32<Wide32Q8>(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
     small_mmvq<Q80Block, 8>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
@@ -3702,4 +3702,4 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     }
 }
 
-} // namespace strata::kernels
+} // namespace dacan::kernels

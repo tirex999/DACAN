@@ -4,11 +4,11 @@ edit anything outside WT, do not push. Commit your finished work on the current 
 Read README.md and skill/SKILL.md first and follow the repo's conventions (tables in skill/references/tables/,
 findings.md, evidence.md index, CORRECTIONS.md, engine-specific marking, "never state a number you did not read").
 
-Task: fold today's new Strata measurements into the skill:
-- <lab-repo>/state/evals/2026-10-04/strata-calib/RESULTS.md (+ calib.log, results.jsonl, bench.txt): calibration of
+Task: fold today's new DACAN measurements into the skill:
+- <lab-repo>/state/evals/2026-10-04/dacan-calib/RESULTS.md (+ calib.log, results.jsonl, bench.txt): calibration of
   --pcie-frac / --spec-min-p, and a learned expert profile that hurt decode at depth.
-- <lab-repo>/state/evals/2026-10-04/strata-pr783-depth/RESULTS.md (+ results.jsonl): engine PR #783 and #796 at depth.
-- <lab-repo>/state/evals/2026-10-04/strata-pr783/RESULTS.md: #783 on short prompts.
+- <lab-repo>/state/evals/2026-10-04/dacan-pr783-depth/RESULTS.md (+ results.jsonl): engine PR #783 and #796 at depth.
+- <lab-repo>/state/evals/2026-10-04/dacan-pr783/RESULTS.md: #783 on short prompts.
 Put each new measurement where the skill keeps that kind of data, update the decision steps / traps / evidence index
 where the new evidence changes or sharpens advice, and mark what is engine-specific or single-run. Every number you
 write must match its source file exactly and cite it. Do not generalise beyond what was measured.

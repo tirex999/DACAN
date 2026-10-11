@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace strata::core::conversation_detail {
+namespace dacan::core::conversation_detail {
 
 /// Conversation snapshot / checkpoint copies go through a private non-blocking stream of the current device
 /// instead of the legacy (null) stream.  A plain cudaMemcpy is ordered against every blocking stream of the
@@ -29,4 +29,4 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes) {
     return cudaStreamSynchronize(s);
 }
 
-} // namespace strata::core::conversation_detail
+} // namespace dacan::core::conversation_detail

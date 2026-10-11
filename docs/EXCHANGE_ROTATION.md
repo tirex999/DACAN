@@ -8,15 +8,15 @@ the next temporary buffer.
 
 ## Enable
 
-Rotation is **off by default**. Set `STRATA_EXCHANGE_ROTATE=1` before starting the
+Rotation is **off by default**. Set `DACAN_EXCHANGE_ROTATE=1` before starting the
 engine with your existing arguments:
 
 ```bash
-export STRATA_EXCHANGE_ROTATE=1
+export DACAN_EXCHANGE_ROTATE=1
 ```
 
 ```powershell
-$env:STRATA_EXCHANGE_ROTATE = '1'
+$env:DACAN_EXCHANGE_ROTATE = '1'
 ```
 
 Only the exact value `1` opts in. Set it to `0` or remove it to restore the copy
@@ -59,7 +59,7 @@ g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 With an existing CUDA build configured:
 
 ```bash
-cmake --build build --target strata exchange_storage_test file_expert_source_test
+cmake --build build --target dacan exchange_storage_test file_expert_source_test
 ctest --test-dir build -R '^(exchange_storage_test|file_expert_source_test)$' --output-on-failure
 ./build/file_expert_source_test --rotation-gpu
 compute-sanitizer --tool memcheck --error-exitcode 71 ./build/file_expert_source_test --rotation-gpu
@@ -94,7 +94,7 @@ generated exactly 1,024 tokens after the same 1,024-token counting prompt.
 The context allocation was 40,960, with 12,000 GPU expert slots, a 16.19 GiB
 pinned/mapped resident complement, FP16 KV, greedy target-only decoding and
 zero offered drafts, reused prompt tokens or file-tier blob reads during
-generation. Only `STRATA_EXCHANGE_ROTATE` changed. Transfer completion is
+generation. Only `DACAN_EXCHANGE_ROTATE` changed. Transfer completion is
 awaited before admission.
 
 The GPU cache was deliberately capped at 12,000 slots (15.45 GiB) to exercise

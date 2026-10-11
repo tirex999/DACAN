@@ -1,11 +1,11 @@
-// src/kernels/cuda/cvec.cu - see include/strata/kernels/cvec.hpp.
-#include "strata/kernels/cvec.hpp"
+// src/kernels/cuda/cvec.cu - see include/dacan/kernels/cvec.hpp.
+#include "dacan/kernels/cvec.hpp"
 
 #include <cuda_runtime.h>
 
 #include <stdexcept>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
 constexpr int THREADS = 256;
@@ -171,4 +171,4 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
     if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("cvec_apply: launch failed");
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

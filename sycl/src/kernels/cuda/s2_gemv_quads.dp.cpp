@@ -17,12 +17,12 @@
 #define DPCT_PROFILING_ENABLED
 #include <sycl/sycl.hpp>
 #include <dpct/dpct.hpp>
-#include "strata/kernels/s_gemv.hpp"
+#include "dacan/kernels/s_gemv.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 
-namespace strata::kernels {
+namespace dacan::kernels {
 namespace {
 
 // QK = 64 elements per group; a quad of 4 elements is 1/16 of a group, so
@@ -135,4 +135,4 @@ catch (sycl::exception const &exc) {
   std::exit(1);
 }
 
-}  // namespace strata::kernels
+}  // namespace dacan::kernels

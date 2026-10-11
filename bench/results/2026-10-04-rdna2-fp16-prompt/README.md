@@ -4,15 +4,15 @@ On gfx103x (RDNA2) the prompt path ran its 16-bit GEMMs as rocBLAS FP16-in / FP3
 BF16-in / FP32-out (`Gemm::bf16`). rocBLAS on gfx1030 has tuned kernels for FP16-in / **FP16-out** only; the other two
 fall back to generic kernels about 6.6x slower. This change runs those GEMMs FP16 in and out on gfx103x, writing the FP16
 result into the start of each FP32 row of Y and widening it there (no extra buffer), and has the kernels that produce the
-BF16 GEMMs' activation images (`gr_*`, `to_bf16`) write FP16 instead. `STRATA_HIP_PROMPT_F16=0` is the old path, so every
+BF16 GEMMs' activation images (`gr_*`, `to_bf16`) write FP16 instead. `DACAN_HIP_PROMPT_F16=0` is the old path, so every
 number below is the same binary with and without that switch.
 
 ## Rig
 
 - 2x AMD Radeon RX 6900 XT 16 GB (gfx1030), each PCIe 4.0 x8, no P2P used. AMD Ryzen 5 5600X, 128 GB DDR4-3200.
 - Ubuntu 26.04, kernel 7.0.0-38-generic, ROCm 10.0.0 (HIP 7.15.26333, rocBLAS 5.6).
-- Engine: `origin/main` at `6f32ec0` (0.1.39) with this change, `-DSTRATA_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1030
-  -DSTRATA_PREFILL_MMQ=ON -DSTRATA_NATIVE_EXPERTS=ON`.
+- Engine: `origin/main` at `6f32ec0` (0.1.39) with this change, `-DDACAN_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1030
+  -DDACAN_PREFILL_MMQ=ON -DDACAN_NATIVE_EXPERTS=ON`.
 - Model: Qwen3.8-Flash-Next GSQ-RCO IQ3_S (2 shards, `--native`), MTP draft layer on, `--kv int8 --kv-resident 32768
   --max-context 131072`, `--expert-cache auto`. Not one of setup's models (see the limits).
 
@@ -31,10 +31,10 @@ T = 7313, K = 2560:
 ## Prompt speed
 
 One card, cold server per run, the first message of each chat below read by the batched prompt path; the
-server's own line `strata serve: prompt N tokens = 0 reused + N read in T ms`. Three runs per path (two of them the
+server's own line `dacan serve: prompt N tokens = 0 reused + N read in T ms`. Three runs per path (two of them the
 distribution check's), all within 0.3%:
 
-| Prompt tokens | old path (`STRATA_HIP_PROMPT_F16=0`) | FP16 | gain | read time, old -> FP16 |
+| Prompt tokens | old path (`DACAN_HIP_PROMPT_F16=0`) | FP16 | gain | read time, old -> FP16 |
 | ---: | ---: | ---: | ---: | ---: |
 | 9,427 | 439 tok/s | 744 tok/s | +69% | 21.5 s -> 12.7 s |
 | 34,659 | 466 tok/s | 915 tok/s | +96% | 74.4 s -> 37.9 s |
@@ -64,8 +64,8 @@ already did), a NaN stays a NaN.
 
 ## Distribution check (teacher-forced)
 
-The method of `bench/results/2026-10-03-v100-prompt-attn` (`docs/UNSLOTH_Q4.md`): `STRATA_LOGPOS=<file>
-STRATA_LOGPOS_TOPK=256` on a serve engine (one card, `--short-read 640 --adapt-every 100000`, greedy). Each chat is a long
+The method of `bench/results/2026-10-03-v100-prompt-attn` (`docs/UNSLOTH_Q4.md`): `DACAN_LOGPOS=<file>
+DACAN_LOGPOS_TOPK=256` on a serve engine (one card, `--short-read 640 --adapt-every 100000`, greedy). Each chat is a long
 first message of this repository's docs and source (9,427 / 34,659 / 105,811 tokens, disjoint, read by the batched prompt
 path - the code under test), a fixed assistant reply, and a last message of ~580 tokens of other repository text that is
 read through the verify windows, where every position is scored: 578 / 519 / 481 positions. KL is P || Q over P's top 256
@@ -79,7 +79,7 @@ plus one bucket for the rest.
 | **reference vs old path** | 0.061 / 0.033 / 0.023 | 0.0092 / 0.0096 / 0.0055 | 93.1 / 93.3 / 93.8% | 90.6 / 92.8 / 91.9% |
 | **reference vs FP16** | 0.020 / 0.015 / 0.028 | 0.0034 / 0.0044 / 0.0038 | 95.5 / 96.5 / 95.8% | 92.7 / 93.2 / 91.6% |
 
-The reference is the old path with `STRATA_PREFILL_BF16X2=1` (every BF16 activation image carries its low part too, close
+The reference is the old path with `DACAN_PREFILL_BF16X2=1` (every BF16 activation image carries its low part too, close
 to fp32 activations; 393-411 tok/s). The FP16 path is closer to it than the old path in all three chats by median KL and
 argmax agreement, and by mean KL in two of three (in the 106K chat the FP16 path's p99 is lower, 0.20 vs 0.24, and its mean is pulled up
 by a few positions beyond that). That is the expected direction: an FP16 activation keeps 10 mantissa bits where BF16 keeps 7, which outweighs
@@ -103,14 +103,14 @@ subnormal and its relative error grows): BF16 keeps 8 significant bits (≤ 2^-8
 So the change removes most of the BF16 activation rounding and adds an FP16 rounding of every output. The two are not
 directly comparable - an element's rounding enters a K-long dot product, where it partly cancels or adds up depending
 on the data - which is why the distribution check above measures the net effect instead of arguing it. The reference
-(`STRATA_PREFILL_BF16X2=1`) differs from the old path in exactly the term this change shrinks (it adds the BF16 low part
+(`DACAN_PREFILL_BF16X2=1`) differs from the old path in exactly the term this change shrinks (it adds the BF16 low part
 to every one of these activations), and the FP16 path comes out closer to it: by median KL and argmax agreement in all
 three chats, by mean KL in two (the 106K chat's mean is pulled up by a few positions beyond its lower p99).
 
 Not shown: the reference is not an fp32 forward pass, and this is one model, one corpus and 1,578 positions. A comparison
 against an fp32 forward pass (e.g. llama.cpp on the CPU) is a follow-up for when time allows. Range is
 the cost: the range check found nothing beyond 65504 here, but a model whose activations or BF16 weights reach that far
-would need `STRATA_HIP_PROMPT_F16=0`.
+would need `DACAN_HIP_PROMPT_F16=0`.
 
 ## Output checks
 
@@ -125,7 +125,7 @@ would need `STRATA_HIP_PROMPT_F16=0`.
 
 - `Gemm::set_f16_io(bool)`: off by default, so every caller other than the prompt path (e.g. `gemm_bf16_parity`) runs what
   it ran. `Prefill::init` turns it on together with `set_act_f16` when `prompt_f16()` is true for its device.
-- `prompt_f16()`: gfx103x, cached per device (a layer split can mix cards); `STRATA_HIP_PROMPT_F16=0/1` overrides.
+- `prompt_f16()`: gfx103x, cached per device (a layer split can mix cards); `DACAN_HIP_PROMPT_F16=0/1` overrides.
 - With it on: `Gemm::f16` / `Gemm::native` run HH into Y's own rows (`ldc = 2 ldy` halves) and `widen_rows_f16` widens each
   row from its end; `Gemm::bf16` converts W row slices to FP16 through the existing dequantization scratch (as
   `native()` does) and takes X as the FP16 image. `bf16x2_mode()` is 0 there (the BF16 low part has no FP16 meaning).
