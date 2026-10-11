@@ -135,6 +135,40 @@ $("metrics").innerHTML = METRICS.map((m) => `
         stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>
   </div></div>`).join("");
 
+// DACAN: a card per GPU (load, VRAM, temperature, power, PCIe) and per CPU socket (load, the RAM of its NUMA node)
+const sparkSvg = (id, tone) => `<svg class="st-metric__spark" id="${id}" viewBox="0 0 100 32" preserveAspectRatio="none"${tone ? ` data-tone="${tone}"` : ""}>
+      <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
+      stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+let devicesKey = "";
+function buildDevices(st) {
+  const gpus = st.gpus || [], sockets = st.sockets || [];
+  const key = `${gpus.map((g) => `${g.index}:${g.bus}`).join(",")}|${sockets.map((s) => s.node).join(",")}`;
+  if (key === devicesKey) return;
+  devicesKey = key;
+  const box = $("devices");
+  box.hidden = gpus.length < 2 && sockets.length < 2;
+  const row = (id, label) => `<dt>${esc(label)}</dt><dd id="${id}">–</dd>`;
+  box.innerHTML = gpus.map((g, i) => `
+    <div class="st-card dev-card" data-kind="gpu">
+      <div class="dev-card__head">${icon("gpu", "st-icon st-icon--sm")}<span>GPU ${g.index}</span>
+        <span class="dev-card__tag">${g.numa != null ? `NUMA ${g.numa} · ` : ""}${esc((g.bus || "").replace(/^0000:/, ""))}</span></div>
+      <div class="dev-card__name">${esc(g.name || "GPU")}</div>
+      <div class="dev-card__value"><span class="st-metric__value" id="dv-gpu${i}">–</span><span class="muted small">load</span></div>
+      ${sparkSvg(`sp-gpu${i}`)}
+      <dl class="dev-card__rows">${row(`dv-gpu${i}-mem`, "VRAM")}${row(`dv-gpu${i}-temp`, "Temperature")}
+        ${row(`dv-gpu${i}-power`, "Power")}${row(`dv-gpu${i}-pcie`, "PCIe")}</dl>
+    </div>`).join("") + sockets.map((s, i) => `
+    <div class="st-card dev-card" data-kind="cpu">
+      <div class="dev-card__head">${icon("cpu", "st-icon st-icon--sm")}<span>CPU socket ${i}</span>
+        <span class="dev-card__tag">NUMA ${s.node} · ${s.threads} threads</span></div>
+      <div class="dev-card__name">${esc(st.cpu_name || "CPU")}</div>
+      <div class="dev-card__value"><span class="st-metric__value" id="dv-cpu${i}">–</span><span class="muted small">load</span></div>
+      ${sparkSvg(`sp-cpu${i}`, "info")}
+      <dl class="dev-card__rows">${row(`dv-cpu${i}-ram`, "RAM of this node")}${row(`dv-cpu${i}-gpu`, "GPU on this node")}</dl>
+    </div>`).join("");
+}
+function setText(id, text) { const el = $(id); if (el) el.textContent = text == null || text === "" ? "–" : text; }
+
 function spark(id, values, max) {
   const svg = $(id);
   const v = (values || []).map((x) => (x == null ? 0 : x));
@@ -304,7 +338,9 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
             hw.gpu_pcie_rx_mb == null ? "" : `to GPU ${fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)} MB/s` +
             (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · idle Gen${hw.gpu_pcie_gen}` : ""));
   spark("sp-pcie", h.gpu_pcie_rx_mb);
-  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "");
+  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", [(st.sockets || []).length > 1 ? `${st.sockets.length} sockets` : "",
+            st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "",
+            hw.ram_total ? `RAM ${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : ""].filter(Boolean).join(" · "));
   spark("sp-cpu", h.cpu, 100);
   if (hw.disk_read_mb == null) {
     setMetric("disk", null, "", st.psutil ? "" : "needs psutil (setup installs it)");
@@ -314,6 +350,28 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
               hw.disk_write_mb == null ? "" : `write ${fmt(hw.disk_write_mb, 1)} MB/s`);
   }
   spark("sp-disk", h.disk_read_mb);
+
+  // DACAN: a card per GPU and per socket
+  buildDevices(st);
+  const sg = st.gpus || [];
+  (hw.gpus || []).forEach((g, i) => {
+    setText(`dv-gpu${i}`, g.util == null ? null : `${fmt(g.util)}%`);
+    if ($(`sp-gpu${i}`)) spark(`sp-gpu${i}`, h[`gpu${i}_util`], 100);
+    setText(`dv-gpu${i}-mem`, g.mem_total ? `${gb(g.mem_used)} / ${gb(g.mem_total, 0)} GB` : null);
+    setText(`dv-gpu${i}-temp`, g.temp == null ? null : `${fmt(g.temp)} °C`);
+    const t = $(`dv-gpu${i}-temp`); if (t) t.dataset.hot = g.temp >= 80 ? "1" : "";
+    setText(`dv-gpu${i}-power`, g.power == null ? null : `${fmt(g.power)} W${g.power_limit ? ` of ${fmt(g.power_limit)}` : ""}`);
+    const gn = g.pcie_gen_max || g.pcie_gen;
+    setText(`dv-gpu${i}-pcie`, gn ? `Gen${gn} x${g.pcie_width || "?"}${g.pcie_rx_mb == null ? "" :
+            ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb || 0, (g.pcie_tx_mb || 0) < 10 ? 1 : 0)} MB/s`}` : null);
+  });
+  (hw.sockets || []).forEach((s, i) => {
+    setText(`dv-cpu${i}`, s.cpu == null ? null : `${fmt(s.cpu)}%`);
+    if ($(`sp-cpu${i}`)) spark(`sp-cpu${i}`, h[`socket${i}_cpu`], 100);
+    setText(`dv-cpu${i}-ram`, s.ram_total ? `${gb(s.ram_used || 0)} / ${gb(s.ram_total, 0)} GB` : null);
+    const near = sg.filter((g) => g.numa === s.node).map((g) => `GPU ${g.index}`);
+    setText(`dv-cpu${i}-gpu`, near.length ? near.join(", ") : "none");
+  });
 
   // context fill: the running request, else the last one
   const ctx = eng.max_context || 0;
