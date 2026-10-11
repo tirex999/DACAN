@@ -44,6 +44,16 @@ struct SamplerParams {
 void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* history, int history_len,
                    const SamplerParams& p, int* out, void* stream);
 
+// 11.10.2026: tokens never sampled (Chinese/Japanese/Korean inside a Russian/English chat, «скрипт写完»).  The file is
+// int32 vocab, int32 n, int32 ids[n]; it is copied to every visible device (a layer split puts the head on the second
+// card).  Load it before any verify window is captured into a CUDA graph (it allocates).  false: the file is missing
+// or malformed (the reason is printed), nothing is banned.
+bool load_banned_tokens(const char* path);
+// Sets the listed logits of `n_rows` rows to -inf on the current device's stream when the rows are as wide as the
+// list's vocabulary (the draft head's narrower vocabulary is left alone).  sample_tokens calls it first; a pick that
+// does not go through sample_tokens (argmax_rows) calls it itself.  Nothing is launched without a list.
+void ban_tokens(float* logits, int n_rows, int n_vocab, void* stream);
+
 // The greedy pick (no penalties) on a thread-block cluster of 8 CTAs per row (sm_90+, CUDA; S19): the same token as
 // sample_tokens' one-block argmax, which takes it unless DACAN_ARGMAX_MULTI=0.  False (nothing launched) where it
 // cannot run: HIP, a card or a build below sm_90.  Device pointers; capturable.

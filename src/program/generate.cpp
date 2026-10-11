@@ -5625,6 +5625,13 @@ int main(int argc, char** argv) {
     }
 
     mem_mark("the expert cache and the graphs");
+    // 11.10.2026: the ban list (Chinese/Japanese/Korean tokens for a Russian/English chat) before any verify window
+    // captures a sampler into its graph; STRATA_BAN_TOKENS is DACAN-1's name for it
+    {
+        const char* ban = std::getenv("DACAN_BAN_TOKENS");
+        if (ban == nullptr || *ban == 0) ban = std::getenv("STRATA_BAN_TOKENS");
+        if (ban != nullptr && *ban != 0) dacan::kernels::load_banned_tokens(ban);
+    }
     std::fprintf(stderr, "dacan generate: session is up (engine %s)\n", DACAN_VERSION);
     auto run_head = [&](void* stream) -> bool {
         if (!native_head.loaded())

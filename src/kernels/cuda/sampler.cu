@@ -1236,11 +1236,68 @@ bool sample_greedy_cluster(const float* logits, int n_tokens, int n_vocab, int* 
 #endif
 }
 
+// 11.10.2026: the ban list (load_banned_tokens): one block row per token row, the ids spread over the blocks
+static __global__ void ban_tokens_kernel(float* logits, int n_vocab, const int* __restrict__ ids, int n) {
+    float* row = logits + (size_t) blockIdx.y * (size_t) n_vocab;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+        row[ids[i]] = __int_as_float(0xff800000);   // -inf: no filter, temperature or argmax can pick it
+}
+
+static constexpr int kBanMaxDevices = 16;
+static int* g_ban_dev[kBanMaxDevices] = {};   // the list on each device (index = CUDA device ordinal)
+static int g_ban_n = 0;
+static int g_ban_vocab = 0;
+
+bool load_banned_tokens(const char* path) {
+    FILE* f = std::fopen(path, "rb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "dacan sampler: ban list %s cannot be opened - nothing is banned\n", path);
+        return false;
+    }
+    int head[2] = {0, 0};
+    bool ok = std::fread(head, sizeof(int), 2, f) == 2 && head[0] > 0 && head[1] > 0 && head[1] <= head[0];
+    int* ids = ok ? (int*) std::malloc(sizeof(int) * (size_t) head[1]) : nullptr;
+    ok = ok && ids != nullptr && std::fread(ids, sizeof(int), (size_t) head[1], f) == (size_t) head[1];
+    std::fclose(f);
+    for (int i = 0; ok && i < head[1]; ++i) ok = ids[i] >= 0 && ids[i] < head[0];
+    int n_dev = 0, cur = 0;
+    ok = ok && cudaGetDeviceCount(&n_dev) == cudaSuccess && cudaGetDevice(&cur) == cudaSuccess;
+    for (int d = 0; ok && d < n_dev && d < kBanMaxDevices; ++d)
+        ok = cudaSetDevice(d) == cudaSuccess &&
+             cudaMalloc((void**) &g_ban_dev[d], sizeof(int) * (size_t) head[1]) == cudaSuccess &&
+             cudaMemcpy(g_ban_dev[d], ids, sizeof(int) * (size_t) head[1], cudaMemcpyHostToDevice) == cudaSuccess;
+    if (n_dev > 0) (void) cudaSetDevice(cur);
+    std::free(ids);
+    if (!ok) {
+        std::fprintf(stderr, "dacan sampler: ban list %s is not valid or does not fit - nothing is banned\n", path);
+        for (int d = 0; d < kBanMaxDevices; ++d)
+            if (g_ban_dev[d] != nullptr) { (void) cudaSetDevice(d); (void) cudaFree(g_ban_dev[d]); g_ban_dev[d] = nullptr; }
+        if (n_dev > 0) (void) cudaSetDevice(cur);
+        (void) cudaGetLastError();
+        return false;
+    }
+    g_ban_n = head[1];
+    g_ban_vocab = head[0];
+    std::fprintf(stderr, "dacan sampler: %d tokens of the %d-token vocabulary are never sampled (%s, on %d GPU%s)\n",
+                 g_ban_n, g_ban_vocab, path, n_dev, n_dev == 1 ? "" : "s");
+    return true;
+}
+
+void ban_tokens(float* logits, int n_rows, int n_vocab, void* stream) {
+    if (g_ban_n <= 0 || n_vocab != g_ban_vocab || n_rows <= 0) return;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kBanMaxDevices || g_ban_dev[dev] == nullptr) return;
+    const dim3 grid((unsigned) ((g_ban_n + 255) / 256 < 64 ? (g_ban_n + 255) / 256 : 64), (unsigned) n_rows);
+    ban_tokens_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(logits, n_vocab, g_ban_dev[dev], g_ban_n);
+}
+
 void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* history, int history_len,
                    const SamplerParams& p_in, int* out, void* stream) {
     SamplerParams p = p_in;
     p.gumbel = p_in.gumbel || gumbel_env();            // the target's pick; greedy rows never read it
     if (n_tokens <= 0 || n_vocab <= 0) return;
+    // the logits buffers are the engine's own device scratch: banning in place costs n_tokens x ~66k stores
+    ban_tokens(const_cast<float*>(logits), n_tokens, n_vocab, stream);
     if (p.penalty_last_n > 0 && (history == nullptr || history_len <= 0)) {
         std::fprintf(stderr, "sample_tokens: penalty_last_n %d needs a history (got %p, len %d)\n",
                      p.penalty_last_n, (const void*) history, history_len);
