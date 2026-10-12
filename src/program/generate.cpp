@@ -1056,6 +1056,7 @@ struct GpuStage {
     int dev = 0;
     int64_t lb = 0, le = 0;
     double pcie_frac = 0.0;
+    double probe_gbps = 0.0;   ///< DACAN: its start-up PCIe probe (PcieAuto prices this stage's share with it)
     dacan::core::WeightTable wt;
     dacan::core::NativeDense dense;
     dacan::core::NativeHead head;
@@ -1627,6 +1628,13 @@ struct PcieAuto {
     static constexpr double kPoolFactor = 1.85;
     bool on = false;
     double link_gbps = 0.0, blob_bytes = 0.0;
+    // DACAN (12.10.2026): 0 on a layer split, where the stages' links are slower than the shared pool (2x RTX 2080 Ti,
+    // Q8_0: 0.36 / 0.28 from the link alone ran 112 ms per window, 0 ran 47.5); one stage keeps upstream's 0.10
+    double min_share = 0.10;
+    double last_rate = 0.0;   ///< the pool's GB/s of expert bytes at the last update
+    double share_for(double link) const {
+        return std::min(0.60, std::max(min_share, std::round(link / (link + kPoolFactor * last_rate) * 20.0) / 20.0));
+    }
     double mark_ms = 0.0;
     int64_t mark_jobs = 0;
     double acc_ms = 0.0;
@@ -1652,7 +1660,8 @@ struct PcieAuto {
         if (++updates >= 3) on = false;
         if (!(tc > 1.0) || !(blob_bytes > 0.0) || !(link_gbps > 0.0)) return -1.0;
         const double r = blob_bytes / (tc * 1e-6) / 1e9;
-        const double f = std::min(0.60, std::max(0.10, std::round(link_gbps / (link_gbps + kPoolFactor * r) * 20.0) / 20.0));
+        last_rate = r;
+        const double f = share_for(link_gbps);
         *tc_us = tc;
         *rate = r;
         return std::fabs(f - cur) < 0.025 ? -1.0 : f;
@@ -2706,7 +2715,7 @@ int main(int argc, char** argv) {
                                  "(default %.2f)\n", bw, bursts.c_str(), o.pcie_frac, base);
 #if !defined(DACAN_USE_HIP)
             const char* pfd = std::getenv("DACAN_PCIE_FRAC_DEFAULT");
-            o.pcie_frac_auto = o.layer_split.empty() && !(pfd != nullptr && std::strcmp(pfd, "old") == 0);
+            o.pcie_frac_auto = !(pfd != nullptr && std::strcmp(pfd, "old") == 0);   // DACAN: a layer split too
             o.pcie_probe_gbps = bw;
 #endif
         } else {
@@ -3392,7 +3401,10 @@ int main(int argc, char** argv) {
         if (!pcie_given && native_pack) {
             std::string bursts;
             const double bw = probe_pcie_h2d_gbps(&bursts);
-            if (bw > 0.0) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
+            if (bw > 0.0) {
+                st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
+                st.probe_gbps = bw;
+            }
             std::fprintf(stderr, "dacan generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
                                  "%.2f\n", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }
@@ -8134,13 +8146,14 @@ int main(int argc, char** argv) {
         if (o.adapt_every > 0 && o.adapt_swaps > 0 && !all_experts_resident)
             drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
         PcieAuto pcie_auto;
-        if (o.pcie_frac_auto && native_pack && !all_experts_resident && o.batch == 0 && o.peer_device < 0 && n_stages == 1) {
+        if (o.pcie_frac_auto && native_pack && !all_experts_resident && o.batch == 0 && o.peer_device < 0) {
             const auto& pl = dacan::kernels::cpu::expert_layout();
             double sum = 0.0;
             for (int64_t l = 0; l < g.n_layers; ++l) sum += (double) pl.blob_bytes(l);
             pcie_auto.on = true;
             pcie_auto.link_gbps = o.pcie_probe_gbps;
             pcie_auto.blob_bytes = g.n_layers > 0 ? sum / (double) g.n_layers : 0.0;
+            if (n_stages > 1) pcie_auto.min_share = 0.0;
         }
         // #477 --expert-profile-save: what the adaptive tier learned, kept across restarts (opt-in; off: `heat` stays
         // empty and nothing below runs).  It needs the adaptive tier's counts and the residency table.
@@ -11727,6 +11740,20 @@ int main(int argc, char** argv) {
                         o.pcie_frac = nf;
                         req_pcie_frac = nf;
                         drive.d.pcie_num = std::max(0, std::min(256, (int) (nf * 256.0 + 0.5)));
+                        // DACAN (12.10.2026): a layer split - every stage its share for its own link, from the same
+                        // pool reading (the stages share one Drive); the next request starts from these too
+                        for (int st = 0; st < split_drive.n; ++st) {
+                            double f = nf, link = pcie_auto.link_gbps;
+                            if (st > 0 && !split_same && (size_t) st - 1 < stages.size() && stages[(size_t) st - 1]->probe_gbps > 0.0) {
+                                link = stages[(size_t) st - 1]->probe_gbps;
+                                f = pcie_auto.share_for(link);
+                                stages[(size_t) st - 1]->pcie_frac = f;
+                                std::fprintf(stderr, "dacan serve: PCIe share: stage %d, the link %.1f GB/s -> pcie_frac %.2f\n",
+                                             st + 1, link, f);
+                            }
+                            split_drive.pcie_num[st] = std::max(0, std::min(256, (int) (f * 256.0 + 0.5)));
+                        }
+                        if (pipe) for (int st = 0; st < split_drive.n; ++st) split_drive_b.pcie_num[st] = split_drive.pcie_num[st];
                     }
                 }
                 if (adapt_thr.joinable()) adapt_thr.join();
