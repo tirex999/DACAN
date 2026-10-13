@@ -4,7 +4,7 @@
 
 ## Симптом
 
-DACAN-2 (0.1.42, апстрим Strata + наше) на Swift 1.5 Q8_0, 2x RTX 2080 Ti 22 ГБ + 2x Xeon Platinum 8368 (.105, CT 200),
+DACAN-2 (0.1.42, апстрим Strata + наше) на Swift 1.5 Q8_0, 2x RTX 2080 Ti 22 ГБ + 2x Xeon Ice Lake-SP по 32 ядра, инженерные образцы (.105, CT 200),
 деление по слоям на две карты: **26.3 т/с** на ответе с кодом в 25 132 токена. DACAN-1 (strata19) на той же модели и
 железе: 57.7–67.1 т/с, на исходном Flash-Next Q8_0 — 62.5 / 59.4 / 54.7 (код / русский / английский).
 
@@ -63,3 +63,24 @@ temperature 0, ответы по 1024 токена, один прогон на �
 
 Скрипты замера: CT 200 /root/zamer_d2pcie0.sh, /root/dacan2_pcie0_cfg.py, /root/zamer_otvet.py; журналы
 /root/bok_1110/zamer_d2pcie0.log, /root/bok_1110/zamer_d2peer2.log, /root/dacan2s/dacan2-q8*-engine.log.
+
+## Выпуск сборки 4 (12–13.10.2026)
+
+Пункты 2 и 3 сделаны. Правка `PcieAuto` для деления по слоям (generate.cpp, коммит b19383cc4 этой же ветки): одна
+очередь и один пул на все ступени, доля каждой ступени — `L / (L + 1.85 × скорость пула)` по линии своей карты
+(`GpuStage::probe_gbps`), нижняя граница 0 при двух и более ступенях. Без ключа Q8_0 сам ставит 0.05: 59.3 / 65.6
+(код), 56.7 / 58.5 (русский), 53.9 / 56.0 (английский) т/с, первый / второй запрос; NVFP4 + Q8 без регресса
+(87.3 / 93.6 код).
+
+- Linux 12.10: `dacan-linux-x64.zip` релиза v0.1.42, движок из /q/jammy/root/dacan/build (DACAN_PORTABLE), BUILD.json
+  `"dacan": 4`, sha256 90e31a31…; установщик со свежего клона — тест test_prebuilt_linux.py, всё OK.
+- Windows 13.10: собран на LAB (C:\dw\build2.bat, MSVC 14.44, CUDA 13.0): в C:\dw\src2 не хватало запретных
+  токенов и `PcieAuto` — перенесены 4 файла этой ветки (sampler.hpp, verify.cpp, sampler.cu, generate.cpp), дерево
+  с ними совпадает с /q/jammy. dacan.exe md5 13b41d24, `dacan-windows-x64.zip` sha256 41a10a3c… (dacan-vision тот же
+  байт в байт), тест test_prebuilt_win4.py со свежего клона — всё OK. На видеокарте под Windows вживую не запускался:
+  на LAB карты нет.
+- setup.py: `DACAN_BUILD = 4` для обеих систем — UPDATE.bat / ./update.sh меняют сборку 3 на 4 (прежняя — в
+  engine/.previous, откат `setup.py --rollback-engine`).
+
+Поправка 13.10: в первом варианте этого разбора и в README 12.10 стояло «2x Xeon Platinum 8368» — это процессоры
+июльского стенда .104 (2x38 ядер). На .105 — Ice Lake-SP (cpuid family 6, model 106), инженерные образцы, 2x32 ядра.
