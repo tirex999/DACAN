@@ -135,6 +135,11 @@ void restore_thread_affinity(const ThreadAffinity& previous);
 /// core included) grouped by NUMA node - one entry per node that has allowed cores, in node order (sysfs cpuN/nodeM).
 /// Empty when fewer than two nodes have allowed cores, on Windows, or when sysfs is unreadable.
 std::vector<std::vector<int>> numa_physical_cores(PoolAffinity affinity = PoolAffinity::All);
+/// DACAN --threads-smt (18.10.2026): `numa_physical_cores` and, after each node's first threads, the other hardware
+/// threads of the same cores that this process may run on (sysfs topology/thread_siblings_list, sched_getaffinity) -
+/// so a pool cut to N threads takes one thread per core first and a core's second thread only past the core count.
+/// Empty under the same conditions as `numa_physical_cores`.
+std::vector<std::vector<int>> numa_logical_cpus(PoolAffinity affinity = PoolAffinity::All);
 /// The NUMA node of logical CPU `cpu`, from sysfs (-1: unknown, or Windows).
 int numa_node_of_cpu(int cpu);
 

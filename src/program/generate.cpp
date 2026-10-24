@@ -421,6 +421,8 @@ struct Options {
     bool graph_only = false;
     bool gpu_only_full = false;   ///< R0.3: pre + post + head, the true per-token GPU floor
     int pool_workers = 0;         ///< R2.2: 0 = "all physical cores minus the host's"; >0 overrides
+    int threads = 0;              ///< DACAN --threads N (18.10.2026): N pool threads in all (the draining host counted); 0 = every physical core
+    bool threads_smt = false;     ///< DACAN --threads-smt: with --numa, a core's second hardware thread past the physical cores
     int pool_tasks = 0;           ///< Batched CPU expert tasks per phase; 0 keeps the existing policy
     /// #272: the pool's core layout; `all` (the default) is the layout it always had, auto / p-cores are opt-in
     dacan::kernels::cpu::PoolAffinity pool_affinity = dacan::kernels::cpu::PoolAffinity::All;
@@ -880,6 +882,11 @@ void usage() {
                  "                       pool is six threads on six cores instead of five plus an idle core;\n"
                  "                       this flag restores the five-worker form for comparison on `pool phases`.\n"
                  "  --numa               DACAN: two-socket servers (Linux, native packs).\n"
+                 "  --threads N          DACAN: N CPU pool threads in all (the host thread that drains counts as one;\n"
+                 "                       with --numa spread evenly over the nodes, one thread per physical core\n"
+                 "                       first).  Default 0 = every physical core.  Also DACAN_THREADS=N.\n"
+                 "  --threads-smt        DACAN, with --numa: past the physical cores the pool may take a core's\n"
+                 "                       second hardware thread too (if the CPU set allows it).  Also DACAN_THREADS_SMT=1.\n"
                  "  --pool-workers N     R2.2: CPU expert pool worker count.  Default 0 = every physical core\n"
                  "                       except the one the host loop spins on (with --pool-affinity auto or\n"
                  "                       p-cores on a hybrid CPU: P-cores minus 1).  A sweep is how the pool's\n"
@@ -1674,7 +1681,8 @@ struct PcieAuto {
 dacan::kernels::cpu::PoolNuma pool_numa_groups(const Options& o) {
     dacan::kernels::cpu::PoolNuma pn;
     if (!o.numa) return pn;
-    std::vector<std::vector<int>> nodes = dacan::kernels::cpu::numa_physical_cores(o.pool_affinity);
+    std::vector<std::vector<int>> nodes = o.threads_smt ? dacan::kernels::cpu::numa_logical_cpus(o.pool_affinity)
+                                                        : dacan::kernels::cpu::numa_physical_cores(o.pool_affinity);
     if (nodes.size() < 2) return pn;
     const int host = dacan::kernels::cpu::planned_host_core(o.pool_affinity);
     for (size_t g = 0; g < nodes.size(); ++g) {
@@ -1682,6 +1690,18 @@ dacan::kernels::cpu::PoolNuma pool_numa_groups(const Options& o) {
         if (it != nodes[g].end()) {
             nodes[g].erase(it);
             pn.host_group = (int) g;
+        }
+    }
+    // DACAN --threads N (18.10.2026): N pool threads in all, the draining host counted in its own group; spread evenly
+    // over the nodes, each node's first entries kept (one thread per core before any core's second thread)
+    if (o.threads > 0) {
+        const int G = (int) nodes.size();
+        for (int g = 0; g < G; ++g) {
+            int want = o.threads / G + (g < o.threads % G ? 1 : 0);
+            const bool host_here = g == pn.host_group && !o.no_host_worker;
+            if (host_here) want -= 1;                      // the host thread drains in this group
+            if (want < (host_here ? 0 : 1)) want = host_here ? 0 : 1;   // every group needs a thread
+            if ((size_t) want < nodes[(size_t) g].size()) nodes[(size_t) g].resize((size_t) want);
         }
     }
     pn.cores = nodes;
@@ -1909,6 +1929,8 @@ int main(int argc, char** argv) {
         }
         else if (a == "--no-host-worker") o.no_host_worker = true;
         else if (a == "--numa") o.numa = true;
+        else if (a == "--threads") o.threads = std::atoi(next("--threads"));
+        else if (a == "--threads-smt") o.threads_smt = true;
         else if (a == "--no-ple-prefetch") o.no_ple_prefetch = true;
         else if (a == "--coupled-draft") o.coupled_draft = true;
         else if (a == "--no-coupled-draft") o.coupled_draft = false;
@@ -4676,6 +4698,16 @@ int main(int argc, char** argv) {
 #endif
         srcp = &arena_src;
     }
+    // DACAN --threads / --threads-smt from the environment when not on the command line (a service sets them there);
+    // one group (no --numa): the existing worker count, the draining host counted
+    if (o.threads == 0)
+        if (const char* e = std::getenv("DACAN_THREADS")) o.threads = (std::max)(0, std::atoi(e));
+    if (!o.threads_smt)
+        if (const char* e = std::getenv("DACAN_THREADS_SMT"); e != nullptr && e[0] == '1') o.threads_smt = true;
+    if (o.threads > 0 && !o.numa && o.pool_workers == 0)
+        o.pool_workers = (std::max)(1, o.threads - (o.no_host_worker ? 0 : 1));
+    if (o.threads > 0 || o.threads_smt)
+        std::fprintf(stderr, "dacan generate: --threads %d%s\n", o.threads, o.threads_smt ? " --threads-smt" : "");
     const dacan::kernels::cpu::PoolNuma pool_numa = pool_numa_groups(o);   // DACAN --numa (empty: one group)
     dacan::kernels::cpu::ExpertPool pool(o.pool_workers, /*pin=*/true, /*host_works=*/!o.no_host_worker,
                                         o.pool_affinity, o.pool_tasks,

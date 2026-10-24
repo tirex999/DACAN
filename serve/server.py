@@ -3094,6 +3094,73 @@ class Service:
                     print(f"[dacan] idle unload: {e}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
 
+    def restart_engine(self, cfg: dict) -> str:
+        """DACAN 19.10.2026 (the web page's CPU threads slider), 21.10.2026 (Vadim: the context size and the KV
+        cache's quant right in the web page): the engine's start command takes the config's thread option
+        (runconfig.threads_flag), --max-context and --kv, and the engine starts again between requests, in the
+        background; when it does not start, it starts again with the earlier command.  "restarting", "saved" (not
+        loaded now: the next load uses it), "unchanged" or "next start" (several engines, or an engine without a
+        start command)."""
+        eng = self.engine
+        spawn = getattr(eng, "spawn", None)
+        if not isinstance(eng, DacanEngine) or not isinstance(spawn, tuple) or len(spawn) < 2:
+            return "next start"
+        old = list(spawn[1])
+        args, i = [], 0
+        while i < len(old):
+            if old[i] in ("--threads", "--pool-workers") and i + 1 < len(old):
+                i += 2
+                continue
+            if old[i] != "--threads-smt":
+                args.append(old[i])
+            i += 1
+        flag = runconfig.threads_flag(cfg)
+        want = runconfig._arg(cfg, flag)
+        if want is not None:
+            args += [flag, str(want)]
+            if "--threads-smt" in (cfg.get("args") or []):   # past the physical cores (runconfig.apply)
+                args.append("--threads-smt")
+        for opt in ("--max-context", "--kv"):              # 21.10: the context size and the KV cache's storage
+            v = runconfig._arg(cfg, opt)
+            if opt in args[:-1]:
+                j = args.index(opt)
+                if v is None:
+                    del args[j:j + 2]
+                else:
+                    args[j + 1] = str(v)
+            elif v is not None:
+                args += [opt, str(v)]
+        if args == old:
+            return "unchanged"
+        eng.spawn = (spawn[0], args, *spawn[2:])
+        if not eng.alive():
+            return "saved"
+
+        def val(a, opt):
+            return a[a.index(opt) + 1] if opt in a[:-1] else None
+        parts = []
+        for o in (flag, "--max-context", "--kv"):
+            if val(args, o) != val(old, o):
+                parts.append(f"{o} {val(args, o)}" if val(args, o) is not None else
+                             "every physical core" if o == flag else f"no {o} (the engine's default)")
+        what = ", ".join(parts) or "the same options"
+
+        def run():
+            with self.fifo:                             # after the request running now
+                print(f"[dacan] Settings from the web page: the engine starts again with {what}", flush=True)
+                try:
+                    eng.restart()
+                except Exception as e:                  # noqa: BLE001 - the earlier command, so the model comes back
+                    print(f"[dacan] the engine did not start with {what} ({e}); again with the earlier options",
+                          flush=True)
+                    eng.spawn = (spawn[0], old, *spawn[2:])
+                    try:
+                        eng.restart()
+                    except Exception as e2:             # noqa: BLE001
+                        print(f"[dacan] the engine did not start again: {e2}", flush=True)
+        threading.Thread(target=run, daemon=True).start()
+        return "restarting"
+
     def set_shared(self, defaults) -> dict:
         """The Chat settings every client gets for what it leaves out; {} / None = clients use their own again."""
         self.shared = clean_shared_defaults(defaults)
@@ -5126,7 +5193,9 @@ def make_handler(svc: Service):
             if changed:
                 print(f"[dacan] the Settings view changed {', '.join(changed)} in {Path(svc.config_path).name} "
                       f"(the earlier file: {bak.name}); used from the next start", flush=True)
-            self._json(200, {**runconfig.view(new, svc.config_path), "changed": changed})
+            engine = svc.restart_engine(new) if set(changed) & set(runconfig.RESTART_KEYS) else None   # DACAN: now
+            self._json(200, {**runconfig.view(new, svc.config_path), "changed": changed,
+                             **({"engine": engine} if engine else {})})
         def _foreign_origin(self) -> bool:
             """A web page of another origin sent this.  The Origin must be this server's own address (host and port),
             or an origin the config trusts (trusted_origins: the web app behind a reverse proxy or tunnel); no Origin

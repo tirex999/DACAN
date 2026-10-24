@@ -22,6 +22,8 @@
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
+#include <fstream>
+#include <string>
 #include "pool_affinity_linux.hpp"
 #endif
 
@@ -374,6 +376,32 @@ std::vector<std::vector<int>> numa_physical_cores(PoolAffinity affinity) {
     for (const auto& v : out) nodes += v.empty() ? 0 : 1;
     if (nodes < 2) out.clear();
     else out.erase(std::remove_if(out.begin(), out.end(), [](const std::vector<int>& v) { return v.empty(); }), out.end());
+#else
+    (void) affinity;
+#endif
+    return out;
+}
+
+std::vector<std::vector<int>> numa_logical_cpus(PoolAffinity affinity) {
+    std::vector<std::vector<int>> out = numa_physical_cores(affinity);
+#if !defined(_WIN32)
+    if (out.empty()) return out;
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return out;
+    for (auto& node : out) {
+        const std::vector<int> firsts = node;   // one thread per core, in the order numa_physical_cores gave
+        for (int c : firsts) {
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/thread_siblings_list");
+            std::string text;
+            std::vector<int> sib;
+            if (!std::getline(f, text) || !dacan::aux_cpus::parse_cpu_list(text, sib)) continue;
+            for (int s : sib)
+                if (s != c && s >= 0 && s < CPU_SETSIZE && CPU_ISSET(s, &allowed) &&
+                    std::find(node.begin(), node.end(), s) == node.end())
+                    node.push_back(s);
+        }
+    }
 #else
     (void) affinity;
 #endif

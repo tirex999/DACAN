@@ -631,8 +631,18 @@ function markdown(text) {
 }
 
 // ------------------------------------------------------------------ Chat
-const DEFAULTS = {thinking: "high", temperature: 0.6, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true};
-let settings = {...DEFAULTS, ...store.get("sampling", {})};
+const DEFAULTS = {thinking: "high", temperature: 0.9, top_p: 0.95, top_k: 20, max: "", seed: "7", show: true, esp: true, mcp: true};
+// DACAN 19.10.2026: temperature 0.9 and seed 7 by default. A browser that kept an earlier default untouched
+// (temperature 0.6 / 0.55 / 0.2 with top_p 0.95, top_k 20 and no seed) takes the new one; a value the user set stays.
+const OLD_DEFAULT_TEMPERATURES = [0.6, 0.55, 0.2];
+let settings = (() => {
+  const s = store.get("sampling", {});
+  if (OLD_DEFAULT_TEMPERATURES.includes(+s.temperature) && +s.top_p === 0.95 && +s.top_k === 20 && !s.seed) {
+    s.temperature = DEFAULTS.temperature;
+    s.seed = DEFAULTS.seed;
+  }
+  return {...DEFAULTS, ...s};
+})();
 let messages = store.get("chat", []);
 let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg}
@@ -1059,7 +1069,75 @@ function openDrawer(open) {
   $("drawer").dataset.open = String(open);
   $("drawer").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
-  if (open) { loadDrawer(); loadShared(); loadMcp(); }
+  if (open) { loadDrawer(); loadShared(); loadMcp(); loadThreads(); }
+}
+// 19.10.2026: the CPU threads slider - the run config's cpu_threads (GET / POST /config); the server starts the
+// engine again with them.  21.10.2026 (Vadim: the context size and the KV cache's quant right in the web page): the
+// run config's max_context and kv_cache the same way; Apply sends what changed at once, so the model restarts once.
+// Each control is hidden when the server has no such key (an older server, or no run config).
+let threadsKey = null, ctxKey = null, kvKey = null;
+const KV_TEXT = {fp16: "fp16 - full precision", int8: "int8 - half the memory", q4_0: "q4_0 - a quarter, 4-bit",
+                 k8v4: "k8v4 - int8 K + 4-bit V"};
+function fmtCtx(n) { return n % 1024 === 0 ? `${n / 1024}K tokens` : `${n} tokens`; }
+function engineOptions(now, list, text) {
+  return (now == null ? `<option value="" selected>engine default</option>` : "") +
+    list.map((x) => `<option value="${esc(String(x))}"${x === now ? " selected" : ""}>${esc(text(x))}</option>`).join("");
+}
+async function loadThreads() {
+  threadsKey = ctxKey = kvKey = null;
+  try {
+    const r = await fetch("config", {headers: headers()});
+    if (r.ok) {
+      const keys = (await r.json()).keys || [];
+      threadsKey = keys.find((k) => k.key === "cpu_threads") || null;
+      ctxKey = keys.find((k) => k.key === "max_context") || null;
+      kvKey = keys.find((k) => k.key === "kv_cache") || null;
+      if (kvKey && !(kvKey.choices || []).length) kvKey = null;   // an engine without --kv
+    }
+  } catch (e) { /* the controls stay hidden */ }
+  $("ctx-field").hidden = !ctxKey;
+  if (ctxKey) {
+    const now = ctxKey.value ?? null;
+    const list = [...new Set([...(ctxKey.choices || []), ...(now == null ? [] : [now])])].sort((a, b) => a - b);
+    $("s-ctx").innerHTML = engineOptions(now, list, fmtCtx);
+  }
+  $("kv-field").hidden = !kvKey;
+  if (kvKey) $("s-kv").innerHTML = engineOptions(kvKey.value ?? null, kvKey.choices, (x) => KV_TEXT[x] || x);
+  $("threads-field").hidden = !threadsKey;
+  if (!threadsKey) return;
+  const el = $("s-threads");
+  el.min = threadsKey.min || 2; el.max = threadsKey.max || 64;
+  el.value = threadsKey.value ?? threadsKey.max;
+  outputThreads();
+}
+function outputThreads() {
+  if (!threadsKey) return;
+  const v = +$("s-threads").value, max = +threadsKey.max, usable = +threadsKey.usable || max;
+  $("o-threads").textContent = `${v} of ${max} threads${v === max ? " (all)" : ""}`;
+  $("threads-note").textContent = (usable < max ? `this system lets the engine use ${usable} of the CPU's ${max} threads ` +
+    `(more than ${usable} runs on those ${usable}); ` : "") + "a change restarts the model (about a minute)";
+}
+async function saveEngine() {
+  const set = {};
+  if (threadsKey) {
+    const v = +$("s-threads").value, now = threadsKey.value ?? +threadsKey.max;
+    if (v !== +now) set.cpu_threads = v;
+  }
+  if (ctxKey && $("s-ctx").value !== "" && +$("s-ctx").value !== (ctxKey.value ?? null)) set.max_context = +$("s-ctx").value;
+  if (kvKey && $("s-kv").value !== "" && $("s-kv").value !== (kvKey.value ?? null)) set.kv_cache = $("s-kv").value;
+  const names = Object.keys(set);
+  if (!names.length) return;
+  const what = names.map((k) => k === "cpu_threads" ? `CPU threads: ${set[k]}` :
+                                k === "max_context" ? `context: ${fmtCtx(set[k])}` : `KV cache: ${set[k]}`).join(", ");
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    toast("success", what, b.engine === "restarting" ? "The model restarts with it (about a minute); requests wait meanwhile."
+                                 : "Saved: the model uses it from its next start.", 6000);
+  } catch (e) {
+    toast("error", `Not changed - ${what}`, e.message, 6000);
+  }
 }
 function loadDrawer(s = settings) {
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === s.thinking));
@@ -1115,6 +1193,7 @@ function outputs() {
 }
 for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $("s-thinking").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
+$("s-threads").oninput = outputThreads;
 $("s-show").onclick = () => $("s-show").setAttribute("aria-checked", String($("s-show").getAttribute("aria-checked") !== "true"));
 $("s-esp").onclick = () => $("s-esp").setAttribute("aria-checked", String($("s-esp").getAttribute("aria-checked") !== "true"));
 $("s-mcp").onclick = () => $("s-mcp").setAttribute("aria-checked", String($("s-mcp").getAttribute("aria-checked") !== "true"));
@@ -1129,6 +1208,7 @@ $("s-apply").onclick = async () => {
               mcp: $("s-mcp").getAttribute("aria-checked") === "true"};
   store.set("sampling", settings);
   const share = $("s-share").getAttribute("aria-checked") === "true";
+  saveEngine();
   openDrawer(false);
   if (share || sharedOn) {
     try {
