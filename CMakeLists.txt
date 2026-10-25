@@ -606,6 +606,11 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
     # path (ggml-cpu's Q8_0 dots and the NVFP4 expert rows of dacan_kernels_cpu); qwen4exp stays as it was
     target_sources(dacan PRIVATE src/m3/minimax_m3.cpp)
     target_compile_definitions(dacan PRIVATE DACAN_MINIMAX_M3=1)
+    if(DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP)
+      # the GPU path: the engine's own kernels plus the two of src/m3/minimax_m3_gpu.cu (attention 64/4 x 128, swigluoai)
+      target_sources(dacan PRIVATE src/m3/minimax_m3_gpu.cu)
+      target_compile_definitions(dacan PRIVATE DACAN_M3_CUDA=1)
+    endif()
   endif()
 
   if(DACAN_ENABLE_HIP)

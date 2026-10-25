@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+import unicodedata
 
 import regex
 
@@ -64,6 +65,25 @@ QWEN35_PATTERN = (
 )
 
 
+# DACAN (25.10.2026): MiniMax-M3's pre-tokenizer (`tokenizer.ggml.pre` = `minimax-m3`), copied from the model's own
+# tokenizer.json (pre_tokenizer: Split, behavior Removed, invert true = the matches are the pieces; then ByteLevel with
+# use_regex false, which splits no further).  Its normalizer is NFC, applied to the text between literals before the
+# split, as the Hugging Face tokenizer does.  tools/m3_tokenizer_check.py compares the ids with `tokenizers` itself.
+MINIMAX_M3_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|\p{N}{1,3}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
+# The pre-tokenizer by its GGUF name (tokenizer.ggml.pre; the tokenizer folder's pre.txt), and those with NFC first.
+PRE_PATTERNS = {"qwen35": QWEN35_PATTERN, "minimax-m3": MINIMAX_M3_PATTERN}
+PRE_NFC = {"minimax-m3"}
+
+
 class Tokenizer:
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
                  pre: str = "qwen35", special_ids: dict[str, int] | None = None):
@@ -86,7 +106,10 @@ class Tokenizer:
             if parts[0] not in self.ids or parts[1] not in self.ids:
                 raise ValueError("merge %d names a token outside the vocabulary: %r" % (i, m))
             self.ranks[(parts[0], parts[1])] = i
-        self._re = regex.compile(QWEN35_PATTERN)
+        if pre not in PRE_PATTERNS:
+            raise ValueError("unknown pre-tokenizer %r (known: %s)" % (pre, ", ".join(sorted(PRE_PATTERNS))))
+        self._re = regex.compile(PRE_PATTERNS[pre])
+        self._nfc = pre in PRE_NFC
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
         # 4 = USER_DEFINED.  The two classes behave DIFFERENTLY and llama.cpp's own tokenizer settled which:
@@ -216,6 +239,8 @@ class Tokenizer:
 
     def _encode_plain(self, text: str) -> list[int]:
         out: list[int] = []
+        if self._nfc:                                   # the model's own normalizer (minimax-m3: NFC), before the split
+            text = unicodedata.normalize("NFC", text)
         # A piece's ids depend on the piece alone, so repeated pieces (most of a resent conversation) are looked up
         # instead of merged again.  The ids are the ones _bpe gives: this only skips the work.
         cache = self._piece_ids

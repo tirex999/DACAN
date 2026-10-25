@@ -64,6 +64,14 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
+#if defined(DACAN_M3_CUDA)
+#include <cuda_runtime.h>
+
+#include "dacan/kernels/elementwise.hpp"
+#include "dacan/kernels/native_mmvq.hpp"
+#include "dacan/kernels/native_rope.hpp"
+#include "dacan/m3/minimax_m3_gpu.hpp"
+#endif
 
 namespace {
 
@@ -447,9 +455,7 @@ inline float swigluoai(float g, float u, float alpha, float limit) {
 class Engine {
 public:
     Engine(const Model& m, int64_t ctx, int chunk) : m_(m), g_(m.geo), ctx_(ctx), chunk_(chunk) {
-        const int64_t KD = g_.n_head_kv * g_.head_dim;
-        kc_.assign((size_t) (g_.n_layer * ctx_ * KD), 0.0f);
-        vc_.assign((size_t) (g_.n_layer * ctx_ * KD), 0.0f);
+        // the K/V cache of the CPU path is allocated by its first forward (the GPU path keeps its own on the cards)
         // the rope table: cos/sin of pos * base^(-2i/n_rot), computed in double as the reference does
         const int64_t half = g_.n_rot / 2;
         rope_cos_.resize((size_t) (ctx_ * half));
@@ -471,20 +477,285 @@ public:
         for (size_t s = 0; s < ids.size(); s += (size_t) chunk_) {
             const int T = (int) std::min<size_t>((size_t) chunk_, ids.size() - s);
             const bool last = s + (size_t) T == ids.size();
+#if defined(DACAN_M3_CUDA)
+            if (!gdev_.empty()) {
+                forward_gpu(ids.data() + s, T, last ? &logits : nullptr, last ? dump : nullptr);
+                continue;
+            }
+#endif
             forward(ids.data() + s, T, last ? &logits : nullptr, last ? dump : nullptr);
         }
     }
 
     bool verbose = false;
 
+#if defined(DACAN_M3_CUDA)
+    /// The GPU path: every weight but the routed experts on the cards (layers split by bytes, the head on the last
+    /// card), the K/V cache there too; the routed experts stay on the CPU and run while the card does the shared
+    /// expert.  The engine's own kernels (native_q8_0_mmvq, rms_norm_weighted, native_qsa_rms_norm_rope,
+    /// add_inplace) and the path's two (minimax_m3_gpu.cu).  false: no CUDA device (the CPU path runs).
+    bool init_gpu() {
+        int n_dev = 0;
+        if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev <= 0) {
+            cudaGetLastError();
+            return false;
+        }
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, QD = g.n_head * HD, KD = g.n_head_kv * HD;
+        const int64_t FMAX = std::max(g.n_ff, g.n_ff_shexp);
+        auto q8b = [](int64_t n_in, int64_t n_out) { return (size_t) n_out * q8_row(n_in); };
+        // bytes per layer, to split the layers over the cards in order; the head goes on the last card
+        std::vector<size_t> lb((size_t) g.n_layer);
+        size_t total = 0;
+        for (int64_t l = 0; l < g.n_layer; ++l) {
+            const Layer& L = m_.layers[(size_t) l];
+            lb[(size_t) l] = q8b(E, QD) * 2 + q8b(E, KD) * 2 + q8b(E, L.ff) * 2 + q8b(L.ff, E) + (size_t) ctx_ * KD * 8;
+            total += lb[(size_t) l];
+        }
+        total += q8b(E, g.n_vocab);
+        gdev_.resize((size_t) n_dev);
+        size_t acc = 0;
+        gl_.resize((size_t) g.n_layer);
+        for (int64_t l = 0; l < g.n_layer; ++l) {
+            gl_[(size_t) l].dev = (int) std::min<size_t>((size_t) n_dev - 1, acc * (size_t) n_dev / total);
+            acc += lb[(size_t) l];
+        }
+        const int TM = chunk_;
+        for (int d = 0; d < n_dev; ++d) {
+            GDev& D = gdev_[(size_t) d];
+            D.id = d;
+            gpu_check(cudaSetDevice(d), "cudaSetDevice");
+            gpu_check(cudaStreamCreateWithFlags(&D.s, cudaStreamNonBlocking), "cudaStreamCreate");
+            gpu_check(cudaEventCreateWithFlags(&D.ev, cudaEventDisableTiming), "cudaEventCreate");
+            D.x = dalloc<float>((size_t) TM * E);
+            D.xn = dalloc<float>((size_t) TM * E);
+            D.o = dalloc<float>((size_t) TM * E);
+            D.o2 = dalloc<float>((size_t) TM * E);
+            D.q = dalloc<float>((size_t) TM * QD);
+            D.k = dalloc<float>((size_t) TM * KD);
+            D.v = dalloc<float>((size_t) TM * KD);
+            D.att = dalloc<float>((size_t) TM * QD);
+            D.gt = dalloc<float>((size_t) TM * FMAX);
+            D.ut = dalloc<float>((size_t) TM * FMAX);
+            // Q8_1 scratch for one group of 8 columns: the engine's quantizer and MMVQ take 1..8 columns a call
+            D.q81 = dalloc<uint8_t>(dacan::kernels::native_q8_1_bytes((int) std::max(QD, std::max(E, FMAX)), 8));
+            D.posq = dalloc<int>((size_t) TM * g.n_head);
+            D.posk = dalloc<int>((size_t) TM * g.n_head_kv);
+            gpu_check(cudaHostAlloc((void**) &D.h_xn, (size_t) TM * E * sizeof(float), cudaHostAllocDefault), "cudaHostAlloc");
+            gpu_check(cudaHostAlloc((void**) &D.h_o, (size_t) TM * E * sizeof(float), cudaHostAllocDefault), "cudaHostAlloc");
+        }
+        const double t0 = now_s();
+        size_t up = 0;
+        for (int64_t l = 0; l < g.n_layer; ++l) {
+            const Layer& L = m_.layers[(size_t) l];
+            GLayer& W = gl_[(size_t) l];
+            gpu_check(cudaSetDevice(W.dev), "cudaSetDevice");
+            W.wq = upload(L.wq, q8b(E, QD), up);
+            W.wk = upload(L.wk, q8b(E, KD), up);
+            W.wv = upload(L.wv, q8b(E, KD), up);
+            W.wo = upload(L.wo, q8b(QD, E), up);
+            W.gate = upload(L.gate, q8b(E, L.ff), up);
+            W.up = upload(L.up, q8b(E, L.ff), up);
+            W.down = upload(L.down, q8b(L.ff, E), up);
+            W.attn_norm = (float*) upload(L.attn_norm, (size_t) E * 4, up);
+            W.ffn_norm = (float*) upload(L.ffn_norm, (size_t) E * 4, up);
+            W.q_norm = (float*) upload(L.q_norm, (size_t) HD * 4, up);
+            W.k_norm = (float*) upload(L.k_norm, (size_t) HD * 4, up);
+            W.kc = dalloc<float>((size_t) ctx_ * KD);
+            W.vc = dalloc<float>((size_t) ctx_ * KD);
+        }
+        GDev& last = gdev_.back();
+        gpu_check(cudaSetDevice(last.id), "cudaSetDevice");
+        out_w_ = upload(m_.output, q8b(E, g.n_vocab), up);
+        out_norm_ = (float*) upload(m_.output_norm, (size_t) E * 4, up);
+        d_logits_ = dalloc<float>((size_t) g.n_vocab);
+        scaling_.freq_base = g.rope_base;
+        int per[16] = {0};
+        for (const GLayer& W : gl_) ++per[std::min(W.dev, 15)];
+        std::string split;
+        for (int d = 0; d < n_dev; ++d) split += (d ? " / " : "") + std::to_string(per[d]);
+        std::fprintf(stderr, "dacan (minimax_m3): GPU path on %d card(s), layers %s, %.1f GB of weights uploaded in %.1f s; "
+                     "the routed experts on the CPU\n", n_dev, split.c_str(), up / 1e9, now_s() - t0);
+        return true;
+    }
+#endif
+
 private:
     static constexpr int kWholeLayerTokens = 64;
+
+#if defined(DACAN_M3_CUDA)
+    struct GDev {
+        int id = 0;
+        cudaStream_t s = nullptr;
+        cudaEvent_t ev = nullptr;
+        float *x = nullptr, *xn = nullptr, *o = nullptr, *o2 = nullptr, *q = nullptr, *k = nullptr, *v = nullptr;
+        float *att = nullptr, *gt = nullptr, *ut = nullptr;
+        uint8_t* q81 = nullptr;
+        int *posq = nullptr, *posk = nullptr;
+        float *h_xn = nullptr, *h_o = nullptr;   // pinned: the normalised x to the CPU's experts, their sum back
+    };
+    struct GLayer {
+        int dev = 0;
+        void *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr, *gate = nullptr, *up = nullptr, *down = nullptr;
+        float *attn_norm = nullptr, *ffn_norm = nullptr, *q_norm = nullptr, *k_norm = nullptr;
+        float *kc = nullptr, *vc = nullptr;     // [ctx][n_kv * head_dim]
+    };
+    static void gpu_check(cudaError_t e, const char* what) {
+        if (e != cudaSuccess) die("%s: %s", what, cudaGetErrorString(e));
+    }
+    template <class T> static T* dalloc(size_t n) {
+        void* p = nullptr;
+        gpu_check(cudaMalloc(&p, std::max<size_t>(n, 1) * sizeof(T)), "cudaMalloc");
+        return (T*) p;
+    }
+    static void* upload(const void* host, size_t bytes, size_t& total) {
+        void* p = nullptr;
+        gpu_check(cudaMalloc(&p, bytes), "cudaMalloc");
+        gpu_check(cudaMemcpy(p, host, bytes, cudaMemcpyHostToDevice), "cudaMemcpy (weights)");
+        total += bytes;
+        return p;
+    }
+    /// y = W x on the card for T columns, 8 at a time (the engine's quantizer and MMVQ take 1..8 columns a call):
+    /// each group quantized to Q8_1 into the scratch, then multiplied - in stream order, so one scratch serves all.
+    static void mmvq(const void* W, const float* x, float* y, int64_t n_in, int64_t n_out, int T, uint8_t* q81, cudaStream_t s) {
+        for (int c = 0; c < T; c += 8) {
+            const int nc = std::min(8, T - c);
+            dacan::kernels::native_quantize_q8_1(x + (size_t) c * n_in, q81, (int) n_in, nc, s);
+            dacan::kernels::native_q8_0_mmvq(W, q81, y + (size_t) c * n_out, (int) n_in, (int) n_out, nc, s);
+        }
+    }
+
+    void forward_gpu(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv;
+        const int64_t QD = NH * HD, KD = NKV * HD;
+        if (n_past_ + T > ctx_) die("context full: %lld + %d > %lld", (long long) n_past_, T, (long long) ctx_);
+        x_.assign((size_t) T * E, 0.0f);
+        for (int t = 0; t < T; ++t) {
+            const int32_t id = ids[t];
+            if (id < 0 || id >= g.n_vocab) die("token id %d outside the vocabulary", id);
+            g_q8_deq(m_.token_embd + (size_t) id * q8_row(E), x_.data() + (size_t) t * E, E);
+        }
+        std::vector<int> posq((size_t) (T * NH)), posk((size_t) (T * NKV));
+        for (int64_t r = 0; r < T * NH; ++r) posq[(size_t) r] = (int) (n_past_ + r / NH);
+        for (int64_t r = 0; r < T * NKV; ++r) posk[(size_t) r] = (int) (n_past_ + r / NKV);
+        for (GDev& D : gdev_) {
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            gpu_check(cudaMemcpyAsync(D.posq, posq.data(), posq.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+            gpu_check(cudaMemcpyAsync(D.posk, posk.data(), posk.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+        }
+        int cur = gl_[0].dev;
+        gpu_check(cudaSetDevice(gdev_[(size_t) cur].id), "cudaSetDevice");
+        gpu_check(cudaMemcpyAsync(gdev_[(size_t) cur].x, x_.data(), (size_t) T * E * 4, cudaMemcpyHostToDevice, gdev_[(size_t) cur].s), "x");
+        const bool fused = dacan::kernels::native_norm_rope_usable((int) HD, (int) g.n_rot);
+        const float scale = 1.0f / std::sqrt((float) HD);
+        double t_layer = now_s();
+        for (int64_t l = 0; l < g.n_layer; ++l) {
+            const Layer& L = m_.layers[(size_t) l];
+            GLayer& W = gl_[(size_t) l];
+            if (W.dev != cur) {                           // the next card: x through the host (T x 24 KB)
+                GDev& P = gdev_[(size_t) cur];
+                gpu_check(cudaSetDevice(P.id), "cudaSetDevice");
+                gpu_check(cudaMemcpyAsync(x_.data(), P.x, (size_t) T * E * 4, cudaMemcpyDeviceToHost, P.s), "x down");
+                gpu_check(cudaStreamSynchronize(P.s), "sync");
+                cur = W.dev;
+                gpu_check(cudaSetDevice(gdev_[(size_t) cur].id), "cudaSetDevice");
+                gpu_check(cudaMemcpyAsync(gdev_[(size_t) cur].x, x_.data(), (size_t) T * E * 4, cudaMemcpyHostToDevice,
+                                          gdev_[(size_t) cur].s), "x up");
+            }
+            GDev& D = gdev_[(size_t) cur];
+            cudaStream_t s = D.s;
+            // ---- attention
+            gpu_check(cudaMemcpyAsync(D.xn, D.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(D.xn, W.attn_norm, T, E, g.eps, s);
+            mmvq(W.wq, D.xn, D.q, E, QD, T, D.q81, s);
+            mmvq(W.wk, D.xn, D.k, E, KD, T, D.q81, s);
+            mmvq(W.wv, D.xn, D.v, E, KD, T, D.q81, s);
+            if (fused) {
+                dacan::kernels::native_qsa_rms_norm_rope(D.q, (int) HD, W.q_norm, D.q, (int) (T * NH), (int) HD, (int) g.n_rot,
+                                                         g.eps, scaling_, D.posq, s);
+                dacan::kernels::native_qsa_rms_norm_rope(D.k, (int) HD, W.k_norm, D.k, (int) (T * NKV), (int) HD, (int) g.n_rot,
+                                                         g.eps, scaling_, D.posk, s);
+            } else {
+                dacan::kernels::rms_norm_weighted(D.q, W.q_norm, T * NH, HD, g.eps, s);
+                dacan::kernels::rms_norm_weighted(D.k, W.k_norm, T * NKV, HD, g.eps, s);
+                dacan::kernels::native_rope_apply(D.q, D.q, (int) (T * NH), (int) HD, (int) g.n_rot, scaling_, D.posq, s);
+                dacan::kernels::native_rope_apply(D.k, D.k, (int) (T * NKV), (int) HD, (int) g.n_rot, scaling_, D.posk, s);
+            }
+            gpu_check(cudaMemcpyAsync(W.kc + (size_t) (n_past_ * KD), D.k, (size_t) T * KD * 4, cudaMemcpyDeviceToDevice, s), "kc");
+            gpu_check(cudaMemcpyAsync(W.vc + (size_t) (n_past_ * KD), D.v, (size_t) T * KD * 4, cudaMemcpyDeviceToDevice, s), "vc");
+            if (!dacan::m3::gpu_attention(D.q, W.kc, W.vc, D.att, T, (int) NH, (int) NKV, (int) HD, n_past_, scale, s))
+                die("the GPU attention takes head_dim 128");
+            mmvq(W.wo, D.att, D.o, QD, E, T, D.q81, s);
+            dacan::kernels::add_inplace(D.x, D.o, T * E, s);
+            // ---- feed-forward: the routed experts on the CPU while the card runs the shared expert / dense MLP
+            gpu_check(cudaMemcpyAsync(D.xn, D.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(D.xn, W.ffn_norm, T, E, g.eps, s);
+            if (L.moe) {
+                gpu_check(cudaMemcpyAsync(D.h_xn, D.xn, (size_t) T * E * 4, cudaMemcpyDeviceToHost, s), "xn down");
+                gpu_check(cudaEventRecord(D.ev, s), "event");
+            }
+            mmvq(W.gate, D.xn, D.gt, E, L.ff, T, D.q81, s);
+            mmvq(W.up, D.xn, D.ut, E, L.ff, T, D.q81, s);
+            dacan::m3::gpu_swigluoai(D.gt, D.ut, D.gt, (int64_t) T * L.ff, g.alpha, g.limit, s);
+            mmvq(W.down, D.gt, D.o, L.ff, E, T, D.q81, s);
+            dacan::kernels::add_inplace(D.x, D.o, T * E, s);
+            if (L.moe) {
+                gpu_check(cudaEventSynchronize(D.ev), "event sync");
+                xn_.assign(D.h_xn, D.h_xn + (size_t) T * E);
+                xq_.resize((size_t) T * q8_row(E));
+                quant_rows(xn_.data(), E, T, xq_.data());
+                o_.assign((size_t) T * E, 0.0f);
+                moe(L, l, T);
+                std::memcpy(D.h_o, o_.data(), (size_t) T * E * 4);
+                gpu_check(cudaMemcpyAsync(D.o2, D.h_o, (size_t) T * E * 4, cudaMemcpyHostToDevice, s), "experts up");
+                dacan::kernels::add_inplace(D.x, D.o2, T * E, s);
+            }
+            if (dump || verbose) {
+                gpu_check(cudaMemcpyAsync(x_.data(), D.x, (size_t) T * E * 4, cudaMemcpyDeviceToHost, s), "x dump");
+                gpu_check(cudaStreamSynchronize(s), "sync");
+                if (dump) std::copy(&x_[(size_t) (T - 1) * E], &x_[(size_t) T * E], dump->begin() + (size_t) (l * E));
+                if (verbose) {
+                    double d2 = 0.0;
+                    for (int64_t i = 0; i < E; ++i) d2 += (double) x_[(size_t) ((T - 1) * E + i)] * x_[(size_t) ((T - 1) * E + i)];
+                    std::fprintf(stderr, "dacan (minimax_m3): layer %2lld (card %d) |h| %.4g, %.3f s\n", (long long) l, D.id,
+                                 std::sqrt(d2), now_s() - t_layer);
+                    t_layer = now_s();
+                }
+            }
+        }
+        n_past_ += T;
+        GDev& D = gdev_[(size_t) cur];
+        if (!logits) {
+            gpu_check(cudaStreamSynchronize(D.s), "sync");
+            return;
+        }
+        if (&D != &gdev_.back()) die("the head is on the last card, the last layer is not");
+        gpu_check(cudaMemcpyAsync(D.xn, D.x + (size_t) (T - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, D.s), "x last");
+        dacan::kernels::rms_norm_weighted(D.xn, out_norm_, 1, E, g.eps, D.s);
+        mmvq(out_w_, D.xn, d_logits_, E, g.n_vocab, 1, D.q81, D.s);
+        logits->resize((size_t) g.n_vocab);
+        gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) g.n_vocab * 4, cudaMemcpyDeviceToHost, D.s), "logits");
+        gpu_check(cudaStreamSynchronize(D.s), "sync");
+    }
+
+    std::vector<GDev> gdev_;
+    std::vector<GLayer> gl_;
+    void* out_w_ = nullptr;
+    float* out_norm_ = nullptr;
+    float* d_logits_ = nullptr;
+    dacan::kernels::RopeScaling scaling_;
+#endif
 
     void forward(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
         const Geo& g = g_;
         const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv;
         const int64_t QD = NH * HD, KD = NKV * HD;
         if (n_past_ + T > ctx_) die("context full: %lld + %d > %lld", (long long) n_past_, T, (long long) ctx_);
+        if (kc_.empty()) {
+            kc_.assign((size_t) (g.n_layer * ctx_ * KD), 0.0f);
+            vc_.assign((size_t) (g.n_layer * ctx_ * KD), 0.0f);
+        }
         x_.assign((size_t) T * E, 0.0f);
         xn_.resize((size_t) T * E);
         xq_.resize((size_t) T * q8_row(std::max(QD, std::max(E, std::max(g.n_ff, g.n_ff_shexp)))));
@@ -1048,7 +1319,7 @@ int dacan::m3::run(int argc, char** argv) {
     std::string model_path, ids_s, dump_path;
     int n_gen = 1, threads = 0, chunk = 64, top = 8;
     int64_t ctx = 4096;
-    bool verbose = false, serve_mode = false;
+    bool verbose = false, serve_mode = false, cpu_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto val = [&]() -> std::string {
@@ -1065,6 +1336,7 @@ int dacan::m3::run(int argc, char** argv) {
         else if (a == "--dump") dump_path = val();
         else if (a == "--top") top = std::stoi(val());
         else if (a == "--verbose") verbose = true;
+        else if (a == "--cpu") cpu_only = true;   // the CPU path even with a CUDA card (the oracle of the GPU path)
         else {   // an option of the qwen4exp path (the web chat's --kv, --threads-smt, a config's tuning): said, skipped
             const bool takes_value = i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0;
             std::fprintf(stderr, "dacan (minimax_m3): %s%s%s means nothing on this path, skipped\n", a.c_str(),
@@ -1095,6 +1367,11 @@ int dacan::m3::run(int argc, char** argv) {
     m.warm_dense();
     Engine eng(m, ctx, chunk);
     eng.verbose = verbose;
+#if defined(DACAN_M3_CUDA)
+    if (!cpu_only && !eng.init_gpu()) std::fprintf(stderr, "dacan (minimax_m3): no CUDA card - the CPU path\n");
+#else
+    (void) cpu_only;
+#endif
     if (serve_mode) return serve(eng, g, ctx, chunk);
 
     std::vector<int32_t> ids = parse_ids(ids_s);
