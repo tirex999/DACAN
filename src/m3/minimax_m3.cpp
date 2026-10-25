@@ -1,11 +1,11 @@
-// src/m3/m3_cpu.cpp - DACAN (25.10.2026): MiniMax-M3 (the `minimax_m3` GGUF of tools/m31_convert.py) on the CPU.
+// src/m3/minimax_m3.cpp - DACAN (25.10.2026): the minimax_m3 path of the engine - MiniMax-M3 (the `minimax_m3` GGUF of
+// tools/m31_convert.py, MiniMax-M3.1-Flash) inside dacan, chosen by main() from the GGUF's general.architecture.
 //
-// The first path of DACAN's minimax_m3 support, and the oracle the GPU path is checked against.  Every step is the
-// reference's (tools/m31_etalon.py: torch float32 from the original safetensors, which answers the chat-format
-// "capital of France" with 'Paris' at 1.0000) on the GGUF's own formats: Q8_0 attention, dense layers, shared expert
-// and head (ggml-cpu's dots, the activations quantized to Q8_0 as llama.cpp's CPU backend does), NVFP4 routed
-// experts (DACAN's AVX-512 rows, nvfp4_avx512.cpp) times their per-expert `.scale` (1 / weight_global_scale),
-// F32 norms and router.
+// The CPU path first, and the oracle the GPU path is checked against.  Every step is the reference's
+// (tools/m31_etalon.py: torch float32 from the original safetensors, which answers the chat-format "capital of France"
+// with 'Paris' at 1.0000) on the GGUF's own formats: Q8_0 attention, dense layers, shared expert and head (ggml-cpu's
+// dots, the activations quantized to Q8_0 as llama.cpp's CPU backend does), NVFP4 routed experts (DACAN's AVX-512
+// rows, nvfp4_avx512.cpp) times their per-expert `.scale` (1 / weight_global_scale), F32 norms and router.
 //
 //   * norms: y = x * rsqrt(mean(x^2) + eps) * w - every norm weight in the GGUF already holds Gemma's 1 + w;
 //   * attention: GQA 64 query / 4 key-value heads of 128; per-head q/k norms; neox RoPE on the first 64 of the 128
@@ -17,20 +17,25 @@
 //     the shared expert (plain sum);
 //   * activation swigluoai: clamp(g, max limit) * sigmoid(alpha * clamped g) * (clamp(u, -limit, limit) + 1).
 //
-//   dacan-m3 --model <any shard> --ids 1,2,3 [--n 16] [--ctx 4096] [--threads 48] [--chunk 64] [--dump file]
-//       prompt ids -> greedy tokens, the top-8 of every step on stderr; --dump writes the last prompt token's hidden
-//       state after every layer (n_layer x n_embd f32) and the logits (n_vocab f32) - tools/m3_compare.py checks
-//       them against the reference's dump
+// The command line is dacan's: --native <any shard of the GGUF> (or --model), --threads N (default: every physical
+// core), --max-context N, --serve (the engine protocol of serve/server.py, see serve() below), and for checks
+//   dacan --native <shard> --ids 1,2,3 [--n 16] [--chunk 64] [--dump file] [--verbose]
+// which prints the prompt's next-token top-8 on stderr and greedy tokens on stdout; --dump writes the last prompt
+// token's hidden state after every layer (n_layer x n_embd f32) and the logits (n_vocab f32) for tools/m3_compare.py.
+// Options of the qwen4exp path that mean nothing here are reported and skipped.
+#include "dacan/m3/minimax_m3.hpp"
+
 #include "dacan/artifact/gguf_reader.hpp"
 #include "dacan/artifact/gguf_split.hpp"
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
+#include "dacan/kernels/cpu/pool.hpp"
 
 #include "ggml-cpu.h"
 #include "ggml.h"
 
-#include <omp.h>
-
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -40,16 +45,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
 #endif
 
 namespace {
@@ -59,7 +72,7 @@ using dacan::kernels::cpu::Nvfp4Act;
 [[noreturn]] void die(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    std::fprintf(stderr, "dacan-m3: ");
+    std::fprintf(stderr, "dacan (minimax_m3): ");
     std::vfprintf(stderr, fmt, ap);
     std::fprintf(stderr, "\n");
     va_end(ap);
@@ -70,7 +83,7 @@ double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-constexpr int kTypeF32 = 0, kTypeQ8_0 = 8, kTypeBF16 = 30, kTypeNvfp4 = 40;
+constexpr int kTypeF32 = 0, kTypeQ8_0 = 8, kTypeNvfp4 = 40;
 size_t q8_row(int64_t n) { return (size_t) (n / 32) * 34; }      // block_q8_0: fp16 d + 32 int8
 size_t nv_row(int64_t n) { return (size_t) (n / 64) * 36; }      // block_nvfp4: 4 UE4M3 + 32 bytes of codes
 
@@ -78,8 +91,98 @@ ggml_vec_dot_t g_q8_dot = nullptr;
 ggml_from_float_t g_q8_quant = nullptr;
 ggml_to_float_t g_q8_deq = nullptr;
 
+/// The path's threads: the caller and n - 1 workers, each pinned to its own physical core (DACAN's topology), one
+/// static range of the items each per call - a GEMV's rows stay contiguous per thread.  A worker spins for a while
+/// after a call (decode makes ~10 calls a layer, microseconds apart) and then sleeps on a condition variable (between
+/// requests).  No OpenMP: the engine binary keeps no extra runtime.
+class ForPool {
+public:
+    explicit ForPool(int n) : n_(std::max(1, n)) {
+        const std::vector<int> cores = dacan::kernels::cpu::physical_cores(false);
+        const bool pin = (int) cores.size() >= n_;
+        if (pin) dacan::kernels::cpu::pin_current_thread(cores[0]);
+        for (int i = 1; i < n_; ++i)
+            th_.emplace_back([this, i, pin, core = pin ? cores[(size_t) i] : -1] {
+                if (pin) dacan::kernels::cpu::pin_current_thread(core);
+                worker(i);
+            });
+        std::fprintf(stderr, "dacan (minimax_m3): %d threads%s\n", n_, pin ? ", one per physical core" : " (not pinned: more than the physical cores)");
+    }
+    ~ForPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            quit_ = true;
+            gen_.fetch_add(1, std::memory_order_release);
+        }
+        cv_.notify_all();
+        for (auto& t : th_) t.join();
+    }
+    int size() const { return n_; }
+    /// f(begin, end) over [0, n) split into one contiguous range per thread; returns when every range is done.
+    void for_range(int64_t n, const std::function<void(int64_t, int64_t)>& f) {
+        if (n <= 0) return;
+        if (n_ == 1 || n == 1) {
+            f(0, n);
+            return;
+        }
+        job_ = &f;
+        items_ = n;
+        pending_.store(n_ - 1, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lk(mu_);   // a worker between its check and its wait cannot miss the call
+            gen_.fetch_add(1, std::memory_order_release);
+        }
+        cv_.notify_all();
+        part(0);
+        while (pending_.load(std::memory_order_acquire) != 0) pause();
+        job_ = nullptr;
+    }
+
+private:
+    static void pause() {
+#if defined(__x86_64__) || defined(_M_X64)
+        _mm_pause();
+#endif
+    }
+    void part(int id) {
+        const int64_t b = items_ * id / n_, e = items_ * (id + 1) / n_;
+        if (b < e) (*job_)(b, e);
+    }
+    void worker(int id) {
+        uint64_t seen = 0;
+        for (;;) {
+            for (int spin = 0;; ++spin) {
+                if (gen_.load(std::memory_order_acquire) != seen) break;
+                if (spin < 20000) {
+                    pause();
+                    continue;
+                }
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return gen_.load(std::memory_order_acquire) != seen; });
+                break;
+            }
+            seen = gen_.load(std::memory_order_acquire);
+            if (quit_) return;
+            part(id);
+            pending_.fetch_sub(1, std::memory_order_release);
+        }
+    }
+    int n_;
+    std::vector<std::thread> th_;
+    std::atomic<uint64_t> gen_{0};
+    std::atomic<int> pending_{0};
+    const std::function<void(int64_t, int64_t)>* job_ = nullptr;
+    int64_t items_ = 0;
+    std::atomic<bool> quit_{false};
+    std::mutex mu_;
+    std::condition_variable cv_;
+};
+
+ForPool* g_pool = nullptr;
+void par(int64_t n, const std::function<void(int64_t, int64_t)>& f) { g_pool->for_range(n, f); }
+
 /// madvise(MADV_WILLNEED) on a file-backed range: the kernel reads it ahead in big asynchronous requests instead of
-/// one 4 KiB fault at a time (the model lives on NFS: 60 MB/s by faults, 25.10).
+/// one 4 KiB fault at a time (the model on NFS paged in at 60 MB/s by faults, 25.10).
 void willneed(const void* p, size_t n) {
 #if !defined(_WIN32)
     if (!n) return;
@@ -156,7 +259,7 @@ public:
     explicit Model(const std::string& path) : gg_(dacan::GgufModel::open(path)) {
         const auto* arch = gg_.meta().get("general.architecture");
         if (!arch || arch->s != "minimax_m3")
-            die("%s: general.architecture is '%s', this program runs 'minimax_m3'", path.c_str(), arch ? arch->s.c_str() : "?");
+            die("%s: general.architecture is '%s', this path runs 'minimax_m3'", path.c_str(), arch ? arch->s.c_str() : "?");
         Geo& g = geo;
         g.n_layer = num("block_count");
         g.n_embd = num("embedding_length");
@@ -181,7 +284,7 @@ public:
         if (const auto* v = gg_.meta().get("tokenizer.ggml.bos_token_id")) g.bos = (int64_t) v->num();
         if (const auto* v = gg_.meta().get("tokenizer.ggml.eos_token_id")) g.eos = (int64_t) v->num();
         if (num("expert_gating_func") != 2) die("expert_gating_func is not sigmoid (2)");
-        if (g.n_rot % 2 || g.n_rot > g.head_dim || g.n_head % g.n_head_kv || g.n_embd % 64 || g.n_ff_exp % 64)
+        if (g.n_rot % 2 || g.n_rot > g.head_dim || g.head_dim > 512 || g.n_head % g.n_head_kv || g.n_embd % 64 || g.n_ff_exp % 64)
             die("unexpected geometry");
         if (g.n_embd > dacan::kernels::cpu::kNvfp4MaxN || g.n_ff_exp > dacan::kernels::cpu::kNvfp4MaxN)
             die("n_embd %lld / n_ff_exp %lld over kNvfp4MaxN %d", (long long) g.n_embd, (long long) g.n_ff_exp,
@@ -228,8 +331,8 @@ public:
         }
     }
 
-    /// Reads every tensor but the routed experts once, so the first tokens do not page them in one 4 KiB fault at
-    /// a time (the model lives on NFS); the experts page in as they are routed to.
+    /// Reads every tensor but the routed experts once, so the first tokens do not page them in one 4 KiB fault at a
+    /// time; the experts page in as they are routed to.
     void warm_dense() const {
         double t0 = now_s();
         std::vector<std::pair<const uint8_t*, uint64_t>> r;
@@ -245,15 +348,16 @@ public:
         std::vector<std::pair<const uint8_t*, uint64_t>> piece;
         for (const auto& x : r)
             for (uint64_t o = 0; o < x.second; o += 4u << 20) piece.emplace_back(x.first + o, std::min<uint64_t>(4u << 20, x.second - o));
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int64_t i = 0; i < (int64_t) piece.size(); ++i) {
-            const volatile uint8_t* p = piece[(size_t) i].first;
-            for (uint64_t o = 0; o < piece[(size_t) i].second; o += 4096) (void) p[o];
-        }
-        std::fprintf(stderr, "dacan-m3: %.1f GB of non-expert weights read in %.1f s\n", bytes / 1e9, now_s() - t0);
+        par((int64_t) piece.size(), [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) {
+                const volatile uint8_t* p = piece[(size_t) i].first;
+                for (uint64_t o = 0; o < piece[(size_t) i].second; o += 4096) (void) p[o];
+            }
+        });
+        std::fprintf(stderr, "dacan (minimax_m3): %.1f GB of non-expert weights read in %.1f s\n", bytes / 1e9, now_s() - t0);
     }
 
-    /// The bytes of layer l's routed experts (gate, up, down): whole tensors, or one expert's slices.
+    /// The bytes of layer l's routed experts (gate, up, down): whole tensors (e < 0), or one expert's slices.
     void expert_ranges(int64_t l, int64_t e, std::vector<std::pair<const void*, size_t>>& out) const {
         const Layer& L = layers[(size_t) l];
         if (!L.moe) return;
@@ -309,20 +413,22 @@ private:
 // y[t][r] = W[r] . xq[t]: a Q8_0 matrix (n_out rows of n_in) against T Q8_0 activation rows
 void gemv_q8(const uint8_t* W, int64_t n_in, int64_t n_out, const uint8_t* xq, int T, float* y) {
     const size_t rb = q8_row(n_in);
-#pragma omp parallel for schedule(static)
-    for (int64_t r = 0; r < n_out; ++r) {
-        const uint8_t* w = W + (size_t) r * rb;
-        for (int t = 0; t < T; ++t) {
-            float s = 0.0f;
-            g_q8_dot((int) n_in, &s, 0, w, 0, xq + (size_t) t * rb, 0, 1);
-            y[(size_t) t * n_out + r] = s;
+    par(n_out, [&](int64_t b, int64_t e) {
+        for (int64_t r = b; r < e; ++r) {
+            const uint8_t* w = W + (size_t) r * rb;
+            for (int t = 0; t < T; ++t) {
+                float s = 0.0f;
+                g_q8_dot((int) n_in, &s, 0, w, 0, xq + (size_t) t * rb, 0, 1);
+                y[(size_t) t * n_out + r] = s;
+            }
         }
-    }
+    });
 }
 
 void quant_rows(const float* x, int64_t n, int T, uint8_t* xq) {
-#pragma omp parallel for schedule(static)
-    for (int t = 0; t < T; ++t) g_q8_quant(x + (size_t) t * n, xq + (size_t) t * q8_row(n), n);
+    par(T, [&](int64_t b, int64_t e) {
+        for (int64_t t = b; t < e; ++t) g_q8_quant(x + (size_t) t * n, xq + (size_t) t * q8_row(n), n);
+    });
 }
 
 inline void rms_norm(const float* x, const float* w, int64_t n, float eps, float* y) {
@@ -357,7 +463,6 @@ public:
             }
     }
 
-    int64_t n_past() const { return n_past_; }
     void reset(int64_t n = 0) { n_past_ = n; }
 
     /// Runs `ids` (appended at n_past) through the model in chunks; logits of the last one into `logits`.
@@ -370,7 +475,11 @@ public:
         }
     }
 
+    bool verbose = false;
+
 private:
+    static constexpr int kWholeLayerTokens = 64;
+
     void forward(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
         const Geo& g = g_;
         const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv;
@@ -400,30 +509,31 @@ private:
                     for (const auto& x : r) pf_.add(x.first, x.second);
                 }
             // ---- attention
-#pragma omp parallel for schedule(static)
-            for (int t = 0; t < T; ++t) rms_norm(&x_[(size_t) t * E], L.attn_norm, E, g.eps, &xn_[(size_t) t * E]);
+            par(T, [&](int64_t b, int64_t e) {
+                for (int64_t t = b; t < e; ++t) rms_norm(&x_[(size_t) (t * E)], L.attn_norm, E, g.eps, &xn_[(size_t) (t * E)]);
+            });
             quant_rows(xn_.data(), E, T, xq_.data());
             gemv_q8(L.wq, E, QD, xq_.data(), T, q_.data());
             gemv_q8(L.wk, E, KD, xq_.data(), T, k_.data());
             gemv_q8(L.wv, E, KD, xq_.data(), T, v_.data());
             const int64_t half = g.n_rot / 2;
-#pragma omp parallel for schedule(static)
-            for (int64_t i = 0; i < (int64_t) T * (NH + NKV); ++i) {
-                const int t = (int) (i / (NH + NKV));
-                const int64_t h = i % (NH + NKV);
-                float* vec = h < NH ? &q_[(size_t) (t * QD + h * HD)] : &k_[(size_t) (t * KD + (h - NH) * HD)];
+            par((int64_t) T * (NH + NKV), [&](int64_t b, int64_t e) {
                 float tmp[512];
-                rms_norm(vec, h < NH ? L.q_norm : L.k_norm, HD, g.eps, tmp);
-                const int64_t p = n_past_ + t;
-                const float* c = &rope_cos_[(size_t) (p * half)];
-                const float* s = &rope_sin_[(size_t) (p * half)];
-                for (int64_t j = 0; j < half; ++j) {
-                    const float x1 = tmp[j], x2 = tmp[j + half];
-                    vec[j] = x1 * c[j] - x2 * s[j];
-                    vec[j + half] = x2 * c[j] + x1 * s[j];
+                for (int64_t i = b; i < e; ++i) {
+                    const int64_t t = i / (NH + NKV), h = i % (NH + NKV);
+                    float* vec = h < NH ? &q_[(size_t) (t * QD + h * HD)] : &k_[(size_t) (t * KD + (h - NH) * HD)];
+                    rms_norm(vec, h < NH ? L.q_norm : L.k_norm, HD, g.eps, tmp);
+                    const int64_t p = n_past_ + t;
+                    const float* c = &rope_cos_[(size_t) (p * half)];
+                    const float* s = &rope_sin_[(size_t) (p * half)];
+                    for (int64_t j = 0; j < half; ++j) {
+                        const float x1 = tmp[j], x2 = tmp[j + half];
+                        vec[j] = x1 * c[j] - x2 * s[j];
+                        vec[j + half] = x2 * c[j] + x1 * s[j];
+                    }
+                    for (int64_t j = g.n_rot; j < HD; ++j) vec[j] = tmp[j];
                 }
-                for (int64_t j = g.n_rot; j < HD; ++j) vec[j] = tmp[j];
-            }
+            });
             float* kc = &kc_[(size_t) (l * ctx_ * KD)];
             float* vc = &vc_[(size_t) (l * ctx_ * KD)];
             for (int t = 0; t < T; ++t) {
@@ -432,20 +542,17 @@ private:
             }
             const float scale = 1.0f / std::sqrt((float) HD);
             const int64_t grp = NH / NKV;
-#pragma omp parallel
-            {
+            par((int64_t) T * NH, [&](int64_t b, int64_t e) {
                 std::vector<float> sc((size_t) (n_past_ + T));
-#pragma omp for schedule(dynamic, 4)
-                for (int64_t i = 0; i < (int64_t) T * NH; ++i) {
-                    const int t = (int) (i / NH);
-                    const int64_t h = i % NH, kvh = h / grp;
+                for (int64_t i = b; i < e; ++i) {
+                    const int64_t t = i / NH, h = i % NH, kvh = h / grp;
                     const int64_t p = n_past_ + t;
                     const float* qv = &q_[(size_t) (t * QD + h * HD)];
                     float mx = -INFINITY;
                     for (int64_t j = 0; j <= p; ++j) {
                         const float* kv = kc + (size_t) (j * KD + kvh * HD);
                         float d = 0.0f;
-                        for (int64_t e = 0; e < HD; ++e) d += qv[e] * kv[e];
+                        for (int64_t c = 0; c < HD; ++c) d += qv[c] * kv[c];
                         sc[(size_t) j] = d * scale;
                         mx = std::max(mx, sc[(size_t) j]);
                     }
@@ -460,27 +567,30 @@ private:
                     for (int64_t j = 0; j <= p; ++j) {
                         const float w = sc[(size_t) j] * inv;
                         const float* vv = vc + (size_t) (j * KD + kvh * HD);
-                        for (int64_t e = 0; e < HD; ++e) out[e] += w * vv[e];
+                        for (int64_t c = 0; c < HD; ++c) out[c] += w * vv[c];
                     }
                 }
-            }
+            });
             quant_rows(att_.data(), QD, T, xq_.data());
             gemv_q8(L.wo, QD, E, xq_.data(), T, o_.data());
-#pragma omp parallel for schedule(static)
-            for (int64_t i = 0; i < (int64_t) T * E; ++i) x_[(size_t) i] += o_[(size_t) i];
+            par((int64_t) T * E, [&](int64_t b, int64_t e) {
+                for (int64_t i = b; i < e; ++i) x_[(size_t) i] += o_[(size_t) i];
+            });
             // ---- feed-forward
-#pragma omp parallel for schedule(static)
-            for (int t = 0; t < T; ++t) rms_norm(&x_[(size_t) t * E], L.ffn_norm, E, g.eps, &xn_[(size_t) t * E]);
+            par(T, [&](int64_t b, int64_t e) {
+                for (int64_t t = b; t < e; ++t) rms_norm(&x_[(size_t) (t * E)], L.ffn_norm, E, g.eps, &xn_[(size_t) (t * E)]);
+            });
             quant_rows(xn_.data(), E, T, xq_.data());
             mlp_q8(L, T);                                   // o_ = dense MLP / shared expert
             if (L.moe) moe(L, l, T);                        // o_ += routed experts
-#pragma omp parallel for schedule(static)
-            for (int64_t i = 0; i < (int64_t) T * E; ++i) x_[(size_t) i] += o_[(size_t) i];
+            par((int64_t) T * E, [&](int64_t b, int64_t e) {
+                for (int64_t i = b; i < e; ++i) x_[(size_t) i] += o_[(size_t) i];
+            });
             if (dump) std::copy(&x_[(size_t) (T - 1) * E], &x_[(size_t) T * E], dump->begin() + (size_t) (l * E));
             if (verbose) {
                 double d = 0.0;
                 for (int64_t i = 0; i < E; ++i) d += (double) x_[(size_t) ((T - 1) * E + i)] * x_[(size_t) ((T - 1) * E + i)];
-                std::fprintf(stderr, "dacan-m3: layer %2lld |h| %.4g, %.2f s\n", (long long) l, std::sqrt(d), now_s() - t_layer);
+                std::fprintf(stderr, "dacan (minimax_m3): layer %2lld |h| %.4g, %.2f s\n", (long long) l, std::sqrt(d), now_s() - t_layer);
                 t_layer = now_s();
             }
         }
@@ -500,8 +610,9 @@ private:
         ut_.resize((size_t) T * F);
         gemv_q8(L.gate, E, F, xq_.data(), T, gt_.data());
         gemv_q8(L.up, E, F, xq_.data(), T, ut_.data());
-#pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < (int64_t) T * F; ++i) gt_[(size_t) i] = swigluoai(gt_[(size_t) i], ut_[(size_t) i], g.alpha, g.limit);
+        par((int64_t) T * F, [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) gt_[(size_t) i] = swigluoai(gt_[(size_t) i], ut_[(size_t) i], g.alpha, g.limit);
+        });
         hq_.resize((size_t) T * q8_row(F));
         quant_rows(gt_.data(), F, T, hq_.data());
         gemv_q8(L.down, F, E, hq_.data(), T, o_.data());
@@ -514,16 +625,16 @@ private:
         const int64_t E = g.n_embd, F = g.n_ff_exp, X = g.n_expert, K = g.n_used;
         // router: sigmoid(W x); the top K of sigmoid + bias; weights = the chosen sigmoids renormalised x scale
         std::vector<float> logit((size_t) (T * X));
-#pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < (int64_t) T * X; ++i) {
-            const int t = (int) (i / X);
-            const int64_t e = i % X;
-            const float* w = L.router + (size_t) (e * E);
-            const float* xv = &xn_[(size_t) t * E];
-            double d = 0.0;
-            for (int64_t j = 0; j < E; ++j) d += (double) w[j] * xv[j];
-            logit[(size_t) i] = (float) d;
-        }
+        par((int64_t) T * X, [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) {
+                const int64_t t = i / X, x = i % X;
+                const float* w = L.router + (size_t) (x * E);
+                const float* xv = &xn_[(size_t) (t * E)];
+                double d = 0.0;
+                for (int64_t j = 0; j < E; ++j) d += (double) w[j] * xv[j];
+                logit[(size_t) i] = (float) d;
+            }
+        });
         std::vector<int32_t> sel((size_t) (T * K));
         std::vector<float> wt((size_t) (T * K));
         std::vector<int> order((size_t) X);
@@ -571,74 +682,72 @@ private:
         }
         // the activations, prepared once per token for the gate/up rows
         if ((int) actx_.size() < T) actx_.resize((size_t) T);
-#pragma omp parallel for schedule(static)
-        for (int t = 0; t < T; ++t) dacan::kernels::cpu::nvfp4_prepare(xq_.data() + (size_t) t * q8_row(E), (int) E, &actx_[(size_t) t]);
+        par(T, [&](int64_t b, int64_t e) {
+            for (int64_t t = b; t < e; ++t)
+                dacan::kernels::cpu::nvfp4_prepare(xq_.data() + (size_t) t * q8_row(E), (int) E, &actx_[(size_t) t]);
+        });
         hf_.resize((size_t) np * F);
         const size_t gr = nv_row(E), dr = nv_row(F);
-        const int64_t n1 = (int64_t) used.size() * F;
-#pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < n1; ++i) {
-            const int e = used[(size_t) (i / F)];
-            const int64_t r = i % F;
-            const uint8_t* grow = L.gate_exps + (size_t) (e * F + r) * gr;
-            const uint8_t* urow = L.up_exps + (size_t) (e * F + r) * gr;
-            const std::vector<int>& tk = etok[(size_t) e];
-            for (size_t c = 0; c < tk.size(); c += 8) {
-                const int nt = (int) std::min<size_t>(8, tk.size() - c);
-                const Nvfp4Act* a[8];
-                for (int j = 0; j < nt; ++j) a[j] = &actx_[(size_t) tk[c + (size_t) j]];
-                float go[8], uo[8];
-                dacan::kernels::cpu::nvfp4_dots2(grow, urow, (int) E, a, nt, go, uo);
-                for (int j = 0; j < nt; ++j)
-                    hf_[(size_t) (base[(size_t) e] + (int) c + j) * F + r] =
-                        swigluoai(go[j] * L.s_gate[e], uo[j] * L.s_up[e], g.alpha, g.limit);
+        par((int64_t) used.size() * F, [&](int64_t b, int64_t e_) {
+            for (int64_t i = b; i < e_; ++i) {
+                const int e = used[(size_t) (i / F)];
+                const int64_t r = i % F;
+                const uint8_t* grow = L.gate_exps + (size_t) (e * F + r) * gr;
+                const uint8_t* urow = L.up_exps + (size_t) (e * F + r) * gr;
+                const std::vector<int>& tk = etok[(size_t) e];
+                for (size_t c = 0; c < tk.size(); c += 8) {
+                    const int nt = (int) std::min<size_t>(8, tk.size() - c);
+                    const Nvfp4Act* a[8];
+                    for (int j = 0; j < nt; ++j) a[j] = &actx_[(size_t) tk[c + (size_t) j]];
+                    float go[8], uo[8];
+                    dacan::kernels::cpu::nvfp4_dots2(grow, urow, (int) E, a, nt, go, uo);
+                    for (int j = 0; j < nt; ++j)
+                        hf_[(size_t) (base[(size_t) e] + (int) c + j) * F + r] =
+                            swigluoai(go[j] * L.s_gate[e], uo[j] * L.s_up[e], g.alpha, g.limit);
+                }
             }
-        }
+        });
         // the down activations
         hq_.resize((size_t) np * q8_row(F));
         if ((int) acth_.size() < np) acth_.resize((size_t) np);
-#pragma omp parallel for schedule(static)
-        for (int p = 0; p < np; ++p) {
-            g_q8_quant(&hf_[(size_t) p * F], hq_.data() + (size_t) p * q8_row(F), F);
-            dacan::kernels::cpu::nvfp4_prepare(hq_.data() + (size_t) p * q8_row(F), (int) F, &acth_[(size_t) p]);
-        }
+        par(np, [&](int64_t b, int64_t e) {
+            for (int64_t p = b; p < e; ++p) {
+                g_q8_quant(&hf_[(size_t) p * F], hq_.data() + (size_t) p * q8_row(F), F);
+                dacan::kernels::cpu::nvfp4_prepare(hq_.data() + (size_t) p * q8_row(F), (int) F, &acth_[(size_t) p]);
+            }
+        });
         yd_.resize((size_t) np * E);
-        const int64_t n2 = (int64_t) used.size() * (E / 2);
-#pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < n2; ++i) {
-            const int e = used[(size_t) (i / (E / 2))];
-            const int64_t r = 2 * (i % (E / 2));
-            const uint8_t* r0 = L.down_exps + (size_t) (e * E + r) * dr;
-            const uint8_t* r1 = r0 + dr;
-            const size_t cnt = etok[(size_t) e].size();
-            for (size_t c = 0; c < cnt; c += 8) {
-                const int nt = (int) std::min<size_t>(8, cnt - c);
-                const Nvfp4Act* a[8];
-                for (int j = 0; j < nt; ++j) a[j] = &acth_[(size_t) (base[(size_t) e] + (int) c + j)];
-                float o0[8], o1[8];
-                dacan::kernels::cpu::nvfp4_dots2(r0, r1, (int) F, a, nt, o0, o1);
-                for (int j = 0; j < nt; ++j) {
-                    float* y = &yd_[(size_t) (base[(size_t) e] + (int) c + j) * E];
-                    y[r] = o0[j] * L.s_down[e];
-                    y[r + 1] = o1[j] * L.s_down[e];
+        par((int64_t) used.size() * (E / 2), [&](int64_t b, int64_t e_) {
+            for (int64_t i = b; i < e_; ++i) {
+                const int e = used[(size_t) (i / (E / 2))];
+                const int64_t r = 2 * (i % (E / 2));
+                const uint8_t* r0 = L.down_exps + (size_t) (e * E + r) * dr;
+                const uint8_t* r1 = r0 + dr;
+                const size_t cnt = etok[(size_t) e].size();
+                for (size_t c = 0; c < cnt; c += 8) {
+                    const int nt = (int) std::min<size_t>(8, cnt - c);
+                    const Nvfp4Act* a[8];
+                    for (int j = 0; j < nt; ++j) a[j] = &acth_[(size_t) (base[(size_t) e] + (int) c + j)];
+                    float o0[8], o1[8];
+                    dacan::kernels::cpu::nvfp4_dots2(r0, r1, (int) F, a, nt, o0, o1);
+                    for (int j = 0; j < nt; ++j) {
+                        float* y = &yd_[(size_t) (base[(size_t) e] + (int) c + j) * E];
+                        y[r] = o0[j] * L.s_down[e];
+                        y[r + 1] = o1[j] * L.s_down[e];
+                    }
                 }
             }
-        }
-#pragma omp parallel for schedule(static)
-        for (int64_t i = 0; i < (int64_t) T * E; ++i) {
-            const int t = (int) (i / E);
-            const int64_t r = i % E;
-            float s = 0.0f;
-            for (int64_t k = 0; k < K; ++k) s += wt[(size_t) (t * K + k)] * yd_[(size_t) pair_of[(size_t) (t * K + k)] * E + r];
-            o_[(size_t) i] += s;
-        }
+        });
+        par((int64_t) T * E, [&](int64_t b, int64_t e) {
+            for (int64_t i = b; i < e; ++i) {
+                const int64_t t = i / E, r = i % E;
+                float s = 0.0f;
+                for (int64_t k = 0; k < K; ++k) s += wt[(size_t) (t * K + k)] * yd_[(size_t) pair_of[(size_t) (t * K + k)] * E + r];
+                o_[(size_t) i] += s;
+            }
+        });
     }
 
-public:
-    bool verbose = false;
-
-private:
-    static constexpr int kWholeLayerTokens = 64;
     const Model& m_;
     const Geo& g_;
     int64_t ctx_;
@@ -650,6 +759,79 @@ private:
     std::vector<uint8_t> xq_, hq_;
     std::vector<Nvfp4Act> actx_, acth_;
 };
+
+/// One request's sampling: the keys serve/server.py's sampling_keys() writes after `GEN <max_new>`.  No temperature =
+/// greedy.  The sampled path keeps at most 64 candidates (top_k 0 or above 64 = 64), as the qwen4exp path does.
+struct Sampling {
+    float temperature = 0.0f, top_p = 1.0f, min_p = 0.0f;
+    int top_k = 64;
+    float penalty_repeat = 1.0f, penalty_freq = 0.0f, penalty_present = 0.0f;
+    int penalty_last_n = 64;
+    uint64_t seed = 0;
+    bool set(const std::string& k, const std::string& v) {
+        try {
+            if (k == "temperature") temperature = std::stof(v);
+            else if (k == "top_p") top_p = std::stof(v);
+            else if (k == "top_k") top_k = std::stoi(v);
+            else if (k == "min_p") min_p = std::stof(v);
+            else if (k == "penalty_repeat") penalty_repeat = std::stof(v);
+            else if (k == "penalty_freq") penalty_freq = std::stof(v);
+            else if (k == "penalty_present") penalty_present = std::stof(v);
+            else if (k == "penalty_last_n") penalty_last_n = std::stoi(v);
+            else if (k == "seed") seed = std::stoull(v);
+            // pcie_frac / spec_min_p (setup's calibration) mean nothing on this path: accepted, ignored
+        } catch (...) {
+            return false;
+        }
+        return true;
+    }
+};
+
+/// The next token from `logits` (modified in place by the penalties) given the recent tokens.
+int32_t sample(std::vector<float>& logits, const Sampling& s, const std::vector<int32_t>& recent, std::mt19937_64& rng) {
+    if (s.penalty_repeat != 1.0f || s.penalty_freq != 0.0f || s.penalty_present != 0.0f) {
+        std::vector<std::pair<int32_t, int>> cnt;
+        const size_t from = recent.size() > (size_t) std::max(0, s.penalty_last_n) ? recent.size() - (size_t) s.penalty_last_n : 0;
+        for (size_t i = from; i < recent.size(); ++i) {
+            auto it = std::find_if(cnt.begin(), cnt.end(), [&](const auto& c) { return c.first == recent[i]; });
+            if (it == cnt.end()) cnt.emplace_back(recent[i], 1);
+            else ++it->second;
+        }
+        for (const auto& c : cnt) {   // llama.cpp's order: repeat (divide / multiply by sign), then frequency and presence
+            float& l = logits[(size_t) c.first];
+            l = l > 0 ? l / s.penalty_repeat : l * s.penalty_repeat;
+            l -= (float) c.second * s.penalty_freq + s.penalty_present;
+        }
+    }
+    if (s.temperature <= 0.0f) return (int32_t) (std::max_element(logits.begin(), logits.end()) - logits.begin());
+    const int k = s.top_k >= 1 && s.top_k <= 64 ? s.top_k : 64;
+    std::vector<int32_t> idx(logits.size());
+    std::iota(idx.begin(), idx.end(), 0);
+    std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int32_t a, int32_t b) { return logits[(size_t) a] > logits[(size_t) b]; });
+    idx.resize((size_t) k);
+    std::vector<double> p((size_t) k);
+    const double mx = logits[(size_t) idx[0]];
+    double z = 0.0;
+    for (int i = 0; i < k; ++i) z += p[(size_t) i] = std::exp(((double) logits[(size_t) idx[(size_t) i]] - mx) / s.temperature);
+    for (auto& v : p) v /= z;
+    int n = k;
+    if (s.min_p > 0.0f)
+        while (n > 1 && p[(size_t) (n - 1)] < s.min_p * p[0]) --n;
+    if (s.top_p < 1.0f) {
+        double c = 0.0;
+        for (int i = 0; i < n; ++i)
+            if ((c += p[(size_t) i]) >= s.top_p) {
+                n = i + 1;
+                break;
+            }
+    }
+    double tot = 0.0;
+    for (int i = 0; i < n; ++i) tot += p[(size_t) i];
+    double r = std::uniform_real_distribution<double>(0.0, tot)(rng);
+    for (int i = 0; i < n; ++i)
+        if ((r -= p[(size_t) i]) <= 0.0) return idx[(size_t) i];
+    return idx[(size_t) (n - 1)];
+}
 
 std::vector<int32_t> parse_ids(const std::string& s) {
     std::vector<int32_t> out;
@@ -663,6 +845,175 @@ std::vector<int32_t> parse_ids(const std::string& s) {
     return out;
 }
 
+struct Inbox {   // shared with the detached stdin reader, which may outlive serve() by a moment at exit
+    std::atomic<bool> stop{false};
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> lines;
+    bool eof = false;
+};
+
+/// --serve: the engine protocol, as serve/server.py speaks it (DacanEngine).  After loading: `READY <ctx> stop`.
+/// Then one request per stdin line, `GEN <max_new> [key=value ...] <id,id,...>`, answered with `RESUME <n>` (that many
+/// prompt tokens kept from the previous request's K/V: the longest common start, at least one token read again), a
+/// `PP <position> <prompt tokens> <ms> <tok/s>` per prompt chunk, `T <id>` per generated token and
+/// `DONE <generated> <prompt tokens> <prompt ms> <decode ms> <stop|length|cancel> 0 0 <reused>`; `ERR <why>` instead
+/// when it cannot run.  `STOP` ends the running request at its next chunk or token; `QUIT` (or the end of stdin) ends
+/// the process.  stdin is read on its own thread with read(2), so STOP arrives mid-request (and, as generate.cpp
+/// notes, a getline on std::cin would hold stdin's lock and hang glibc's exit).
+int serve(Engine& eng, const Geo& g, int64_t ctx, int chunk) {
+    auto in = std::make_shared<Inbox>();
+    std::atomic<bool>& stop_req = in->stop;
+    std::thread([in] {
+        std::string buf, l;
+        char part[4096];
+        for (;;) {
+            size_t nl;
+            while ((nl = buf.find('\n')) != std::string::npos) {
+                l.assign(buf, 0, nl);
+                buf.erase(0, nl + 1);
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                if (l == "STOP") {
+                    in->stop.store(true);
+                    continue;
+                }
+                std::lock_guard<std::mutex> lk(in->mu);
+                in->lines.push_back(l);
+                in->cv.notify_one();
+            }
+#if defined(_WIN32)
+            const int n = _read(0, part, (unsigned) sizeof part);
+#else
+            const ssize_t n = ::read(0, part, sizeof part);
+            if (n < 0 && errno == EINTR) continue;
+#endif
+            if (n <= 0) break;
+            buf.append(part, (size_t) n);
+        }
+        std::lock_guard<std::mutex> lk(in->mu);
+        in->eof = true;
+        in->cv.notify_one();
+    }).detach();
+    auto next_line = [&](std::string& out) {
+        std::unique_lock<std::mutex> lk(in->mu);
+        in->cv.wait(lk, [&] { return !in->lines.empty() || in->eof; });
+        if (in->lines.empty()) return false;
+        out = std::move(in->lines.front());
+        in->lines.pop_front();
+        return true;
+    };
+    std::printf("INFO arch=minimax_m3 layers=%lld experts=%lld\n", (long long) g.n_layer, (long long) g.n_expert);
+    std::printf("READY %lld stop\n", (long long) ctx);
+    std::fflush(stdout);
+    std::vector<int32_t> session;                     // the tokens whose K/V the engine holds, positions 0 ..
+    std::vector<float> logits;
+    std::string line;
+    while (next_line(line)) {
+        if (line == "QUIT") break;
+        if (line.rfind("VRAM", 0) == 0) {
+            std::printf("ERR VRAM: the minimax_m3 path keeps no expert cache in VRAM yet\n");
+            std::fflush(stdout);
+            continue;
+        }
+        if (line.rfind("GEN ", 0) != 0) {
+            std::printf("ERR expected: GEN <max_new> <id,id,...>\n");
+            std::fflush(stdout);
+            continue;
+        }
+        stop_req.store(false);
+        std::vector<std::string> f;
+        for (size_t i = 0; i < line.size();) {
+            const size_t j = std::min(line.find(' ', i), line.size());
+            if (j > i) f.push_back(line.substr(i, j - i));
+            i = j + 1;
+        }
+        Sampling s;
+        bool bad = f.size() < 3;
+        long long max_new = 0;
+        if (!bad) {
+            try {
+                max_new = std::stoll(f[1]);
+            } catch (...) {
+                bad = true;
+            }
+        }
+        for (size_t i = 2; !bad && i + 1 < f.size(); ++i) {
+            const size_t eq = f[i].find('=');
+            bad = eq == std::string::npos || !s.set(f[i].substr(0, eq), f[i].substr(eq + 1));
+        }
+        std::vector<int32_t> ids;
+        if (!bad) {
+            try {
+                ids = parse_ids(f.back());
+            } catch (...) {
+                bad = true;
+            }
+        }
+        if (bad || max_new < 1 || ids.empty()) {
+            std::printf("ERR bad request\n");
+            std::fflush(stdout);
+            continue;
+        }
+        if (std::any_of(ids.begin(), ids.end(), [&](int32_t t) { return t < 0 || t >= g.n_vocab; })) {
+            std::printf("ERR a token id is outside the vocabulary\n");
+            std::fflush(stdout);
+            continue;
+        }
+        if ((long long) ids.size() + max_new + 8 > ctx) {
+            std::printf("ERR prompt (%zu tokens) + max_new (%lld) exceeds the context (%lld)\n", ids.size(), max_new, (long long) ctx);
+            std::fflush(stdout);
+            continue;
+        }
+        size_t keep = 0;                               // the longest common start, one token short of the prompt
+        while (keep < session.size() && keep + 1 < ids.size() && session[keep] == ids[keep]) ++keep;
+        session.resize(keep);
+        eng.reset((int64_t) keep);
+        if (keep) std::printf("RESUME %zu\n", keep);
+        const double t0 = now_s();
+        const char* finish = "length";
+        for (size_t at = keep; at < ids.size(); at += (size_t) chunk) {
+            const size_t n = std::min((size_t) chunk, ids.size() - at);
+            const double c0 = now_s();
+            eng.run(std::vector<int32_t>(ids.begin() + (long) at, ids.begin() + (long) (at + n)), logits, nullptr);
+            session.insert(session.end(), ids.begin() + (long) at, ids.begin() + (long) (at + n));
+            std::printf("PP %zu %zu %.1f %.1f\n", at + n, ids.size(), (now_s() - c0) * 1e3, (at + n - keep) / (now_s() - t0));
+            std::fflush(stdout);
+            if (stop_req.load()) {
+                finish = "cancel";
+                break;
+            }
+        }
+        const double prompt_ms = (now_s() - t0) * 1e3;
+        const double t1 = now_s();
+        long long gen = 0;
+        std::mt19937_64 rng(s.seed ? s.seed : (uint64_t) std::chrono::steady_clock::now().time_since_epoch().count());
+        if (std::strcmp(finish, "cancel") != 0) {
+            for (;;) {
+                const int32_t next = sample(logits, s, session, rng);
+                std::printf("T %d\n", next);
+                std::fflush(stdout);
+                ++gen;
+                if (next == g.eos) {
+                    finish = "stop";
+                    break;
+                }
+                if (gen >= max_new) break;
+                if (stop_req.load()) {
+                    finish = "cancel";
+                    break;
+                }
+                eng.run({next}, logits, nullptr);
+                session.push_back(next);
+            }
+        }
+        std::printf("DONE %lld %zu %.1f %.1f %s 0 0 %zu\n", gen, ids.size(), prompt_ms, (now_s() - t1) * 1e3, finish, keep);
+        std::fflush(stdout);
+        std::fprintf(stderr, "dacan (minimax_m3): request: prompt %zu (kept %zu) in %.1f s, %lld generated in %.1f s, %s\n",
+                     ids.size(), keep, prompt_ms / 1e3, gen, now_s() - t1, finish);
+    }
+    return 0;
+}
+
 void print_top(const std::vector<float>& logits, int n) {
     std::vector<int> idx(logits.size());
     std::iota(idx.begin(), idx.end(), 0);
@@ -671,61 +1022,89 @@ void print_top(const std::vector<float>& logits, int n) {
     double z = 0.0;
     for (float v : logits) z += std::exp((double) v - mx);
     for (int i = 0; i < n; ++i)
-        std::fprintf(stderr, "   %6d %.4f (logit %.3f)\n", idx[(size_t) i], std::exp((double) logits[(size_t) idx[(size_t) i]] - mx) / z,
-                     logits[(size_t) idx[(size_t) i]]);
+        std::fprintf(stderr, "   %6d %.4f (logit %.3f)\n", idx[(size_t) i],
+                     std::exp((double) logits[(size_t) idx[(size_t) i]] - mx) / z, logits[(size_t) idx[(size_t) i]]);
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+std::string dacan::m3::gguf_architecture(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return "";
+    char magic[4] = {0, 0, 0, 0};
+    const size_t got = std::fread(magic, 1, 4, f);
+    std::fclose(f);
+    if (got != 4 || std::memcmp(magic, "GGUF", 4) != 0) return "";
+    try {
+        dacan::GgufFile g(path);
+        const auto* a = g.get("general.architecture");
+        return a ? a->s : "";
+    } catch (...) {
+        return "";
+    }
+}
+
+int dacan::m3::run(int argc, char** argv) {
     std::string model_path, ids_s, dump_path;
     int n_gen = 1, threads = 0, chunk = 64, top = 8;
     int64_t ctx = 4096;
-    bool verbose = false;
+    bool verbose = false, serve_mode = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto val = [&]() -> std::string {
             if (i + 1 >= argc) die("%s needs a value", a.c_str());
             return argv[++i];
         };
-        if (a == "--model") model_path = val();
+        if (a == "--native" || a == "--model") model_path = val();
+        else if (a == "--serve") serve_mode = true;
+        else if (a == "--threads") threads = std::stoi(val());
+        else if (a == "--max-context" || a == "--ctx") ctx = std::stoll(val());
+        else if (a == "--chunk") chunk = std::max(1, std::stoi(val()));
         else if (a == "--ids") ids_s = val();
         else if (a == "--n") n_gen = std::stoi(val());
-        else if (a == "--ctx") ctx = std::stoll(val());
-        else if (a == "--threads") threads = std::stoi(val());
-        else if (a == "--chunk") chunk = std::stoi(val());
         else if (a == "--dump") dump_path = val();
         else if (a == "--top") top = std::stoi(val());
         else if (a == "--verbose") verbose = true;
-        else die("unknown argument %s", a.c_str());
+        else {   // an option of the qwen4exp path (the web chat's --kv, --threads-smt, a config's tuning): said, skipped
+            const bool takes_value = i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0;
+            std::fprintf(stderr, "dacan (minimax_m3): %s%s%s means nothing on this path, skipped\n", a.c_str(),
+                         takes_value ? " " : "", takes_value ? argv[i + 1] : "");
+            if (takes_value) ++i;
+        }
     }
-    if (model_path.empty() || ids_s.empty()) die("usage: dacan-m3 --model <shard> --ids 1,2,3 [--n N] [--ctx C] [--threads T] [--dump f]");
+    if (model_path.empty() || (ids_s.empty() && !serve_mode))
+        die("usage: dacan --native <shard of a minimax_m3 GGUF> (--serve | --ids 1,2,3 [--n N] [--dump f]) [--max-context C] "
+            "[--threads T] [--chunk N]");
     if (!dacan::kernels::cpu::nvfp4_avx512_ok()) die("this path needs AVX-512 VNNI (the NVFP4 expert rows)");
-    if (threads > 0) omp_set_num_threads(threads);
     ggml_cpu_init();
     g_q8_dot = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->vec_dot;
     g_q8_quant = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
     g_q8_deq = ggml_get_type_traits(GGML_TYPE_Q8_0)->to_float;
+    ForPool pool(threads > 0 ? threads : (int) std::max<size_t>(1, dacan::kernels::cpu::physical_cores(false).size()));
+    g_pool = &pool;
 
     double t0 = now_s();
     Model m(model_path);
     const Geo& g = m.geo;
-    std::fprintf(stderr, "dacan-m3: %lld layers, embd %lld, heads %lld/%lld x %lld (rope %lld, base %g), dense %lld x %lld, "
-                 "experts %lld top %lld x %lld (scale %g), shared %lld, vocab %lld, eps %g, swiglu %g/%g; %d threads\n",
+    std::fprintf(stderr, "dacan (minimax_m3): %lld layers, embd %lld, heads %lld/%lld x %lld (rope %lld, base %g), dense %lld x %lld, "
+                 "experts %lld top %lld x %lld (scale %g), shared %lld, vocab %lld, eps %g, swiglu %g/%g, context %lld\n",
                  (long long) g.n_layer, (long long) g.n_embd, (long long) g.n_head, (long long) g.n_head_kv,
                  (long long) g.head_dim, (long long) g.n_rot, g.rope_base, (long long) g.n_dense, (long long) g.n_ff,
                  (long long) g.n_expert, (long long) g.n_used, (long long) g.n_ff_exp, g.exp_scale, (long long) g.n_ff_shexp,
-                 (long long) g.n_vocab, g.eps, g.alpha, g.limit, omp_get_max_threads());
+                 (long long) g.n_vocab, g.eps, g.alpha, g.limit, (long long) ctx);
     m.warm_dense();
     Engine eng(m, ctx, chunk);
     eng.verbose = verbose;
+    if (serve_mode) return serve(eng, g, ctx, chunk);
+
     std::vector<int32_t> ids = parse_ids(ids_s);
     std::vector<float> logits, dump;
     if (!dump_path.empty()) dump.assign((size_t) (g.n_layer * g.n_embd), 0.0f);
     double t1 = now_s();
     eng.run(ids, logits, dump_path.empty() ? nullptr : &dump);
     double t2 = now_s();
-    std::fprintf(stderr, "dacan-m3: prompt %zu tokens in %.2f s (%.2f t/s); next token:\n", ids.size(), t2 - t1, ids.size() / (t2 - t1));
+    std::fprintf(stderr, "dacan (minimax_m3): prompt %zu tokens in %.2f s (%.2f t/s); next token:\n", ids.size(), t2 - t1,
+                 ids.size() / (t2 - t1));
     print_top(logits, top);
     if (!dump_path.empty()) {
         FILE* f = std::fopen(dump_path.c_str(), "wb");
@@ -733,8 +1112,8 @@ int main(int argc, char** argv) {
         std::fwrite(dump.data(), sizeof(float), dump.size(), f);
         std::fwrite(logits.data(), sizeof(float), logits.size(), f);
         std::fclose(f);
-        std::fprintf(stderr, "dacan-m3: dump %s (%lld x %lld hidden + %lld logits)\n", dump_path.c_str(), (long long) g.n_layer,
-                     (long long) g.n_embd, (long long) g.n_vocab);
+        std::fprintf(stderr, "dacan (minimax_m3): dump %s (%lld x %lld hidden + %lld logits)\n", dump_path.c_str(),
+                     (long long) g.n_layer, (long long) g.n_embd, (long long) g.n_vocab);
     }
     std::printf("T");
     double tg = now_s();
@@ -749,7 +1128,7 @@ int main(int argc, char** argv) {
     }
     std::printf("\n");
     const double te = now_s();
-    std::fprintf(stderr, "dacan-m3: %d generated in %.2f s (%.2f t/s); total %.1f s\n", produced, te - tg,
+    std::fprintf(stderr, "dacan (minimax_m3): %d generated in %.2f s (%.2f t/s); total %.1f s\n", produced, te - tg,
                  produced > 1 ? (produced - 1) / (te - tg) : 0.0, te - t0);
     return 0;
 }

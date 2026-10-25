@@ -601,6 +601,12 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
   add_executable(dacan src/program/generate.cpp)
   target_include_directories(dacan PRIVATE ${_dacan_gpu_include_directories})
   target_link_libraries(dacan PRIVATE dacan_engine dacan_prefill dacan_spec ${_dacan_gpu_runtime_target})
+  if(DACAN_NATIVE_EXPERTS)
+    # DACAN (25.10.2026): one engine, several model architectures - main() hands a minimax_m3 GGUF to the minimax_m3
+    # path (ggml-cpu's Q8_0 dots and the NVFP4 expert rows of dacan_kernels_cpu); qwen4exp stays as it was
+    target_sources(dacan PRIVATE src/m3/minimax_m3.cpp)
+    target_compile_definitions(dacan PRIVATE DACAN_MINIMAX_M3=1)
+  endif()
 
   if(DACAN_ENABLE_HIP)
     enable_testing()
@@ -1299,13 +1305,6 @@ if(DACAN_NATIVE_EXPERTS)
   add_executable(nvfp4_parity EXCLUDE_FROM_ALL src/kernels/cpu/nvfp4_parity.cpp)
   target_include_directories(nvfp4_parity PRIVATE third_party/ggml)
   target_link_libraries(nvfp4_parity PRIVATE dacan_kernels_cpu)
-  # DACAN (25.10.2026): MiniMax-M3 (the minimax_m3 GGUF) on the CPU - ggml-cpu's Q8_0 dots, the NVFP4 expert rows
-  # above; the oracle of the minimax_m3 path (tools/m3_compare.py checks it against the reference's dump)
-  if(NOT MSVC)
-    find_package(OpenMP REQUIRED)
-    add_executable(dacan-m3 EXCLUDE_FROM_ALL src/m3/m3_cpu.cpp)
-    target_link_libraries(dacan-m3 PRIVATE dacan_kernels_cpu dacan_artifact OpenMP::OpenMP_CXX)
-  endif()
   if(DACAN_BUILD_TESTS)
     # the Q5_1 block dequantizer (a Q5_1 PLE table) against ggml's, synthetic blocks: no model, no GPU
     add_executable(dequant_q5_1_test tests/core/dequant_q5_1_test.cpp)

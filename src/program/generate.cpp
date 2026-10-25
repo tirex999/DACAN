@@ -54,6 +54,9 @@
 #include "dacan/kernels/native_qsa_indexer.hpp"
 #include "dacan/kernels/native_rope.hpp"
 #include "dacan/kernels/mrope.hpp"
+#if defined(DACAN_MINIMAX_M3)
+#include "dacan/m3/minimax_m3.hpp"
+#endif
 #include "dacan/kernels/kv_q4.hpp"
 #include "dacan/kernels/qsa.hpp"
 #include "dacan/core/native_head.hpp"
@@ -1747,6 +1750,17 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
+#if defined(DACAN_MINIMAX_M3)
+    // DACAN (25.10.2026): one engine, several model architectures.  The model's GGUF names its architecture
+    // (general.architecture); a minimax_m3 file runs the minimax_m3 path (src/m3/minimax_m3.cpp) with this same
+    // command line - --threads, --max-context, --serve and its protocol - and everything below is the qwen4exp path.
+    // A --native that is a pack directory, not a GGUF, reads as no architecture and goes on below as before.
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--native") == 0 || std::strcmp(argv[i], "--model") == 0) {
+            if (dacan::m3::gguf_architecture(argv[i + 1]) == "minimax_m3") return dacan::m3::run(argc, argv);
+            break;
+        }
+#endif
 #if (defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)) && !defined(_WIN32)
     // AMD, a file-backed arena (DACAN_ARENA_MMAP): ROCclr copies a pageable source of 1 MiB or more by locking its
     // pages in place (a GPU userptr), and keeps them - so every expert the VRAM fill copied from the mapped
