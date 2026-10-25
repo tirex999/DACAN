@@ -1299,6 +1299,13 @@ if(DACAN_NATIVE_EXPERTS)
   add_executable(nvfp4_parity EXCLUDE_FROM_ALL src/kernels/cpu/nvfp4_parity.cpp)
   target_include_directories(nvfp4_parity PRIVATE third_party/ggml)
   target_link_libraries(nvfp4_parity PRIVATE dacan_kernels_cpu)
+  # DACAN (25.10.2026): MiniMax-M3 (the minimax_m3 GGUF) on the CPU - ggml-cpu's Q8_0 dots, the NVFP4 expert rows
+  # above; the oracle of the minimax_m3 path (tools/m3_compare.py checks it against the reference's dump)
+  if(NOT MSVC)
+    find_package(OpenMP REQUIRED)
+    add_executable(dacan-m3 EXCLUDE_FROM_ALL src/m3/m3_cpu.cpp)
+    target_link_libraries(dacan-m3 PRIVATE dacan_kernels_cpu dacan_artifact OpenMP::OpenMP_CXX)
+  endif()
   if(DACAN_BUILD_TESTS)
     # the Q5_1 block dequantizer (a Q5_1 PLE table) against ggml's, synthetic blocks: no model, no GPU
     add_executable(dequant_q5_1_test tests/core/dequant_q5_1_test.cpp)

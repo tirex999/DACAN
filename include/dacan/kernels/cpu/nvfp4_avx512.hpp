@@ -27,8 +27,10 @@ bool nvfp4_avx512_ok() noexcept;
 /// ... and AVX512-VBMI (the byte-permute decode; DACAN_NO_VBMI=1 answers no).
 bool nvfp4_avx512_vbmi_ok() noexcept;
 
-/// One token's Q8_0 activation of up to kNvfp4MaxN elements, laid out for the kernel.
-constexpr int kNvfp4MaxN = 4096;
+/// One token's Q8_0 activation of up to kNvfp4MaxN elements, laid out for the kernel.  25.10.2026: 8192 (was
+/// 4096) - MiniMax-M3's gate/up rows are 6144 wide (src/m3); only the struct grows, the kernels take any multiple
+/// of 64 up to it.
+constexpr int kNvfp4MaxN = 8192;
 struct alignas(64) Nvfp4Act {
     int8_t q[kNvfp4MaxN];        // the Q8_0 quants, each 32-byte block as its 8-byte groups 0, 2, 1, 3
     int32_t c[kNvfp4MaxN / 4];   // -12 x the sum of each four of q (the codes' +12, taken back)
