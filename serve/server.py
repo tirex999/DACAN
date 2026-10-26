@@ -1077,6 +1077,9 @@ class DacanEngine:
                     self._send("STOP")
                     stopped = True
                 yield None
+            elif line.startswith("INFO busy"):
+                self._busy_progress(line)
+                yield None
             elif line.startswith("DONE"):
                 self._parse_done(line)
                 self._last_done = line
@@ -1094,6 +1097,20 @@ class DacanEngine:
             if line.startswith("DONE") and self._ctl_mode == "solo":
                 self._ctl_result = ("done", None)
                 return
+
+    def _busy_progress(self, line: str) -> None:
+        """26.10.2026: the minimax_m3 path's heartbeat, `INFO busy layer=L layers=N pos=P chunk=T total=X` (at most every
+        10 s of a long step), while a prompt is read: how far the read is - the chunk at P plus L of its N layers.  A
+        chunk of a cold model takes minutes, and with only the PP line at its end the page showed no progress at all
+        (Vadim: «вообще не понятно работает ли»).  total 0 (the engine writes) or an older heartbeat: nothing."""
+        kv = dict(x.split("=", 1) for x in line.split()[2:] if "=" in x)
+        try:
+            total, pos, chunk = int(kv["total"]), int(kv["pos"]), int(kv["chunk"])
+            layer, layers = int(kv["layer"]), max(1, int(kv["layers"]))
+        except (KeyError, ValueError):
+            return
+        if total > 0 and pos < total:
+            self.progress = (min(total, pos + chunk * layer // layers), total)
 
     def _drain_control(self, until: str, timeout: float = 300.0, born: int | None = None):
         """After a consumer left early: read the control lines up to the next `until` line (DONE or BADM) so the next
@@ -1643,6 +1660,11 @@ class DacanEngine:
                             allow = max(silence, PP_SLACK * chunk / rate)
                     if cancel.is_set():                   # lines reset the 10 s wait, so without this a long prompt
                         return                            # would send no keep-alives at all)
+                    yield None
+                elif line.startswith("INFO busy"):        # the minimax_m3 path's heartbeat in a long step: progress too
+                    self._busy_progress(line)
+                    if cancel.is_set():
+                        return
                     yield None
                 elif line.startswith("RESUME "):          # the reused tokens: the first chunk starts after them
                     try:
