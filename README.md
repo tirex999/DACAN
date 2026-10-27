@@ -125,9 +125,26 @@ How the next word is chosen. The defaults are the model's recommended settings, 
 The draft vocabulary (the words the engine guesses ahead) is chosen by the installer: Cyrillic by default for
 Russian-language chat; English and French are offered too.
 
+## One engine: Flash 3.8, Swift and MiniMax-M3.1 (branch minimax-m3, Gitea only)
+
+On this branch the engine recognizes the model by `general.architecture` in the GGUF and takes the path itself:
+MiniMax-M3.1-Flash (`minimax_m3`) or the usual Flash 3.8 / Swift path. Switching the model means switching the config;
+the engine file stays the same. Details: [docs/MINIMAX_M3.md](docs/MINIMAX_M3.md).
+
+Measured on 27.10.2026 on the .105 node: 2× RTX 2080 Ti 22 GB with NVLink, 2× Xeon Ice Lake-SP ES, 384 GB RAM.
+
+| model on this engine | chat | code | prompt reading |
+|---|---|---|---|
+| Qwen3.8-Flash-Next NVFP4 + Q8 (512 tokens) | **90.9 tok/s** | **89.6-89.8 tok/s** | — |
+| MiniMax-M3.1-Flash (768 tokens, DSpark drafts) | **24.4-25.4 tok/s** (was 21.5) | **22.1-23.7 tok/s** (was ~21) | **378-382 tok/s** (6161 tokens) |
+
+MiniMax is too slow for work, so since 27.10 the service runs Flash 3.8. Flash holds a 512K context in ~150 GiB of RAM
+(the container has 180); MiniMax needs ~240 GiB.
+
 ## Documents
 
-[docs/](docs/): [DETAILS](docs/DETAILS.md) (flags, API, images, how the engine works),
+[docs/](docs/): [MINIMAX_M3](docs/MINIMAX_M3.md) (one engine, MiniMax-M3.1, measurements),
+[DETAILS](docs/DETAILS.md) (flags, API, images, how the engine works),
 [MULTI_GPU](docs/MULTI_GPU.md) and [SECOND_GPU](docs/SECOND_GPU.md) (two cards), [BATCHING](docs/BATCHING.md)
 (several requests at once), [UNSLOTH_Q4](docs/UNSLOTH_Q4.md), [MCP_SERVER](docs/MCP_SERVER.md) (DACAN as a tool for AI
 assistants), [TROUBLESHOOTING](docs/TROUBLESHOOTING.md). Questions and problems:

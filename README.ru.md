@@ -122,9 +122,26 @@ NVIDIA: Python 3.10+ с venv ставится через apt / dnf / pacman, е�
 Словарь черновиков (слова, которые движок угадывает наперёд) выбирает установщик: по умолчанию кириллический — для
 чата на русском; английский и французский тоже есть (`--draft-vocab en` / `fr`).
 
+## Один движок: Flash 3.8, Swift и MiniMax-M3.1 (ветка minimax-m3, только Gitea)
+
+В этой ветке движок узнаёт модель по `general.architecture` в GGUF и сам выбирает путь: MiniMax-M3.1-Flash
+(`minimax_m3`) или обычный путь Flash 3.8 / Swift. Сменить модель — значит сменить конфиг, файл движка тот же.
+Подробно — [docs/MINIMAX_M3.ru.md](docs/MINIMAX_M3.ru.md).
+
+Замеры 27.10.2026 на узле .105: 2× RTX 2080 Ti 22 ГБ с NVLink, 2× Xeon Ice Lake-SP ES, 384 ГБ ОЗУ.
+
+| модель на этом движке | разговор | код | чтение промпта |
+|---|---|---|---|
+| Qwen3.8-Flash-Next NVFP4 + Q8 (512 токенов) | **90.9 т/с** | **89.6-89.8 т/с** | — |
+| MiniMax-M3.1-Flash (768 токенов, черновики DSpark) | **24.4-25.4 т/с** (было 21.5) | **22.1-23.7 т/с** (было ~21) | **378-382 т/с** (6161 т) |
+
+Для работы MiniMax медленная, поэтому с 27.10 служба на Flash 3.8. Flash держит контекст 512K в ~150 ГиБ ОЗУ
+(контейнеру выделено 180), MiniMax нужно ~240 ГиБ.
+
 ## Документы
 
-[docs/](docs/) (на английском): [DETAILS](docs/DETAILS.md) (флаги, API, картинки, как устроен движок),
+[docs/](docs/) (на английском): [MINIMAX_M3](docs/MINIMAX_M3.md) ([по-русски](docs/MINIMAX_M3.ru.md); один движок,
+MiniMax-M3.1, замеры), [DETAILS](docs/DETAILS.md) (флаги, API, картинки, как устроен движок),
 [MULTI_GPU](docs/MULTI_GPU.md) и [SECOND_GPU](docs/SECOND_GPU.md) (две карты), [BATCHING](docs/BATCHING.md) (несколько
 запросов сразу), [UNSLOTH_Q4](docs/UNSLOTH_Q4.md), [MCP_SERVER](docs/MCP_SERVER.md) (DACAN как инструмент для
 ИИ-ассистентов), [TROUBLESHOOTING](docs/TROUBLESHOOTING.md). Вопросы и проблемы:
