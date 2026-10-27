@@ -59,12 +59,30 @@ bool gpu_sparse_attention(const float* q, const void* kdata, const float* kscale
 void gpu_swigluoai_scaled(const float* g, const float* u, float* h, int64_t n, float sg, float su, float alpha, float limit,
                           void* stream);
 void gpu_axpy(float* y, const float* x, float a, int64_t n, void* stream);
+/// 27.10.2026: a layer's cached experts' down outputs into the layer's sum in one launch - out[t][i] += the sum over the
+/// batch's experts p of token t, in order, of c[p] * cd[p][i] (the values of the zeroed sum, gpu_axpy per expert and
+/// add_inplace: the same fused multiply-adds in the same order)
+constexpr int kExpertBatch = 32;
+struct ExpertCombine {
+    int t[kExpertBatch];
+    float c[kExpertBatch];
+};
+void gpu_expert_combine(float* out, const float* cd, const ExpertCombine& k, int n, int64_t n_embd, int T, void* stream);
 
 size_t split_scratch_floats(int t_max, int n_kv);
 int split_max_t();
 bool gpu_attention_split(const float* q, const void* kdata, const float* kscale, KvFmt kf, const void* vdata,
                          const float* vscale, KvFmt vf, const int* sel, int n_ih, int k, float* part, float* out, int T,
                          int n_head, int n_kv, int head_dim, int64_t n_past, float scale, void* stream);
+
+/// 26.10.2026: the attention of a chunk on the tensor cores (mma.sync m16n8k8, FP16 in, FP32 accumulate), one warp per
+/// (query token, KV group of 16 heads), the softmax online in registers: the same keys as gpu_sparse_attention (sel:
+/// the group's selected blocks, k of them, causal inside) or gpu_attention (sel null: dense, 0 .. n_past + t), Q, K,
+/// P and V rounded to FP16.  false (nothing launched) for a head_dim other than 128, groups other than 16 heads or a
+/// pair of formats the engine does not run.
+bool gpu_attention_mma(const float* q, const void* kdata, const float* kscale, KvFmt kf, const void* vdata, const float* vscale,
+                       KvFmt vf, const int* sel, int n_ih, int k, float* out, int T, int n_head, int n_kv, int head_dim,
+                       int64_t n_past, float scale, void* stream);
 
 /// 26.10.2026, a prompt's routed experts on the cards (the layer-major prompt path, Engine::moe_gpu):
 ///   gpu_router            the router of T tokens as the CPU path's moe(): lg[t][x] = W[x] . xn[t] in FP32 (W [X][E]),
@@ -76,8 +94,49 @@ bool gpu_attention_split(const float* q, const void* kdata, const float* kscale,
 ///   gpu_scatter_add_rows  x[rows[r]] += w[r] * y[r] (E a multiple of 4; a call's rows are distinct tokens)
 bool gpu_router(const float* xn, const float* W, const float* bias, float* lg, int T, int X, int E, int K, float scale, int* sel,
                 float* wt, void* stream);
+/// 27.10.2026: gpu_router for a decode step (T <= 8): the logits a warp an expert over every SM (gpu_router's kernel is
+/// one block per 16 tokens), the same top K; sel / wt may be mapped host memory (the picks handed to the CPU's experts).
+/// E a multiple of 128; false (nothing launched) otherwise.
+bool gpu_router_rows(const float* xn, const float* W, const float* bias, float* lg, int T, int X, int E, int K, float scale,
+                     int* sel, float* wt, void* stream);
 void gpu_gather_rows_f16(const uint16_t* src, const int* rows, int M, int E, uint16_t* dst, void* stream);
 void gpu_swigluoai_rows_f16(const float* gu, int M, int F, float alpha, float limit, uint16_t* h, void* stream);
 void gpu_scatter_add_rows(const float* y, const int* rows, const float* w, int M, int E, float* x, void* stream);
+
+/// DSpark, the model's own draft head (26.10.2026, Vadim «может MTP сделать какой-то»):
+///   gpu_ds_attention   nq block queries q [nq][n_head][128] at positions p .. p + nq - 1 over the context's K/V in a
+///                      ring of W slots (kr / vr [W][n_kv][128]; rpos[slot] = the position the slot holds) - query i
+///                      sees the positions max(0, p + i - W + 1) .. p - 1 whose slots still hold them - and over the
+///                      whole block's K/V (kb / vb [nq][n_kv][128], no causal mask inside the block: DFlash's), into
+///                      out [nq][n_head][128]; sc: scratch of ds_scores_floats(nq, n_kv, W).  16 heads a KV group and
+///                      head_dim 128, false (nothing launched) otherwise
+///   gpu_ds_ring_store  nr context rows of K and V ([nr][rowf] each) into the ring slots pos[r] % W; rpos (or null)
+///                      takes the positions
+///   gpu_argmax_bias    out[0] = the i < n with the largest a[i] + b[i] (b null: a alone; ties: the lower i)
+size_t ds_scores_floats(int nq, int n_kv, int W);
+bool gpu_ds_attention(const float* q, const float* kb, const float* vb, const float* kr, const float* vr, const int* rpos,
+                      float* sc, float* out, int64_t p, int W, int nq, int n_head, int n_kv, int head_dim, float scale,
+                      void* stream);
+void gpu_ds_ring_store(const float* k, const float* v, float* kr, float* vr, int* rpos, const int* pos, int nr, int rowf, int W,
+                       void* stream);
+void gpu_argmax_bias(const float* a, const float* b, int n, int* out, void* stream);
+///   gpu_ds_markov_step one Markov step of the draft on the card: with p = tok[0] (the token before the slot),
+///                      tok[1] = argmax over v < n of logits[v] + W2[v] . W1[p] (W2 Q8_0 rows of 256, W1 BF16 rows of
+///                      256; ties: the lower v) - the next step reads tok[1] as its own tok[0], no host in between;
+///                      part: scratch of ds_markov_part_ints() ints
+int ds_markov_part_ints();
+void gpu_ds_markov_step(const float* logits, const void* w2, const uint16_t* w1, int n, int* tok, int* part, void* stream);
+
+/// A decode step queued a layer ahead (26.10.2026, Vadim «Разбирайся дальше с движком»; Engine::forward_pipe), the card
+/// and the CPU's experts handing over through pinned host memory mapped into the card's space instead of the host's
+/// launches and event waits:
+///   gpu_flag_wait  the stream holds until *flag reaches v (32-bit counter, wrap-safe compare) - the host's signal that
+///                  a layer's experts are in its pinned buffer
+///   gpu_flag_out   src [n] floats into the pinned dst, then *flag = v once every write is visible to the host
+void gpu_flag_wait(const volatile unsigned* flag, unsigned v, void* stream);
+void gpu_flag_out(const float* src, int64_t n, float* dst, volatile unsigned* flag, unsigned v, void* stream);
+///   gpu_add_parts  x[i] = ((x[i] + a[i]) + b[i]) + c[i] over n floats, b / c optional (null): a layer's halves from the
+///                  two cards (DACAN_M3_TP; b may be the other card's memory, read over NVLink) and the CPU's experts
+void gpu_add_parts(float* x, const float* a, const float* b, const float* c, int64_t n, void* stream);
 
 }  // namespace dacan::m3

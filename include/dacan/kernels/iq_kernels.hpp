@@ -25,6 +25,25 @@ void quantize_q8_1_rows(const float* x, int64_t n_rows, int64_t n_cols, void* y,
 /// y[c][r] = W[r] . x[c] for `ncols` columns of q8_1 activations (x stride n_in/32 blocks per column).
 void iq_mmvq(int ggml_type, const void* w, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream);
 
+/// 27.10.2026 (src/m3, a layer's cached experts in one launch a stage instead of six launches each): `n` <= kIqBatch
+/// independent products y[p][r] = W_p[r] . x_p of one column each - the values iq_mmvq gives with ncols 1 (its
+/// mmvq_multi_kernel, one column); NVFP4 only.
+constexpr int kIqBatch = 32;
+struct IqMmvqBatch {
+    const void* w[kIqBatch];
+    const void* x[kIqBatch];
+    float* y[kIqBatch];
+};
+void iq_mmvq_batch(int ggml_type, const IqMmvqBatch& b, int n, int n_in, int n_out, void* stream);
+/// h_p = swigluoai(gate_p * sg_p, up_p * su_p) of `n` rows of [gate n_ff | up n_ff] floats (gu), as q8_1 blocks
+/// (hq: n * n_ff / 32 of them) - the values of the m3 path's swigluoai_scaled followed by quantize_q8_1_rows
+struct IqSwigluBatch {
+    float sg[kIqBatch];
+    float su[kIqBatch];
+};
+void iq_swigluoai_q8_1_batch(const float* gu, const IqSwigluBatch& s, int n, int n_ff, float alpha, float limit, void* hq,
+                             void* stream);
+
 /// Dequantize `n` contiguous values (n a multiple of 256) to fp16 / fp32.
 void iq_dequant_f16(int ggml_type, const void* src, int64_t n, uint16_t* dst, void* stream);
 void iq_dequant_f32(int ggml_type, const void* src, int64_t n, float* dst, void* stream);

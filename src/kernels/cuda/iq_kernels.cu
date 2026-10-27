@@ -2864,6 +2864,66 @@ void iq_mmvq(int t, const void* w, const void* x_q8_1, float* y, int n_in, int n
     check("iq_mmvq");
 }
 
+// ---------------------------------------------------------------- 27.10.2026: a layer's cached experts, one launch a stage
+namespace {
+// mmvq_multi_kernel<TY, 1, false, true> (iq_mmvq's one column) with product p = blockIdx.y of the batch
+template<int TY>
+__global__ void __launch_bounds__(128) mmvq_batch_kernel(IqMmvqBatch b, size_t row_bytes, int n_in, int n_out) {
+    DACAN_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TY, false>::value);
+    const uint32_t* s_grid = stage_iq_grid<TY, false>(s_grid_buf, threadIdx.y * 32 + threadIdx.x, 128);
+    const int p = blockIdx.y;
+    const int row = blockIdx.x * 4 + threadIdx.y;
+    if (row >= n_out) return;
+    const int lane = threadIdx.x;
+    const int nb = n_in / Fmt<TY>::qk;
+    const uint8_t* wr = (const uint8_t*) b.w[p] + (size_t) row * row_bytes;
+    int off[1] = {0};
+    float s[1];
+    row_dot_multi<TY, 1, true, false>(wr, (const block_q8_1*) b.x[p], off, 1, nb, lane, s, s_grid);
+    if (lane == 0) b.y[p][row] = s[0];
+}
+
+// the m3 path's swigluoai_scaled_kernel and quantize_q8_1_kernel in one pass over a batch of experts: the product
+// rounded on its own (not contracted into q8_1_store's first add - it went through memory before), then q8_1_store
+__global__ void __launch_bounds__(256) swigluoai_q8_1_batch_kernel(const float* __restrict__ gu, IqSwigluBatch s, int n_ff,
+                                                                   float alpha, float limit, block_q8_1* __restrict__ hq,
+                                                                   long long total) {
+#if defined(__HIPCC__)
+#pragma clang fp contract(off)
+#endif
+    const long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x;   // p * n_ff + r; total a multiple of 32
+    if (i >= total) return;
+    const int p = (int) (i / n_ff), r = (int) (i % n_ff);
+    const float* g = gu + (size_t) p * 2 * n_ff;
+    const float gc = fminf(g[r] * s.sg[p], limit);
+    const float uc = fmaxf(-limit, fminf(g[n_ff + r] * s.su[p], limit));
+#if defined(__HIPCC__)
+    const float h = gc / (1.0f + expf(-alpha * gc)) * (uc + 1.0f);
+#else
+    const float h = __fmul_rn(gc / (1.0f + expf(-alpha * gc)), uc + 1.0f);
+#endif
+    q8_1_store(h, hq, i);
+}
+}  // namespace
+
+void iq_mmvq_batch(int t, const IqMmvqBatch& b, int n, int n_in, int n_out, void* stream) {
+    if (n <= 0) return;
+    if (t != 40 || n > kIqBatch) { std::fprintf(stderr, "iq_mmvq_batch: type %d, %d products: NVFP4, up to %d\n", t, n, kIqBatch); std::exit(1); }
+    const dim3 grid((unsigned) ((n_out + 3) / 4), (unsigned) n), block(32, 4);
+    mmvq_batch_kernel<40><<<grid, block, 0, (cudaStream_t) stream>>>(b, iq_row_bytes(40, n_in), n_in, n_out);
+    check("iq_mmvq_batch");
+}
+
+void iq_swigluoai_q8_1_batch(const float* gu, const IqSwigluBatch& s, int n, int n_ff, float alpha, float limit, void* hq,
+                             void* stream) {
+    if (n <= 0) return;
+    if (n_ff % 32 != 0 || n > kIqBatch) { std::fprintf(stderr, "iq_swigluoai_q8_1_batch: bad arguments\n"); std::exit(1); }
+    const long long total = (long long) n * n_ff;
+    swigluoai_q8_1_batch_kernel<<<(unsigned) ((total + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+        gu, s, n_ff, alpha, limit, (block_q8_1*) hq, total);
+    check("iq_swigluoai_q8_1_batch");
+}
+
 void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream) {
     if (n % 256 != 0 || !is_iq(t)) { std::fprintf(stderr, "iq_dequant_f16: bad arguments\n"); std::exit(1); }
     dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, (__half*) dst);

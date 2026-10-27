@@ -29,11 +29,15 @@
 #include "dacan/artifact/gguf_split.hpp"
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 #include "dacan/kernels/cpu/pool.hpp"
+#include "dacan/spec/draft_policy.hpp"
+#include "dacan/spec/suffix_drafter.hpp"
 
 #include "ggml-cpu.h"
 #include "ggml.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -45,6 +49,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -141,6 +146,23 @@ public:
         if (pin)
             for (int i = 0; i < n_; ++i) node_[(size_t) i] = std::max(0, dacan::kernels::cpu::numa_node_of_cpu(cores[(size_t) i]));
         if (pin) dacan::kernels::cpu::pin_current_thread(cores[0]);
+        // 27.10.2026: the CPU of the first thread for the wide calls only (a core's second hardware thread, idle while
+        // a decode step runs narrow) - the Launcher's; a thread started by the caller inherits the caller's one CPU
+        spare_cpu_ = pin && n_ > n_phys ? cores[(size_t) n_phys] : -1;
+        // 27.10.2026 03:3x: that CPU is thread 0's core's second hardware thread - the launcher shared the core with the
+        // caller (the experts, the spin on the cards) and queued a layer's ~55 launches in ~300 us, the cards waiting
+        // on it.  It takes the last physical core of its own now: the narrow calls run on one core fewer (the experts
+        // are bound by the memory more than by the cores), that core's thread takes the wide calls only.
+        // DACAN_M3_LAUNCHER_CORE=0 (or DACAN_M3_LAUNCHER=0): the second hardware thread as before
+        {
+            const char* lc = std::getenv("DACAN_M3_LAUNCHER_CORE");
+            const char* lv = std::getenv("DACAN_M3_LAUNCHER");
+            if (spare_cpu_ >= 0 && n_phys > 2 && !(lc && lc[0] == '0') && !(lv && lv[0] == '0')) {
+                n_core_ = n_phys - 1;
+                width_ = n_core_;
+                spare_cpu_ = cores[(size_t) (n_phys - 1)];
+            }
+        }
         for (int i = 1; i < n_; ++i)
             th_.emplace_back([this, i, pin, core = pin ? cores[(size_t) i] : -1] {
                 if (pin) dacan::kernels::cpu::pin_current_thread(core);
@@ -166,6 +188,8 @@ public:
         for (auto& t : th_) t.join();
     }
     int size() const { return n_; }
+    /// a CPU no narrow call uses (the first wide-only thread's), -1: none
+    int spare_cpu() const { return spare_cpu_; }
     /// the threads the calls use now: all of them (wide) or one per physical core (narrow, the default)
     int width() const { return width_; }
     /// 26.10.2026, Vadim's --threads 128 (the cores' second hardware threads too), measured on one text and seed: the
@@ -220,13 +244,16 @@ private:
         }();
         // a thread on a core's second hardware thread takes the wide calls only
         const bool second = id >= n_core_;
+        // 27.10.2026: the one on the Launcher's CPU sleeps at once after a wide call (spinning, it would share that CPU
+        // with the launcher through the first decode steps after a prompt)
+        const long my_spin = spare_cpu_ >= 0 && id == n_core_ ? 0L : spin_max;
         std::atomic<uint64_t>& gen = second ? gen_wide_ : gen_;
         std::condition_variable& cv = second ? cv_wide_ : cv_;
         uint64_t seen = 0;
         for (;;) {
             for (long spin = 0;; ++spin) {
                 if (gen.load(std::memory_order_acquire) != seen) break;
-                if (spin < spin_max) {
+                if (spin < my_spin) {
                     pause();
                     continue;
                 }
@@ -242,6 +269,7 @@ private:
     }
     int n_;
     int n_core_ = 1;                                    // the threads on a core's first hardware thread (ids 0 ..)
+    int spare_cpu_ = -1;
     int width_ = 1;
     int cur_w_ = 1;                                     // the width of the call under way
     std::vector<int> node_;
@@ -260,6 +288,85 @@ private:
 ForPool* g_pool = nullptr;
 void par(int64_t n, const std::function<void(int64_t, int64_t)>& f) { g_pool->for_range(n, f); }
 
+/// One host thread that runs jobs in order (27.10.2026, Vadim «постарайся выжать максимум по скорости»): forward_pipe's
+/// queueing of the cards' work - a layer's cached picks, the add of its experts and the next layers' fronts - went on
+/// the pool's thread 0 inside the experts' gate/up, and with 765 cached experts (kv_resize) it took 220-260 us a layer
+/// (12.7-14.7 ms a token of launches) while the other threads' blocks were done sooner: the gate/up's threads in work
+/// 59 %.  Here it runs beside the pool; the poster waits for it (idle()) before its own CUDA calls.  It spins a while
+/// for the next job (a layer's comes every ~0.5 ms), then sleeps.
+class Launcher {
+public:
+    /// `cpu`: the CPU it runs on (a thread started by the pool's caller inherits that one CPU - 27.10 02:3x the first
+    /// build ran its jobs in the caller's time slices, 2.9 t/s)
+    explicit Launcher(int cpu) : th_([this, cpu] {
+        if (cpu >= 0) dacan::kernels::cpu::pin_current_thread(cpu);
+        loop();
+    }) {}
+    ~Launcher() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            quit_ = true;
+        }
+        cv_.notify_one();
+        th_.join();
+    }
+    void post(std::function<void()> f) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            q_.push_back(std::move(f));
+            posted_.fetch_add(1, std::memory_order_release);
+        }
+        cv_.notify_one();
+    }
+    /// every job posted so far done
+    void idle() {
+        const uint64_t want = posted_.load(std::memory_order_acquire);
+        while (done_.load(std::memory_order_acquire) < want) {
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#endif
+        }
+    }
+
+private:
+    void loop() {
+        for (;;) {
+            std::function<void()> f;
+            for (long spin = 0;; ++spin) {
+                {
+                    std::unique_lock<std::mutex> lk(mu_, std::try_to_lock);
+                    if (lk.owns_lock() && !q_.empty()) {
+                        f = std::move(q_.front());
+                        q_.pop_front();
+                        break;
+                    }
+                    if (lk.owns_lock() && quit_) return;
+                }
+                if (spin < 200000) {
+#if defined(__x86_64__) || defined(_M_X64)
+                    _mm_pause();
+#endif
+                    continue;
+                }
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return quit_ || !q_.empty(); });
+                if (q_.empty()) return;
+                f = std::move(q_.front());
+                q_.pop_front();
+                break;
+            }
+            f();
+            done_.fetch_add(1, std::memory_order_release);
+        }
+    }
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> q_;
+    std::atomic<uint64_t> posted_{0}, done_{0};
+    bool quit_ = false;
+    std::thread th_;   // last: it starts once the members it uses exist
+};
+
 /// f(i) for i in [0, n), the items handed out one at a time to whichever thread is free - for uneven items.
 /// 26.10.2026: a chunk's 2048 expert picks fall unevenly over 128 experts, and one static range per thread (par) left
 /// three or four threads on the busiest experts while the rest slept - a prompt read kept 10 of 48 cores busy.
@@ -273,13 +380,19 @@ void par_dyn(int64_t n, const std::function<void(int64_t)>& f) {
 
 /// f(node, i) for the items of one list per NUMA node (n0 for node 0, n1 for node 1): a thread takes its own node's
 /// items first, then the other node's, one at a time - the experts' halves live in their node's memory (the arena).
-void par_numa(int64_t n0, int64_t n1, const std::function<void(int, int64_t)>& f) {
-    if (n0 + n1 <= 0) return;
+/// `first` (optional): run by the calling thread (thread 0) before it takes items - the others take them meanwhile
+/// (forward_pipe: the card's next work queued while the experts run); with no items it runs alone.
+void par_numa(int64_t n0, int64_t n1, const std::function<void(int, int64_t)>& f, const std::function<void()>* first = nullptr) {
+    if (n0 + n1 <= 0) {
+        if (first) (*first)();
+        return;
+    }
     std::atomic<int64_t> next[2];
     next[0].store(0, std::memory_order_relaxed);
     next[1].store(0, std::memory_order_relaxed);
     const int64_t n[2] = {n0, n1};
     par(g_pool->width(), [&](int64_t b, int64_t) {
+        if (b == 0 && first) (*first)();
         const int me = std::min(1, g_pool->node((int) b));
         for (int pass = 0; pass < 2; ++pass) {
             const int nd = pass ? 1 - me : me;
@@ -345,7 +458,34 @@ __attribute__((target("avx512f,fma"))) double dot_f32_avx512(const float* a, con
     return d;
 }
 const bool g_avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("fma");
+/// 26.10.2026: [p, p + n) read with 64-byte loads and folded together (Engine::bench_experts' memory ceiling)
+__attribute__((target("avx512f"))) uint64_t read_stream_avx512(const uint8_t* p, size_t n) {
+    __m512i acc = _mm512_setzero_si512();
+    size_t i = 0;
+    for (; i + 256 <= n; i += 256) {
+        acc = _mm512_xor_si512(acc, _mm512_loadu_si512((const void*) (p + i)));
+        acc = _mm512_xor_si512(acc, _mm512_loadu_si512((const void*) (p + i + 64)));
+        acc = _mm512_xor_si512(acc, _mm512_loadu_si512((const void*) (p + i + 128)));
+        acc = _mm512_xor_si512(acc, _mm512_loadu_si512((const void*) (p + i + 192)));
+    }
+    for (; i + 64 <= n; i += 64) acc = _mm512_xor_si512(acc, _mm512_loadu_si512((const void*) (p + i)));
+    alignas(64) uint64_t v[8];
+    _mm512_store_si512((void*) v, acc);
+    return v[0] ^ v[1] ^ v[2] ^ v[3] ^ v[4] ^ v[5] ^ v[6] ^ v[7];
+}
 #endif
+inline uint64_t read_stream(const uint8_t* p, size_t n) {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    if (g_avx512) return read_stream_avx512(p, n);
+#endif
+    uint64_t v = 0;
+    for (size_t i = 0; i + 8 <= n; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, p + i, 8);
+        v ^= w;
+    }
+    return v;
+}
 inline float dot_f32(const float* a, const float* b, int64_t n) {
     double d = 0.0;
     int64_t i = 0;
@@ -691,6 +831,7 @@ public:
                 const bool last = s + (size_t) T == ids.size();
                 g_pool->set_wide(false);
                 forward_gpu_lm(ids.data() + s, T, last ? &logits : nullptr, last ? dump : nullptr);
+                ds_commit_run();
                 s += (size_t) T;
                 continue;
             }
@@ -703,6 +844,7 @@ public:
 #if defined(DACAN_M3_CUDA)
             if (!gdev_.empty()) {
                 forward_gpu(at, T, last ? &logits : nullptr, last ? dump : nullptr);
+                ds_commit_run();
                 continue;
             }
 #endif
@@ -711,6 +853,9 @@ public:
     }
 
     bool verbose = false;
+    /// the request's dacan_tune dbg (Sampling::dbg): 1 forward_gpu for decode, 4 no expert from the cards' cache, 8 no
+    /// cache_follow swaps, 16 the cache back to its start at the first decode step
+    int dbg_ = 0;
     /// --vram-reserve-mib: the VRAM every card keeps free (the qwen4exp path's default, 700 MiB)
     size_t vram_reserve = (size_t) 700 << 20;
 #if defined(DACAN_M3_CUDA)
@@ -778,6 +923,196 @@ public:
             conv(m_.layers[(size_t) l].idx_q, IH * ID, idxq8_[(size_t) l]);
             conv(m_.layers[(size_t) l].idx_k, ID, idxk8_[(size_t) l]);
         }
+    }
+    /// DACAN_M3_BENCH_EXPERTS=<rounds> (26.10.2026, Vadim «2 карты, 2 нума, нвлинк, 16 каналов озу ... еще и avx512vnni»):
+    /// after the arena is built, one decode token's expert work - 4 random experts in every MoE layer, their arena rows,
+    /// the decode's AVX-512 VNNI kernel, one token - timed three ways: (a) as moe() runs it, a pool dispatch for each of
+    /// the router, gate/up, h, down and the sum in every layer; (b) every layer's gate/up items in one dispatch, then
+    /// every layer's down items in one (the per-layer barriers out); (c) the same bytes read plainly with 64-byte loads
+    /// in one dispatch (the memory's ceiling for this pattern); (b) and (c) once more on all the pool's threads.  GB/s
+    /// of the expert bytes, fresh random experts every round (no cache reuse).  A line on stderr, then the service.
+    void bench_experts(int rounds) {
+        if (!arena_on_ || rounds <= 0) return;
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, F = g.n_ff_exp, X = g.n_expert;
+        const size_t gr = nv_row(E), dr = nv_row(F);
+        const int64_t Fh = F / 2, Eh = E / 2, ph = Eh / 2;
+        constexpr int64_t kRows = 64;
+        const int64_t nb_gu = (Fh + kRows - 1) / kRows, nb_d = (ph + kRows / 2 - 1) / (kRows / 2);
+        std::mt19937 rng(7);
+        std::normal_distribution<float> nrm(0.0f, 1.0f);
+        std::vector<float> xf((size_t) E), hf((size_t) F);
+        for (float& v : xf) v = nrm(rng);
+        for (float& v : hf) v = nrm(rng);
+        std::vector<uint8_t> xq(q8_row(E)), hq(q8_row(F));
+        g_q8_quant(xf.data(), xq.data(), E);
+        g_q8_quant(hf.data(), hq.data(), F);
+        std::vector<Nvfp4Act> act(2);
+        dacan::kernels::cpu::nvfp4_prepare(xq.data(), (int) E, &act[0]);
+        dacan::kernels::cpu::nvfp4_prepare(hq.data(), (int) F, &act[1]);
+        std::vector<int64_t> moel;
+        for (int64_t l = 0; l < g.n_layer; ++l)
+            if (m_.layers[(size_t) l].moe) moel.push_back(l);
+        constexpr int KE = 4;
+        const int64_t nl = (int64_t) moel.size(), npick = nl * KE;
+        std::vector<int> pe((size_t) npick);
+        std::atomic<uint64_t> sink{0};
+        auto keep = [&](float s) { sink.fetch_add(s != s ? 1u : 0u, std::memory_order_relaxed); };
+        auto gu = [&](int64_t pk, int nd, int64_t blk) {             // 64 gate and up rows of a pick's node half
+            const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
+            const int64_t r0 = blk * kRows, r1 = std::min(Fh, r0 + kRows);
+            const size_t o = ((size_t) pe[(size_t) pk] * Fh + (size_t) r0) * gr;
+            const Nvfp4Act* a[1] = {&act[0]};
+            float s = 0.0f;
+            for (int64_t r = r0; r < r1; ++r) {
+                float go, uo;
+                dacan::kernels::cpu::nvfp4_dots2(A.g[nd] + o + (size_t) (r - r0) * gr, A.u[nd] + o + (size_t) (r - r0) * gr,
+                                                 (int) E, a, 1, &go, &uo);
+                s += go + uo;
+            }
+            keep(s);
+        };
+        auto dn = [&](int64_t pk, int nd, int64_t blk) {             // 32 pairs of down rows of a pick's node half
+            const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
+            const int64_t q0 = blk * (kRows / 2), q1 = std::min(ph, q0 + kRows / 2);
+            const uint8_t* d0 = A.d[nd] + ((size_t) pe[(size_t) pk] * Eh + (size_t) (2 * q0)) * dr;
+            const Nvfp4Act* a[1] = {&act[1]};
+            float s = 0.0f;
+            for (int64_t q = q0; q < q1; ++q) {
+                const uint8_t* rp = d0 + (size_t) (2 * (q - q0)) * dr;
+                float o0, o1;
+                dacan::kernels::cpu::nvfp4_dots2(rp, rp + dr, (int) F, a, 1, &o0, &o1);
+                s += o0 + o1;
+            }
+            keep(s);
+        };
+        auto gu_raw = [&](int64_t pk, int nd, int64_t blk) {         // the same bytes, plainly read
+            const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
+            const int64_t r0 = blk * kRows, r1 = std::min(Fh, r0 + kRows);
+            const size_t o = ((size_t) pe[(size_t) pk] * Fh + (size_t) r0) * gr, n = (size_t) (r1 - r0) * gr;
+            sink.fetch_add(read_stream(A.g[nd] + o, n) ^ read_stream(A.u[nd] + o, n), std::memory_order_relaxed);
+        };
+        auto dn_raw = [&](int64_t pk, int nd, int64_t blk) {
+            const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
+            const int64_t q0 = blk * (kRows / 2), q1 = std::min(ph, q0 + kRows / 2);
+            const uint8_t* d0 = A.d[nd] + ((size_t) pe[(size_t) pk] * Eh + (size_t) (2 * q0)) * dr;
+            sink.fetch_add(read_stream(d0, (size_t) (2 * (q1 - q0)) * dr), std::memory_order_relaxed);
+        };
+        const double bytes = (double) npick * (double) (2 * (size_t) F * gr + (size_t) E * dr);
+        auto timed = [&](auto&& round) {
+            double t = 0.0;
+            for (int i = 0; i < rounds; ++i) {
+                for (int& e : pe) e = (int) (rng() % (uint32_t) X);
+                const double t0 = now_s();
+                round();
+                t += now_s() - t0;
+            }
+            return bytes * rounds / t / 1e9;
+        };
+        auto as_decode = [&] {                                       // (a)
+            for (int64_t li = 0; li < nl; ++li) {
+                const Layer& L = m_.layers[(size_t) moel[(size_t) li]];
+                par(X, [&](int64_t b, int64_t e) {
+                    float s = 0.0f;
+                    for (int64_t x = b; x < e; ++x) s += dot_f32(L.router + (size_t) (x * E), xf.data(), E);
+                    keep(s);
+                });
+                const int64_t base = li * KE;
+                par_numa(KE * nb_gu, KE * nb_gu, [&](int nd, int64_t i) { gu(base + i / nb_gu, nd, i % nb_gu); });
+                par(KE, [&](int64_t, int64_t) { keep(0.0f); });
+                par_numa(KE * nb_d, KE * nb_d, [&](int nd, int64_t i) { dn(base + i / nb_d, nd, i % nb_d); });
+                par(E, [&](int64_t, int64_t) { keep(0.0f); });
+            }
+        };
+        auto one_dispatch = [&] {                                    // (b)
+            par_numa(npick * nb_gu, npick * nb_gu, [&](int nd, int64_t i) { gu(i / nb_gu, nd, i % nb_gu); });
+            par_numa(npick * nb_d, npick * nb_d, [&](int nd, int64_t i) { dn(i / nb_d, nd, i % nb_d); });
+        };
+        auto plain = [&] {                                           // (c)
+            par_numa(npick * nb_gu, npick * nb_gu, [&](int nd, int64_t i) { gu_raw(i / nb_gu, nd, i % nb_gu); });
+            par_numa(npick * nb_d, npick * nb_d, [&](int nd, int64_t i) { dn_raw(i / nb_d, nd, i % nb_d); });
+        };
+        // (f) the same plain read with every node's threads on the OTHER node's half first - if the arena's pages were
+        // not on their nodes, local and remote would read alike
+        auto plain_remote = [&] {
+            std::atomic<int64_t> next[2];
+            next[0].store(0);
+            next[1].store(0);
+            const int64_t n_gu = npick * nb_gu, n_d = npick * nb_d;
+            par(g_pool->width(), [&](int64_t b, int64_t) {
+                const int other = 1 - std::min(1, g_pool->node((int) b));
+                for (int pass = 0; pass < 2; ++pass) {
+                    const int nd = pass ? 1 - other : other;
+                    for (int64_t i; (i = next[nd].fetch_add(1)) < n_gu + n_d;)
+                        if (i < n_gu) gu_raw(i / nb_gu, nd, i % nb_gu);
+                        else dn_raw((i - n_gu) / nb_d, nd, (i - n_gu) % nb_d);
+                }
+            });
+        };
+        g_pool->set_wide(false);
+        const double a = timed(as_decode), b = timed(one_dispatch), c = timed(plain), f = timed(plain_remote);
+        g_pool->set_wide(true);
+        const double b2 = timed(one_dispatch), c2 = timed(plain);
+        g_pool->set_wide(false);
+        std::fprintf(stderr, "dacan (minimax_m3): experts bench (%d random a MoE layer, one token, %.2f GB a round, %d rounds, "
+                     "%d / %d threads): as the decode runs them (5 dispatches a layer) %.0f GB/s; gate/up and down in one "
+                     "dispatch each %.0f GB/s; the same bytes plainly read %.0f GB/s, from the other node %.0f GB/s; on all "
+                     "threads: one dispatch %.0f, plain %.0f GB/s (%llu)\n", KE, bytes / 1e9, rounds, g_pool->width(),
+                     g_pool->size(), a, b, c, f, b2, c2, (unsigned long long) sink.load());
+        // (e) the whole arena read in 16 MB slices, every node's threads on their own node's slices, each slice timed on
+        // its thread: a memory region interleaved over fewer channels (16 and 32 GB DIMMs mixed: a socket's top part
+        // on the two big ones only) reads slower and shows as a slow tail of slices
+        constexpr size_t kSlice = (size_t) 16 << 20;
+        struct Sl {
+            const uint8_t* p;
+            size_t n;
+        };
+        std::vector<Sl> sl[2];
+        for (int64_t l : moel) {
+            const Arena& A = arena_[(size_t) l];
+            for (int nd = 0; nd < 2; ++nd) {
+                const size_t ngu = (size_t) X * (size_t) Fh * gr, nd_ = (size_t) X * (size_t) Eh * dr;
+                for (const auto& [base, len] : {std::pair<const uint8_t*, size_t>{A.g[nd], ngu}, {A.u[nd], ngu}, {A.d[nd], nd_}})
+                    for (size_t o = 0; o < len; o += kSlice) sl[nd].push_back({base + o, std::min(kSlice, len - o)});
+            }
+        }
+        std::vector<double> gbs[2];
+        gbs[0].assign(sl[0].size(), 0.0);
+        gbs[1].assign(sl[1].size(), 0.0);
+        const double te0 = now_s();
+        {
+            std::atomic<int64_t> next[2];
+            next[0].store(0);
+            next[1].store(0);
+            par(g_pool->width(), [&](int64_t b, int64_t) {
+                const int nd = std::min(1, g_pool->node((int) b));
+                for (int64_t i; (i = next[nd].fetch_add(1)) < (int64_t) sl[nd].size();) {
+                    const double t0 = now_s();
+                    sink.fetch_add(read_stream(sl[nd][(size_t) i].p, sl[nd][(size_t) i].n), std::memory_order_relaxed);
+                    gbs[nd][(size_t) i] = sl[nd][(size_t) i].n / std::max(1e-9, now_s() - t0) / 1e9;
+                }
+            });
+        }
+        const double te = now_s() - te0;
+        double total = 0.0;
+        for (int nd = 0; nd < 2; ++nd)
+            for (const Sl& s : sl[nd]) total += (double) s.n;
+        std::string hist;
+        for (int nd = 0; nd < 2; ++nd) {
+            std::vector<double> v = gbs[nd];
+            std::sort(v.begin(), v.end());
+            if (v.empty()) continue;
+            const double med = v[v.size() / 2];
+            size_t slow = 0;
+            for (double x : v) slow += x < 0.6 * med ? 1 : 0;
+            char b[200];
+            std::snprintf(b, sizeof b, "%snode %d: %zu slices, a thread's GB/s p5 %.2f p25 %.2f median %.2f p75 %.2f p95 %.2f, "
+                          "below 60%% of the median %zu (%.1f%%)", nd ? "; " : "", nd, v.size(), v[v.size() / 20],
+                          v[v.size() / 4], med, v[3 * v.size() / 4], v[19 * v.size() / 20], slow, 100.0 * slow / v.size());
+            hist += b;
+        }
+        std::fprintf(stderr, "dacan (minimax_m3): the arena read whole (%.1f GB in %.1f s = %.0f GB/s, every node's threads on "
+                     "its own slices of 16 MB): %s\n", total / 1e9, te, total / te / 1e9, hist.c_str());
     }
     /// 26.10.2026 (Vadim «Делай пока не получишь скорости как у 3.8 флеш»): the routed experts out of the file mapping
     /// into anonymous memory split over two NUMA nodes - the first half of every expert's gate / up rows and of its
@@ -867,6 +1202,24 @@ public:
         const char* cv = std::getenv("DACAN_M3_CACHE_GB");
         const double cap = cv ? std::atof(cv) * 1e9 : 1e15;
         cslot_.assign((size_t) (g.n_layer * X), -1);
+        if (tp_) {     // DACAN_M3_TP: the MoE layers' cached experts split over the cards by their free VRAM (the last
+                       // card holds the head and DSpark), the first layers on card 0
+            double fr[2] = {0.0, 0.0};
+            for (int d = 0; d < 2; ++d) {
+                size_t free_b = 0, tot_b = 0;
+                gpu_check(cudaSetDevice(d), "cudaSetDevice");
+                gpu_check(cudaMemGetInfo(&free_b, &tot_b), "cudaMemGetInfo");
+                fr[d] = std::max(0.0, (double) free_b - (double) keep0 - (lm_on_ ? (double) lm_card_bytes(d) : 0.0));
+            }
+            int64_t nm = 0;
+            for (const Layer& L : m_.layers) nm += L.moe ? 1 : 0;
+            const int64_t on0 = fr[0] + fr[1] > 0 ? (int64_t) std::llround((double) nm * fr[0] / (fr[0] + fr[1])) : nm / 2;
+            int64_t k = 0;
+            for (int64_t l = 0; l < g.n_layer; ++l) {
+                const int c = m_.layers[(size_t) l].moe && k++ < on0 ? 0 : 1;
+                gl_[(size_t) l].cdev = glb_[(size_t) l].cdev = c;
+            }
+        }
         const double t0 = now_s();
         int64_t total = 0, per_min = -1;
         double hit = 0.0, all = 0.0;
@@ -880,6 +1233,9 @@ public:
             D.cu = dalloc<float>((size_t) F);
             D.ch = dalloc<float>((size_t) F);
             D.cd = dalloc<float>((size_t) E);
+            D.cgu = dalloc<float>((size_t) dacan::kernels::kIqBatch * 2 * F);   // the batch of picks (27.10)
+            D.cdb = dalloc<float>((size_t) dacan::kernels::kIqBatch * E);
+            D.chqb = dalloc<uint8_t>((size_t) dacan::kernels::kIqBatch * (F / 32) * 36);
             D.o3 = dalloc<float>((size_t) TS * E);
             D.cxq = dalloc<uint8_t>((size_t) TS * (E / 32) * 36);
             D.chq = dalloc<uint8_t>((size_t) (F / 32) * 36);
@@ -887,7 +1243,7 @@ public:
             gpu_check(cudaMemGetInfo(&free_b, &tot_b), "cudaMemGetInfo");
             std::vector<int64_t> layers;
             for (int64_t l = 0; l < g.n_layer; ++l)
-                if (m_.layers[(size_t) l].moe && gl_[(size_t) l].dev == D.id) layers.push_back(l);
+                if (m_.layers[(size_t) l].moe && gl_[(size_t) l].cdev == D.id) layers.push_back(l);
             if (layers.empty()) continue;
             auto per_for = [&](size_t keep) {
                 const size_t budget = (size_t) std::min<double>(free_b > keep ? (double) (free_b - keep) : 0.0, cap);
@@ -903,7 +1259,17 @@ public:
             if (lm_on_ && !lend) per = per_for(keep0 + lm_b);
             per_min = per_min < 0 ? per : std::min(per_min, per);
             if (per <= 0) continue;
-            D.cpool = dalloc<uint8_t>((size_t) per * layers.size() * cache_blob_);
+            // the pool in chunks (27.10.2026, kv_resize): kCacheChunk slots each, the lent tail its own chunk
+            {
+                const int64_t nsl = per * (int64_t) layers.size(), nb = lend ? band : 0;
+                D.sptr.assign((size_t) nsl, nullptr);
+                for (int64_t s0 = 0; s0 < nsl - nb; s0 += kCacheChunk) cache_chunk_add((int) (&D - &gdev_[0]), s0, std::min(kCacheChunk, nsl - nb - s0));
+                if (nb > 0) {
+                    D.chunk_band = (int64_t) D.chunk.size();
+                    cache_chunk_add((int) (&D - &gdev_[0]), nsl - nb, nb);
+                    D.cpool = D.sptr[(size_t) (nsl - nb)];
+                }
+            }
             // the card's experts: each layer's `per` busiest; with a lent tail ordered by their counts over the card, so the
             // least used fill the pool's last slots
             struct Pick {
@@ -920,14 +1286,17 @@ public:
             }
             if (lend) std::stable_sort(pk.begin(), pk.end(), [](const Pick& a, const Pick& b) { return a.c > b.c; });
             int64_t sl = 0;
+            D.slot_key.assign(pk.size(), -1);
             for (const Pick& p : pk) {
-                blob_up(D.cpool + (size_t) sl * cache_blob_, p.l, p.e, nullptr);
+                blob_up(D.sptr[(size_t) sl], p.l, p.e, nullptr);
                 cslot_[(size_t) (p.l * X + p.e)] = (int32_t) sl;
+                D.slot_key[(size_t) sl] = p.l * X + p.e;
                 hit += (double) p.c;
                 ++sl;
             }
             gpu_check(cudaDeviceSynchronize(), "cache");
             D.n_cslots = sl;
+            D.slot_key0 = D.slot_key;
             if (lend) {
                 D.band0 = sl - band;
                 D.band_n = band;
@@ -937,6 +1306,9 @@ public:
             total += sl;
         }
         cache_on_ = total > 0;
+        if (cache_on_) dscore_.assign((size_t) (g.n_layer * X), 0.0f);   // cache_follow's scores
+        prof_cnt_ = cnt;                                 // the profile: the adaptive cache's tie-break (adapt_cache)
+        prof_max_ = cnt.empty() ? 0.0 : (double) *std::max_element(cnt.begin(), cnt.end());
         std::fprintf(stderr, "dacan (minimax_m3): the routed experts cached on the cards: %lld (%.1f GB, %lld a layer at least) "
                      "in %.1f s; they took %.1f%% of the profile's picks\n", (long long) total, total * (double) cache_blob_ / 1e9,
                      (long long) std::max<int64_t>(per_min, 0), now_s() - t0, all > 0 ? 100.0 * hit / all : 0.0);
@@ -972,6 +1344,7 @@ public:
     /// streams them), the routers go up into the tails.  Until lm_restore.
     void lm_borrow() {
         if (lm_borrowed_) return;
+        follow_flush();                                  // cache_follow's uploads in place first (the tails' keys, cs)
         const Geo& g = g_;
         const int64_t E = g.n_embd, X = g.n_expert;
         bool any = false;
@@ -1004,7 +1377,7 @@ public:
             gpu_check(cudaStreamSynchronize(D.s), "sync");
             for (int64_t i = 0; i < D.band_n; ++i) {
                 const int64_t key = D.band_keys[(size_t) i];
-                blob_up(D.cpool + (size_t) (D.band0 + i) * cache_blob_, key / X, (int) (key % X), D.cs);
+                blob_up(D.sptr[(size_t) (D.band0 + i)], key / X, (int) (key % X), D.cs);
             }
         }
         for (GDev& D : gdev_) {
@@ -1017,6 +1390,416 @@ public:
         lm_borrowed_ = false;
         std::fprintf(stderr, "dacan (minimax_m3): the expert cache's lent tail back: %lld experts in %.2f s\n", (long long) n,
                      now_s() - t0);
+    }
+
+    /// serve(): a new request of `n` positions in all (the kept ones and its prompt) - the K/V arrays back to what it
+    /// needs when they hold more than twice that (kv_resize), so the expert cache gets the cards back
+    void kv_fit(int64_t n) {
+        if (!kv_lazy_ || gdev_.empty()) return;
+        if (dbg_ & 32) {                                 // dbg 32: from the least (the arrays grow through the request)
+            const int64_t least = kv_round(n_past_ + 1);
+            if (kv_cap_ > least) kv_resize(least);
+            return;
+        }
+        const int64_t want = kv_round(std::max(n, kv_start_));
+        if (kv_cap_ >= 2 * want) kv_resize(want);
+    }
+    /// serve(): a new request - its prompt's picks counted from zero (adapt_cache)
+    void begin_request() {
+        follow_first_ = true;                            // cache_follow: dbg 16 resets at its first decode step
+        if (prof_cnt_.empty()) return;
+        req_cnt_.assign((size_t) (g_.n_layer * g_.n_expert), 0);
+        req_tokens_ = 0;
+        adapt_done_ = false;
+    }
+
+    /// The expert cache follows the request, once, before its first decode step (26.10.2026, Vadim «может экспертов ...
+    /// местами поменять»): each card's slots of each of its layers take that layer's experts the request's prompt picked
+    /// most (the profile's counts break ties); a slot whose expert drops out gets the next one, copied up from the pinned
+    /// arena (the two cards at once).  The profile alone kept 33.8 % of the picks on the cards; one request's top
+    /// experts took 48-62 % of its picks (12:0x).
+    void adapt_cache() {
+        if (adapt_done_) return;
+        adapt_done_ = true;
+        if (!adapt_on_ || !cache_on_ || req_cnt_.empty() || req_tokens_ < adapt_min_t_) return;
+        const Geo& g = g_;
+        const int64_t X = g.n_expert;
+        const double t0 = now_s();
+        int64_t changed = 0, slots = 0;
+        double before = 0.0, after = 0.0, all = 0.0;
+        for (GDev& D : gdev_) {
+            if (D.slot_key.empty()) continue;
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            gpu_check(cudaStreamSynchronize(D.s), "sync");            // no kernel reads the slots while they change
+            std::vector<std::vector<int64_t>> by_layer((size_t) g.n_layer);
+            for (int64_t i = 0; i < (int64_t) D.slot_key.size(); ++i)   // (27.10: a slot loading, empty or given away: -)
+                if (D.slot_key[(size_t) i] >= 0) by_layer[(size_t) (D.slot_key[(size_t) i] / X)].push_back(i);
+            for (int64_t l = 0; l < g.n_layer; ++l) {
+                const std::vector<int64_t>& sl = by_layer[(size_t) l];
+                if (sl.empty()) continue;
+                const uint64_t* rc = &req_cnt_[(size_t) (l * X)];
+                const uint64_t* pc = &prof_cnt_[(size_t) (l * X)];
+                std::vector<int> ord((size_t) X);
+                std::iota(ord.begin(), ord.end(), 0);
+                std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) { return rc[a] != rc[b] ? rc[a] > rc[b] : pc[a] > pc[b]; });
+                std::vector<char> want((size_t) X, 0);
+                std::vector<int> add;                                  // wanted, not cached yet - in rank order
+                for (size_t i = 0; i < sl.size(); ++i) {
+                    want[(size_t) ord[i]] = 1;
+                    if (cslot_[(size_t) (l * X + ord[i])] < 0) add.push_back(ord[i]);
+                }
+                for (int64_t e = 0; e < X; ++e) all += (double) rc[e];
+                size_t ai = 0;
+                for (int64_t s : sl) {
+                    const int e_old = (int) (D.slot_key[(size_t) s] % X);
+                    before += (double) rc[e_old];
+                    if (want[(size_t) e_old]) continue;
+                    const int e_new = add[ai++];
+                    cslot_[(size_t) (l * X + e_old)] = -1;
+                    cslot_[(size_t) (l * X + e_new)] = (int32_t) s;
+                    D.slot_key[(size_t) s] = l * X + e_new;
+                    blob_up(D.sptr[(size_t) s], l, e_new, D.cs);
+                    ++changed;
+                }
+                for (int64_t s : sl) after += (double) rc[D.slot_key[(size_t) s] % X];
+                slots += (int64_t) sl.size();
+            }
+            for (int64_t i = 0; i < D.band_n; ++i) D.band_keys[(size_t) i] = D.slot_key[(size_t) (D.band0 + i)];
+        }
+        for (GDev& D : gdev_) {
+            if (D.slot_key.empty()) continue;
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            gpu_check(cudaStreamSynchronize(D.cs), "sync");
+        }
+        std::fprintf(stderr, "dacan (minimax_m3): the expert cache follows the request (%lld prompt tokens): %lld of %lld slots "
+                     "changed in %.2f s; the cached experts hold %.1f%% -> %.1f%% of the prompt's picks\n", (long long) req_tokens_,
+                     (long long) changed, (long long) slots, now_s() - t0, all > 0 ? 100.0 * before / all : 0.0,
+                     all > 0 ? 100.0 * after / all : 0.0);
+    }
+
+    /// The expert cache follows the answer (27.10.2026, Vadim «постарайся выжать максимум по скорости, ты за главного»).
+    /// build_cache fills the cards from the profile of earlier decodes, and adapt_cache (the prompt's picks) predicted
+    /// the answer worse (26.10).  Measured 27.10 01:3x on one process: the cache is worth 24 % on a chat whose experts
+    /// the profile holds (21.9 against 17.7 t/s with every pick on the CPU) and 1.5 % on an English text whose experts
+    /// it does not, and Vadim's Russian chat with thinking ran 5 % of its picks on the cards (26.10 23:4x).  Neighbouring
+    /// tokens share ~40 % of their experts (26.10 16:1x), so every decode pick counts into a score that halves in ~140
+    /// steps, and before every decode forward (the cards idle: the last forward is done) the finished uploads are
+    /// mapped, and up to kFollowPerStep slots a card whose expert scores far below the best uncached expert of its layer
+    /// are unmapped and reloaded with that one from the pinned arena on the card's copy stream - mapped at a later step,
+    /// once its event is done (no kernel reads a slot in between).  It changes only where an expert runs (the card's or
+    /// the CPU's kernel), not which.  dbg 8: no swaps for the request; dbg 16: the cache back to build_cache's slots and
+    /// the scores cleared at the request's first decode step (an A/B from the same start).
+    static constexpr float kFollowDecay = 0.995f;
+    static constexpr int kFollowPerStep = 2, kFollowInFlight = 8;
+    /// a slot's new expert in place: its key mapped, the pool's lent tail told
+    void follow_map(int di, int64_t slot, int64_t key) {   // di: the card's index in gdev_ (GDev is declared below)
+        auto& D = gdev_[(size_t) di];
+        cslot_[(size_t) key] = (int32_t) slot;
+        D.slot_key[(size_t) slot] = key;
+        if (slot >= D.band0 && slot < D.band0 + D.band_n) D.band_keys[(size_t) (slot - D.band0)] = key;
+    }
+    /// every upload under way waited for and mapped (before the lent tails go, a reset)
+    void follow_flush() {
+        if (cswap_.empty()) return;
+        for (const CacheSwap& w : cswap_) {
+            gpu_check(cudaSetDevice(gdev_[(size_t) w.dev].id), "cudaSetDevice");
+            gpu_check(cudaEventSynchronize(w.ev), "follow sync");
+            follow_map(w.dev, w.slot, w.key);
+            cswap_evs_[(size_t) w.dev].push_back(w.ev);   // an event is its card's (27.10 01:5x: one of the other card - invalid handle)
+            ++cswaps_;
+        }
+        cswap_.clear();
+    }
+    /// a free slot's best expert for card `di`: the highest score (the decode's, the profile's share as the tie-break)
+    /// among the uncached experts of the MoE layers whose cache lives on that card, none under way
+    float follow_score(int64_t k) const {
+        return dscore_[(size_t) k] + (prof_max_ > 0.0 ? 0.5f * (float) ((double) prof_cnt_[(size_t) k] / prof_max_) : 0.0f);
+    }
+    void follow_upload(int di, int64_t slot, int64_t key) {   // the slot unmapped by the caller; its new expert on the way
+        auto& D = gdev_[(size_t) di];
+        const int64_t X = g_.n_expert;
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        D.slot_key[(size_t) slot] = -1;
+        blob_up(D.sptr[(size_t) slot], key / X, (int) (key % X), D.cs);
+        cudaEvent_t ev;
+        if (cswap_evs_.size() <= (size_t) di) cswap_evs_.resize(gdev_.size());
+        if (cswap_evs_[(size_t) di].empty()) {
+            gpu_check(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "event");
+        } else {
+            ev = cswap_evs_[(size_t) di].back();
+            cswap_evs_[(size_t) di].pop_back();
+        }
+        gpu_check(cudaEventRecord(ev, D.cs), "event");
+        cswap_.push_back({di, slot, key, ev});
+    }
+    bool follow_pending(int64_t k) const {
+        for (const CacheSwap& w : cswap_)
+            if (w.key == k) return true;
+        return false;
+    }
+    void cache_follow() {
+        if (!follow_on_ || !cache_on_ || dscore_.empty() || lm_borrowed_) return;
+        const int64_t X = g_.n_expert;
+        if (follow_first_) {
+            follow_first_ = false;
+            if (dbg_ & 16) {                             // back to build_cache's slots, scores cleared
+                follow_flush();
+                for (int di = 0; di < (int) gdev_.size(); ++di) {
+                    auto& D = gdev_[(size_t) di];
+                    if (D.slot_key0.empty()) continue;
+                    gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                    bool any = false;
+                    for (int64_t s = 0; s < (int64_t) D.slot_key0.size(); ++s) {
+                        if (!D.sptr[(size_t) s] || D.slot_key[(size_t) s] == D.slot_key0[(size_t) s]) continue;
+                        if (D.slot_key[(size_t) s] >= 0) cslot_[(size_t) D.slot_key[(size_t) s]] = -1;
+                        const int64_t k0 = D.slot_key0[(size_t) s];
+                        if (cslot_[(size_t) k0] >= 0) {  // its start expert sits in another slot now: that one empties
+                            const int64_t o = cslot_[(size_t) k0];
+                            cslot_[(size_t) k0] = -1;
+                            D.slot_key[(size_t) o] = -3;
+                        }
+                        blob_up(D.sptr[(size_t) s], k0 / X, (int) (k0 % X), D.cs);
+                        D.slot_key[(size_t) s] = -1;
+                        any = true;
+                    }
+                    if (any) gpu_check(cudaStreamSynchronize(D.cs), "follow reset");
+                    for (int64_t s = 0; s < (int64_t) D.slot_key0.size(); ++s)
+                        if (D.sptr[(size_t) s] && D.slot_key[(size_t) s] == -1) follow_map(di, s, D.slot_key0[(size_t) s]);
+                }
+                std::fill(dscore_.begin(), dscore_.end(), 0.0f);
+            }
+        }
+        for (size_t i = 0; i < cswap_.size();) {          // the finished uploads mapped
+            const CacheSwap w = cswap_[i];
+            const cudaError_t q = cudaEventQuery(w.ev);
+            if (q == cudaErrorNotReady) {
+                cudaGetLastError();                      // not an error: the upload still under way
+                ++i;
+                continue;
+            }
+            gpu_check(q, "follow event");
+            follow_map(w.dev, w.slot, w.key);
+            cswap_evs_[(size_t) w.dev].push_back(w.ev);
+            cswap_[i] = cswap_.back();
+            cswap_.pop_back();
+            ++cswaps_;
+        }
+        for (float& v : dscore_) v *= kFollowDecay;
+        // the empty slots (a chunk back from the K/V cache, kv_resize) filled first: the card's best uncached experts
+        for (int di = 0; di < (int) gdev_.size(); ++di) {
+            auto& D = gdev_[(size_t) di];
+            std::vector<int64_t> empty;
+            for (int64_t s = 0; s < (int64_t) D.slot_key.size(); ++s)
+                if (D.sptr[(size_t) s] && D.slot_key[(size_t) s] == -3) empty.push_back(s);
+            if (empty.empty()) continue;
+            std::vector<std::pair<float, int64_t>> best;
+            for (int64_t l = 0; l < g_.n_layer; ++l) {
+                if (!m_.layers[(size_t) l].moe || gl_[(size_t) l].cdev != di) continue;
+                for (int64_t e = 0; e < X; ++e) {
+                    const int64_t k = l * X + e;
+                    if (cslot_[(size_t) k] < 0 && !follow_pending(k)) best.push_back({follow_score(k), k});
+                }
+            }
+            const size_t n = std::min({empty.size(), best.size(), (size_t) kFollowFill});
+            std::partial_sort(best.begin(), best.begin() + (long) n, best.end(),
+                              [](const std::pair<float, int64_t>& a, const std::pair<float, int64_t>& b) { return a.first > b.first; });
+            for (size_t i = 0; i < n; ++i) follow_upload(di, empty[i], best[i].second);
+        }
+        if (dbg_ & 8) return;
+        for (int di = 0; di < (int) gdev_.size() && (int) cswap_.size() < kFollowInFlight; ++di) {
+            auto& D = gdev_[(size_t) di];
+            if (D.slot_key.empty()) continue;
+            // each layer of this card: its mapped slot of the lowest score, against the best uncached expert
+            struct Cand {
+                float gain;
+                int64_t slot, key;
+            };
+            std::vector<int64_t> worst((size_t) g_.n_layer, -1);
+            for (int64_t s = 0; s < (int64_t) D.slot_key.size(); ++s) {
+                const int64_t k = D.slot_key[(size_t) s];
+                if (k < 0) continue;                     // loading, empty or given away
+                const int64_t l = k / X;
+                if (worst[(size_t) l] < 0 || dscore_[(size_t) k] < dscore_[(size_t) D.slot_key[(size_t) worst[(size_t) l]]])
+                    worst[(size_t) l] = s;
+            }
+            std::vector<Cand> cand;
+            for (int64_t l = 0; l < g_.n_layer; ++l) {
+                if (worst[(size_t) l] < 0) continue;
+                int64_t best = -1;
+                for (int64_t e = 0; e < X; ++e) {
+                    const int64_t k = l * X + e;
+                    if (cslot_[(size_t) k] >= 0 || follow_pending(k)) continue;
+                    if (best < 0 || dscore_[(size_t) k] > dscore_[(size_t) best]) best = k;
+                }
+                if (best < 0) continue;
+                const float b = dscore_[(size_t) best], w = dscore_[(size_t) D.slot_key[(size_t) worst[(size_t) l]]];
+                if (b >= 2.0f && b > 2.0f * w + 1.0f) cand.push_back({b - w, worst[(size_t) l], best});
+            }
+            std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.gain > b.gain; });
+            for (size_t c = 0; c < cand.size() && c < (size_t) kFollowPerStep && (int) cswap_.size() < kFollowInFlight; ++c) {
+                cslot_[(size_t) D.slot_key[(size_t) cand[c].slot]] = -1;   // unmapped: no kernel reads the slot until its new expert is in
+                follow_upload(di, cand[c].slot, cand[c].key);
+            }
+        }
+    }
+
+    /// The K/V cache on the cards grows and shrinks with the context (27.10.2026, Vadim «постарайся выжать максимум по
+    /// скорости, ты за главного»).  The cache of the experts on the cards is worth 24 % on a chat whose experts it holds
+    /// (27.10 01:3x), and with --max-context 262144 the K/V arrays took 15.4 GB of the two cards from the start, which
+    /// left it 280 experts (707 at 65536) - while a chat uses a few thousand positions.  Now the arrays hold kv_cap_
+    /// positions: DACAN_M3_KV_START (32768) at the start, doubled before a forward that needs more (to the context),
+    /// and back to what a new request needs (kv_fit, when that is under half).  Growing gives the K/V cache the pool's
+    /// chunks of kCacheChunk experts from its end (their experts leave the cache; never the lent tail's chunk), shrinking
+    /// takes them back empty for cache_follow to fill; the arrays are allocated anew at the new size and the kept
+    /// positions copied over (a resize waits for the cards first).  The largest context still fits as before: the full
+    /// arrays are what the cards had with the old fixed size and fewer cached experts.  DACAN_M3_KV_LAZY=0: the full
+    /// arrays at the start (as before).
+    static constexpr int64_t kCacheChunk = 16, kKvStep = 8192;
+    static constexpr int kFollowFill = 8;
+    void cache_chunk_add(int di, int64_t s0, int64_t n) {   // build_cache: a new chunk of slots s0 .. s0 + n - 1
+        auto& D = gdev_[(size_t) di];
+        uint8_t* p = dalloc<uint8_t>((size_t) n * cache_blob_);
+        D.chunk.push_back(p);
+        D.chunk_s0.push_back(s0);
+        D.chunk_n.push_back(n);
+        for (int64_t i = 0; i < n; ++i) D.sptr[(size_t) (s0 + i)] = p + (size_t) i * cache_blob_;
+    }
+    /// the last chunk still held (not the lent tail's) given to the K/V cache: its experts leave the cache
+    bool cache_chunk_give(int di) {
+        auto& D = gdev_[(size_t) di];
+        for (int64_t c = (int64_t) D.chunk.size() - 1; c >= 0; --c) {
+            if (c == D.chunk_band || !D.chunk[(size_t) c]) continue;
+            for (int64_t i = 0; i < D.chunk_n[(size_t) c]; ++i) {
+                const int64_t s = D.chunk_s0[(size_t) c] + i;
+                if (D.slot_key[(size_t) s] >= 0) cslot_[(size_t) D.slot_key[(size_t) s]] = -1;
+                D.slot_key[(size_t) s] = -4;
+                D.sptr[(size_t) s] = nullptr;
+            }
+            gpu_check(cudaFree(D.chunk[(size_t) c]), "cudaFree (cache chunk)");
+            D.chunk[(size_t) c] = nullptr;
+            return true;
+        }
+        return false;
+    }
+    /// the first chunk given away taken back (empty slots), if the card has the memory for it and `spare` beside
+    bool cache_chunk_take(int di, size_t spare) {
+        auto& D = gdev_[(size_t) di];
+        for (int64_t c = 0; c < (int64_t) D.chunk.size(); ++c) {
+            if (D.chunk[(size_t) c]) continue;
+            size_t fr = 0, tot = 0;
+            gpu_check(cudaMemGetInfo(&fr, &tot), "cudaMemGetInfo");
+            const size_t b = (size_t) D.chunk_n[(size_t) c] * cache_blob_;
+            if (fr < b + spare) return false;
+            void* p = nullptr;
+            if (cudaMalloc(&p, b) != cudaSuccess) {
+                cudaGetLastError();
+                return false;
+            }
+            D.chunk[(size_t) c] = (uint8_t*) p;
+            for (int64_t i = 0; i < D.chunk_n[(size_t) c]; ++i) {
+                const int64_t s = D.chunk_s0[(size_t) c] + i;
+                D.sptr[(size_t) s] = (uint8_t*) p + (size_t) i * cache_blob_;
+                D.slot_key[(size_t) s] = -3;
+            }
+            return true;
+        }
+        return false;
+    }
+    /// one layer's K/V arrays (a card's heads) for `cap` positions: bytes
+    size_t kv_layer_bytes(int64_t cap) const {
+        const size_t rpp = (size_t) (tp_ ? g_.n_head_kv / 2 : g_.n_head_kv);
+        size_t b = (size_t) cap * rpp *
+                   (dacan::m3::kv_row_bytes(kv_k) + dacan::m3::kv_row_bytes(kv_v) +
+                    4 * (size_t) (dacan::m3::kv_row_scales(kv_k) + dacan::m3::kv_row_scales(kv_v)));
+        if (msa_) b += (size_t) cap * (dacan::m3::kv_row_bytes(kv_i) + 4 * (size_t) dacan::m3::kv_row_scales(kv_i));
+        return b;
+    }
+    /// a layer's arrays (on the current card) anew for `cap` positions, the first `keep` copied
+    void kv_realloc(void*& kd, float*& ks, void*& vd, float*& vs, void*& ikd, float*& iks, int64_t cap, int64_t keep) {
+        const size_t rpp = (size_t) (tp_ ? g_.n_head_kv / 2 : g_.n_head_kv);
+        auto re = [&](void*& p, size_t per_pos) {
+            if (!p) return;
+            void* q = nullptr;
+            gpu_check(cudaMalloc(&q, std::max<size_t>((size_t) cap * per_pos, 1)), "cudaMalloc (K/V)");
+            if (keep > 0) gpu_check(cudaMemcpy(q, p, (size_t) keep * per_pos, cudaMemcpyDeviceToDevice), "K/V copy");
+            gpu_check(cudaFree(p), "cudaFree (K/V)");
+            p = q;
+        };
+        void* t = ks;
+        re(kd, rpp * dacan::m3::kv_row_bytes(kv_k));
+        re(t, rpp * 4 * (size_t) dacan::m3::kv_row_scales(kv_k));
+        ks = (float*) t;
+        t = vs;
+        re(vd, rpp * dacan::m3::kv_row_bytes(kv_v));
+        re(t, rpp * 4 * (size_t) dacan::m3::kv_row_scales(kv_v));
+        vs = (float*) t;
+        t = iks;
+        re(ikd, dacan::m3::kv_row_bytes(kv_i));
+        re(t, 4 * (size_t) dacan::m3::kv_row_scales(kv_i));
+        iks = (float*) t;
+    }
+    /// a size of the arrays: steps of kKvStep, of 1024 under it (only dbg 32 asks that little - the check of the growth
+    /// on a prompt short enough for the CPU's experts, whose numbers no cache changes)
+    int64_t kv_round(int64_t n) const {
+        const int64_t st = n <= kKvStep ? 1024 : kKvStep;
+        return std::min(ctx_, std::max<int64_t>(1024, (n + st - 1) / st * st));
+    }
+    void kv_resize(int64_t cap) {
+        cap = std::max<int64_t>(1024, std::min(cap, ctx_));
+        cap = std::max(cap, std::min(ctx_, kv_round(n_past_)));   // never under the positions held
+        if (cap == kv_cap_ || gdev_.empty()) return;
+        const double t0 = now_s();
+        follow_flush();
+        for (GDev& D : gdev_) {
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            gpu_check(cudaDeviceSynchronize(), "sync (K/V resize)");
+        }
+        const int64_t keep = std::min(n_past_, std::min(cap, kv_cap_));
+        const bool grow = cap > kv_cap_;
+        int64_t gave = 0, took = 0;
+        for (int di = 0; di < (int) gdev_.size(); ++di) {
+            GDev& D = gdev_[(size_t) di];
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            int64_t nl = 0;
+            for (const GLayer& W : gl_) nl += W.dev == di ? 1 : 0;
+            for (const GLayer& W : glb_) nl += W.dev == di ? 1 : 0;
+            if (nl == 0) continue;
+            if (grow) {                                  // the room: the new arrays less the old, one layer's new beside
+                const size_t need = (size_t) nl * (kv_layer_bytes(cap) - kv_layer_bytes(kv_cap_)) + kv_layer_bytes(cap) +
+                                    vram_reserve + ((size_t) 256 << 20);
+                for (;;) {
+                    size_t fr = 0, tot = 0;
+                    gpu_check(cudaMemGetInfo(&fr, &tot), "cudaMemGetInfo");
+                    if (fr >= need) break;
+                    if (!cache_chunk_give(di)) die("card %d: no room for a K/V cache of %lld tokens (%zu MB free, %zu needed)",
+                                                   D.id, (long long) cap, fr >> 20, need >> 20);
+                    ++gave;
+                }
+            }
+
+            for (int part = 0; part < 2; ++part) {
+                std::vector<GLayer>& v = part ? glb_ : gl_;
+                for (GLayer& W : v)
+                    if (W.dev == di) kv_realloc(W.kd, W.ks, W.vd, W.vs, W.ikd, W.iks, cap, keep);
+            }
+            if (!grow) {
+                const size_t spare = vram_reserve + ((size_t) 1024 << 20);   // as build_cache's keep
+                while (cache_chunk_take(di, spare)) ++took;
+            }
+        }
+        const int64_t was = kv_cap_;
+        kv_cap_ = cap;
+        int64_t slots = 0;
+        for (const GDev& D : gdev_)
+            for (uint8_t* p : D.sptr) slots += p ? 1 : 0;
+        std::fprintf(stderr, "dacan (minimax_m3): the K/V cache %lld -> %lld tokens (%lld kept) in %.2f s: %lld chunks of the "
+                     "expert cache %s, %lld slots now\n", (long long) was, (long long) cap, (long long) keep, now_s() - t0,
+                     (long long) (grow ? gave : took), grow ? "given to it" : "back (empty, cache_follow fills them)", (long long) slots);
+    }
+    /// a forward's positions up to `n` in the K/V arrays (doubled from kv_cap_ at least)
+    void kv_need(int64_t n) {
+        if (n <= kv_cap_) return;
+        kv_resize(kv_round(std::max(n, 2 * kv_cap_)));
     }
 
     /// The layer-major prompt path's VRAM on card `dev`: its buffers for a run of lm_tokens_ and its MoE layers' routers
@@ -1097,11 +1880,12 @@ public:
             const size_t need = lm_card_bytes(D.id);
             uint8_t* base = nullptr;
             if (D.band_n > 0 && (size_t) D.band_n * cache_blob_ >= need) {
-                base = D.cpool + (size_t) D.band0 * cache_blob_;
+                base = D.sptr[(size_t) D.band0];          // the lent tail: one chunk (27.10)
                 ++lent;
             } else {
                 D.band_n = 0;
                 D.band_keys.clear();
+                D.chunk_band = -1;                       // its chunk an ordinary one then (kv_resize may give it away)
                 base = dalloc<uint8_t>(need);
             }
             size_t at = 0;
@@ -1164,6 +1948,39 @@ public:
                 lm_peer_ = ok;
             }
         }
+        // each card's host-to-card copy rate from the pinned arena, best of three (26.10.2026: .105's card 0 came up on one
+        // PCIe lane after a reboot - its half of the streamed experts held a prompt's read at 42 t/s against 466): the
+        // streamed experts split by it (moe_gpu)
+        if (lm_peer_ && arena_on_ && arena_pinned_) {
+            int64_t l0 = -1;
+            for (int64_t l = 0; l < g.n_layer && l0 < 0; ++l)
+                if (m_.layers[(size_t) l].moe) l0 = l;
+            const size_t n = std::min((size_t) kLmRing * blob, (size_t) X * (size_t) Fh * gr);
+            std::string said;
+            for (GDev& D : gdev_) {
+                gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                cudaEvent_t ea = nullptr, eb = nullptr;
+                gpu_check(cudaEventCreate(&ea), "cudaEventCreate");
+                gpu_check(cudaEventCreate(&eb), "cudaEventCreate");
+                float best = 1e30f;
+                for (int rep = 0; rep < 3; ++rep) {
+                    gpu_check(cudaEventRecord(ea, D.cs), "event");
+                    gpu_check(cudaMemcpyAsync(D.ring, arena_[(size_t) l0].g[0], n, cudaMemcpyHostToDevice, D.cs), "probe");
+                    gpu_check(cudaEventRecord(eb, D.cs), "event");
+                    gpu_check(cudaEventSynchronize(eb), "event sync");
+                    float ms = 0.0f;
+                    if (cudaEventElapsedTime(&ms, ea, eb) == cudaSuccess) best = std::min(best, ms);
+                }
+                cudaEventDestroy(ea);
+                cudaEventDestroy(eb);
+                if (D.id < 2 && best < 1e29f) lm_bw_[D.id] = (double) n / (best * 1e-3) / 1e9;
+                char b[64];
+                std::snprintf(b, sizeof b, "%scard %d %.1f GB/s", said.empty() ? "" : ", ", D.id, D.id < 2 ? lm_bw_[D.id] : 0.0);
+                said += b;
+            }
+            std::fprintf(stderr, "dacan (minimax_m3): the layer-major path's copy rate from the pinned arena: %s - the streamed "
+                         "experts split by it\n", said.c_str());
+        }
         lm_sel_h_.resize(LM * (size_t) K);
         lm_wt_h_.resize(LM * (size_t) K);
         lm_rows_h_.resize(LM * (size_t) K);
@@ -1222,6 +2039,67 @@ public:
             die("the GPU MSA takes index heads of 128, blocks of 128, up to 4 index heads (%lld x %lld, block %lld)",
                 (long long) IH, (long long) ID, (long long) g.idx_block);
         kv_i = kv_k == dacan::m3::KvFmt::Q4 ? dacan::m3::KvFmt::I8 : kv_k;
+        // DACAN_M3_TP=1: two cards with peer access over the bridge, the heads, the K/V heads, the index heads (or one) and
+        // every feed-forward split evenly on Q8_0 blocks
+        if (const char* tv = std::getenv("DACAN_M3_TP"); tv && tv[0] == '1') {
+            bool ok = n_dev == 2 && g.n_head % 2 == 0 && g.n_head_kv % 2 == 0 && (QD / 2) % 32 == 0 && E % 64 == 0 &&
+                      (!msa_ || IH == 1 || IH % 2 == 0);
+            for (const Layer& L : m_.layers) ok = ok && L.ff % 64 == 0;
+            if (ok) {
+                int a = 0, b = 0;
+                cudaDeviceCanAccessPeer(&a, 0, 1);
+                cudaDeviceCanAccessPeer(&b, 1, 0);
+                ok = a && b;
+                for (int i = 0; i < 2 && ok; ++i) {
+                    gpu_check(cudaSetDevice(i), "cudaSetDevice");
+                    const cudaError_t e = cudaDeviceEnablePeerAccess(1 - i, 0);
+                    if (e != cudaSuccess && e != cudaErrorPeerAccessAlreadyEnabled) ok = false;
+                    cudaGetLastError();
+                }
+            }
+            tp_ = ok;
+            tp_ih_ = !msa_ ? 0 : IH == 1 ? 1 : IH / 2;
+            // x's card: the one with the faster host link, best of three 64 MB pinned copies (26.10.2026: the service's
+            // CUDA1 came up on one PCIe lane - 0.8 GB/s against 13 - and a layer's 24 KB to and from the CPU's experts
+            // cost ~60 us there); the last card (the head's) on a tie
+            tp_m_ = n_dev - 1;
+            if (tp_) {
+                const size_t pn = (size_t) 64 << 20;
+                void* hp = nullptr;
+                double bw[2] = {0.0, 0.0};
+                if (cudaHostAlloc(&hp, pn, cudaHostAllocPortable) == cudaSuccess) {
+                    for (int d = 0; d < 2; ++d) {
+                        gpu_check(cudaSetDevice(d), "cudaSetDevice");
+                        void* dp = nullptr;
+                        cudaEvent_t ea = nullptr, eb = nullptr;
+                        if (cudaMalloc(&dp, pn) != cudaSuccess) continue;
+                        cudaEventCreate(&ea);
+                        cudaEventCreate(&eb);
+                        float best = 1e30f;
+                        for (int rep = 0; rep < 3; ++rep) {
+                            cudaEventRecord(ea, 0);
+                            cudaMemcpyAsync(dp, hp, pn, cudaMemcpyHostToDevice, 0);
+                            cudaEventRecord(eb, 0);
+                            float ms = 0.0f;
+                            if (cudaEventSynchronize(eb) == cudaSuccess && cudaEventElapsedTime(&ms, ea, eb) == cudaSuccess)
+                                best = std::min(best, ms);
+                        }
+                        if (best < 1e29f) bw[d] = (double) pn / (best * 1e-3) / 1e9;
+                        cudaEventDestroy(ea);
+                        cudaEventDestroy(eb);
+                        cudaFree(dp);
+                    }
+                    cudaFreeHost(hp);
+                }
+                cudaGetLastError();
+                tp_m_ = bw[0] > 1.5 * bw[1] ? 0 : bw[1] > 1.5 * bw[0] ? 1 : n_dev - 1;
+                std::fprintf(stderr, "dacan (minimax_m3): DACAN_M3_TP: the host links card 0 %.1f GB/s, card 1 %.1f GB/s - x on "
+                             "card %d\n", bw[0], bw[1], tp_m_);
+            }
+            if (!ok)
+                std::fprintf(stderr, "dacan (minimax_m3): DACAN_M3_TP=1 takes two cards with peer access and heads, K/V heads, "
+                             "index heads and feed-forwards that split evenly - each layer on one card as before\n");
+        }
         std::vector<size_t> wl((size_t) g.n_layer);
         for (int64_t l = 0; l < g.n_layer; ++l) {
             const Layer& L = m_.layers[(size_t) l];
@@ -1265,6 +2143,13 @@ public:
                 need[(size_t) d] += lb[(size_t) l];
                 acc += lb[(size_t) l];
             }
+            if (tp_) {                                   // dev_of: the cached experts' cards; half of every layer on each
+                const size_t kv_half = (size_t) (g.n_head_kv / 2) * (row(kv_k) + row(kv_v)) + (msa_ ? row(kv_i) : 0);
+                need.assign((size_t) n_dev, bufs(ctx));
+                need[(size_t) n_dev - 1] += head;
+                for (int64_t l = 0; l < g.n_layer; ++l)
+                    for (int d = 0; d < 2; ++d) need[(size_t) d] += wl[(size_t) l] / 2 + (size_t) ctx * kv_half;
+            }
         };
         // DACAN 26.10.2026: the context the cards hold.  A run config's context whose K/V cache does not fit the cards
         // in the --kv format (the web chat's Context list goes to 512K: ~120 GB in F32, ~33 GB in int8) is cut to the
@@ -1298,14 +2183,29 @@ public:
                          "is %s, %.0f KB a token): %lld\n", (long long) asked, kv_name_of(kv_k, kv_v),
                          (double) kv_tok * (double) g.n_layer / 1024.0, (long long) ctx_);
         }
-        std::fprintf(stderr, "dacan (minimax_m3): K/V cache %s, %.1f GB for %lld tokens\n", kv_name_of(kv_k, kv_v),
-                     (double) kv_tok * (double) g.n_layer * (double) ctx_ / 1e9, (long long) ctx_);
+        kv_cap_ = kv_lazy_ ? std::max<int64_t>(kKvStep, std::min(ctx_, kv_round(kv_start_))) : ctx_;
+        std::fprintf(stderr, "dacan (minimax_m3): K/V cache %s, %.1f GB for %lld tokens%s\n", kv_name_of(kv_k, kv_v),
+                     (double) kv_tok * (double) g.n_layer * (double) ctx_ / 1e9, (long long) ctx_,
+                     kv_cap_ < ctx_ ? " - held for the first ones now and grown with the context (kv_resize; DACAN_M3_KV_LAZY=0: "
+                                      "all at once)" : "");
         std::vector<int> dev_of;
         std::vector<size_t> need;
         plan(ctx_, dev_of, need);
         gdev_.resize((size_t) n_dev);
         gl_.resize((size_t) g.n_layer);
-        for (int64_t l = 0; l < g.n_layer; ++l) gl_[(size_t) l].dev = dev_of[(size_t) l];
+        if (!tp_) tp_m_ = n_dev - 1;
+        tp_h_ = tp_ ? 1 - tp_m_ : 0;
+        for (int64_t l = 0; l < g.n_layer; ++l) {
+            gl_[(size_t) l].dev = tp_ ? tp_m_ : dev_of[(size_t) l];
+            gl_[(size_t) l].cdev = dev_of[(size_t) l];
+        }
+        if (tp_) {
+            glb_.resize((size_t) g.n_layer);
+            for (int64_t l = 0; l < g.n_layer; ++l) {
+                glb_[(size_t) l].dev = tp_h_;
+                glb_[(size_t) l].cdev = dev_of[(size_t) l];
+            }
+        }
         for (int d = 0; d < n_dev; ++d) {
             GDev& D = gdev_[(size_t) d];
             D.id = d;
@@ -1317,6 +2217,10 @@ public:
             gpu_check(cudaEventCreate(&D.t1), "cudaEventCreate");
             gpu_check(cudaEventCreate(&D.t2), "cudaEventCreate");
             gpu_check(cudaEventCreate(&D.t3), "cudaEventCreate");
+            gpu_check(cudaEventCreateWithFlags(&D.esw, cudaEventDisableTiming), "cudaEventCreate");
+            gpu_check(cudaEventCreateWithFlags(&D.evx, cudaEventDisableTiming), "cudaEventCreate");
+            gpu_check(cudaEventCreateWithFlags(&D.evo, cudaEventDisableTiming), "cudaEventCreate");
+            gpu_check(cudaEventCreateWithFlags(&D.evp, cudaEventDisableTiming), "cudaEventCreate");
             D.x = dalloc<float>((size_t) TM * E);
             D.xn = dalloc<float>((size_t) TM * E);
             D.o = dalloc<float>((size_t) TM * E);
@@ -1350,47 +2254,132 @@ public:
             }
             D.part = dalloc<float>(dacan::m3::split_scratch_floats(dacan::m3::split_max_t(), (int) g.n_head_kv));
         }
+        // forward_pipe's handover memory, pinned and mapped into every card (DACAN_M3_PIPE=0: forward_gpu for decode too;
+        // DACAN_M3_TP runs every forward but the layer-major runs through forward_pipe, a prompt chunk's rows too)
+        pipe_rows_ = tp_ ? std::max<int64_t>(kSpecMaxT, chunk_) : kSpecMaxT;
+        if (const char* pv = std::getenv("DACAN_M3_PIPE"); tp_ || !(pv && pv[0] == '0')) {
+            const unsigned fl = cudaHostAllocPortable | cudaHostAllocMapped;
+            bool ok = cudaHostAlloc((void**) &pipe_flags_, 64, fl) == cudaSuccess &&
+                      cudaHostAlloc((void**) &pipe_xn_, (size_t) pipe_rows_ * E * 4, fl) == cudaSuccess &&
+                      cudaHostAlloc((void**) &pipe_o_, (size_t) pipe_rows_ * E * 4, fl) == cudaSuccess;
+            if (ok) pipe_flags_[0] = pipe_flags_[1] = 0;
+            for (int d = 0; d < n_dev && ok; ++d) {
+                gpu_check(cudaSetDevice(d), "cudaSetDevice");
+                void *a = nullptr, *b = nullptr, *c = nullptr;
+                ok = cudaHostGetDevicePointer(&a, pipe_flags_, 0) == cudaSuccess &&
+                     cudaHostGetDevicePointer(&b, pipe_xn_, 0) == cudaSuccess && cudaHostGetDevicePointer(&c, pipe_o_, 0) == cudaSuccess;
+                pipe_dflags_.push_back((unsigned*) a);
+                pipe_dxn_.push_back((float*) b);
+                pipe_do_.push_back((float*) c);
+            }
+            cudaGetLastError();
+            pipe_ok_ = ok;
+            // the cards' work queued by a thread of its own beside the experts (Launcher, 27.10; DACAN_M3_LAUNCHER=0: the
+            // pool's thread 0 as before)
+            // 27.10.2026: a decode step's router on the layer's card - the CPU's router read the layer's 3 MB of f32 rows on
+            // the pool (a dispatch, ~3 ms a token); the card has x right after its norm.  DACAN_M3_ROUTER_GPU=0: as before
+            if (const char* rv = std::getenv("DACAN_M3_ROUTER_GPU");
+                ok && !(rv && rv[0] == '0') && g_.n_expert <= 128 && g_.n_used <= 8 && g_.n_embd % 128 == 0) {
+                const unsigned fl2 = cudaHostAllocPortable | cudaHostAllocMapped;
+                bool ok2 = cudaHostAlloc((void**) &pipe_sel_, (size_t) kSpecMaxT * 8 * 4, fl2) == cudaSuccess &&
+                           cudaHostAlloc((void**) &pipe_wt_, (size_t) kSpecMaxT * 8 * 4, fl2) == cudaSuccess;
+                for (int d = 0; d < n_dev && ok2; ++d) {
+                    gpu_check(cudaSetDevice(d), "cudaSetDevice");
+                    void *a = nullptr, *b = nullptr;
+                    ok2 = cudaHostGetDevicePointer(&a, pipe_sel_, 0) == cudaSuccess && cudaHostGetDevicePointer(&b, pipe_wt_, 0) == cudaSuccess;
+                    pipe_dsel_.push_back((int*) a);
+                    pipe_dwt_.push_back((float*) b);
+                    if (ok2) gdev_[(size_t) d].dlg = dalloc<float>((size_t) kSpecMaxT * g_.n_expert);
+                }
+                cudaGetLastError();
+                router_gpu_ = ok2;
+                if (ok2)
+                    std::fprintf(stderr, "dacan (minimax_m3): a decode step's router on the layer's card, its picks handed with x "
+                                 "(DACAN_M3_ROUTER_GPU=0: the CPU's)\n");
+            }
+            if (const char* lv = std::getenv("DACAN_M3_LAUNCHER"); ok && g_pool->spare_cpu() >= 0 && !(lv && lv[0] == '0')) {
+                launcher_.reset(new Launcher(g_pool->spare_cpu()));
+                std::fprintf(stderr, "dacan (minimax_m3): the cards' work of a decode step queued by a thread of its own on CPU %d "
+                             "(DACAN_M3_LAUNCHER=0: the pool's thread 0)\n", g_pool->spare_cpu());
+            }
+            if (tp_ && !ok) die("DACAN_M3_TP needs pinned memory mapped into the cards (forward_pipe)");
+            std::fprintf(stderr, ok ? "dacan (minimax_m3): decode steps queued a layer ahead - the cards and the CPU's experts hand "
+                                      "over through pinned memory (DACAN_M3_PIPE=0: off)\n"
+                                    : "dacan (minimax_m3): pinned memory could not be mapped into the cards: decode steps as "
+                                      "before\n");
+        }
         const double t0 = now_s();
         size_t up = 0;
+        // DACAN_M3_TP: a Q8_0 weight's output rows [r0, r0 + n), or every row's input columns [c0, c0 + nc) (their blocks
+        // gathered on the host) - a card's half of it
+        auto up_rows = [&](const void* w, int64_t in, int64_t r0, int64_t n) {
+            return upload((const uint8_t*) w + (size_t) r0 * q8_row(in), (size_t) n * q8_row(in), up);
+        };
+        auto up_cols = [&](const void* w, int64_t in, int64_t out, int64_t c0, int64_t nc) {
+            const size_t rb = q8_row(in), sb = q8_row(nc), off = q8_row(c0);
+            std::vector<uint8_t> h((size_t) out * sb);
+            for (int64_t r = 0; r < out; ++r) std::memcpy(h.data() + (size_t) r * sb, (const uint8_t*) w + (size_t) r * rb + off, sb);
+            return upload(h.data(), h.size(), up);
+        };
         for (int64_t l = 0; l < g.n_layer; ++l) {
             const Layer& L = m_.layers[(size_t) l];
-            GLayer& W = gl_[(size_t) l];
-            gpu_check(cudaSetDevice(W.dev), "cudaSetDevice");
-            W.wq = upload(L.wq, q8b(E, QD), up);
-            W.wk = upload(L.wk, q8b(E, KD), up);
-            W.wv = upload(L.wv, q8b(E, KD), up);
-            W.wo = upload(L.wo, q8b(QD, E), up);
-            W.gate = upload(L.gate, q8b(E, L.ff), up);
-            W.up = upload(L.up, q8b(E, L.ff), up);
-            W.down = upload(L.down, q8b(L.ff, E), up);
-            W.attn_norm = (float*) upload(L.attn_norm, (size_t) E * 4, up);
-            W.ffn_norm = (float*) upload(L.ffn_norm, (size_t) E * 4, up);
-            W.q_norm = (float*) upload(L.q_norm, (size_t) HD * 4, up);
-            W.k_norm = (float*) upload(L.k_norm, (size_t) HD * 4, up);
-            const size_t rows = (size_t) ctx_ * (size_t) g.n_head_kv;   // the K/V cache in its format (--kv)
-            W.kd = dalloc<uint8_t>(rows * dacan::m3::kv_row_bytes(kv_k));
-            W.vd = dalloc<uint8_t>(rows * dacan::m3::kv_row_bytes(kv_v));
-            if (dacan::m3::kv_row_scales(kv_k)) W.ks = dalloc<float>(rows * dacan::m3::kv_row_scales(kv_k));
-            if (dacan::m3::kv_row_scales(kv_v)) W.vs = dalloc<float>(rows * dacan::m3::kv_row_scales(kv_v));
-            if (msa_) {                                    // the indexer (Q8_0 from prepare_msa) and its key cache
-                W.iq = upload(idxq8_[(size_t) l].data(), idxq8_[(size_t) l].size(), up);
-                W.ik = upload(idxk8_[(size_t) l].data(), idxk8_[(size_t) l].size(), up);
-                W.iqn = (float*) upload(L.idx_q_norm, (size_t) ID * 4, up);
-                W.ikn = (float*) upload(L.idx_k_norm, (size_t) ID * 4, up);
-                W.ikd = dalloc<uint8_t>((size_t) ctx_ * dacan::m3::kv_row_bytes(kv_i));
-                if (dacan::m3::kv_row_scales(kv_i)) W.iks = dalloc<float>((size_t) ctx_ * dacan::m3::kv_row_scales(kv_i));
+            for (int part = 0; part < (tp_ ? 2 : 1); ++part) {
+                GLayer& W = part ? glb_[(size_t) l] : gl_[(size_t) l];
+                gpu_check(cudaSetDevice(W.dev), "cudaSetDevice");
+                if (tp_) {
+                    const int64_t qd = QD / 2, kd = KD / 2, ff = L.ff / 2;
+                    W.wq = up_rows(L.wq, E, part * qd, qd);
+                    W.wk = up_rows(L.wk, E, part * kd, kd);
+                    W.wv = up_rows(L.wv, E, part * kd, kd);
+                    W.wo = up_cols(L.wo, QD, E, part * qd, qd);
+                    W.gate = up_rows(L.gate, E, part * ff, ff);
+                    W.up = up_rows(L.up, E, part * ff, ff);
+                    W.down = up_cols(L.down, L.ff, E, part * ff, ff);
+                } else {
+                    W.wq = upload(L.wq, q8b(E, QD), up);
+                    W.wk = upload(L.wk, q8b(E, KD), up);
+                    W.wv = upload(L.wv, q8b(E, KD), up);
+                    W.wo = upload(L.wo, q8b(QD, E), up);
+                    W.gate = upload(L.gate, q8b(E, L.ff), up);
+                    W.up = upload(L.up, q8b(E, L.ff), up);
+                    W.down = upload(L.down, q8b(L.ff, E), up);
+                }
+                if (router_gpu_ && L.moe && part == 0) {  // 27.10: the decode step's router (TP: x's card)
+                    W.rwd = (float*) upload(L.router, (size_t) g.n_expert * E * 4, up);
+                    W.rbd = (float*) upload(L.bias, (size_t) g.n_expert * 4, up);
+                }
+                W.attn_norm = (float*) upload(L.attn_norm, (size_t) E * 4, up);
+                W.ffn_norm = (float*) upload(L.ffn_norm, (size_t) E * 4, up);
+                W.q_norm = (float*) upload(L.q_norm, (size_t) HD * 4, up);
+                W.k_norm = (float*) upload(L.k_norm, (size_t) HD * 4, up);
+                // the K/V cache of the card's K/V heads in its format (--kv)
+                const size_t rows = (size_t) kv_cap_ * (size_t) (tp_ ? g.n_head_kv / 2 : g.n_head_kv);
+                W.kd = dalloc<uint8_t>(rows * dacan::m3::kv_row_bytes(kv_k));
+                W.vd = dalloc<uint8_t>(rows * dacan::m3::kv_row_bytes(kv_v));
+                if (dacan::m3::kv_row_scales(kv_k)) W.ks = dalloc<float>(rows * dacan::m3::kv_row_scales(kv_k));
+                if (dacan::m3::kv_row_scales(kv_v)) W.vs = dalloc<float>(rows * dacan::m3::kv_row_scales(kv_v));
+                if (msa_) {                                // the indexer (Q8_0 from prepare_msa) and its key cache
+                    if (tp_ && IH > 1) W.iq = up_rows(idxq8_[(size_t) l].data(), E, part * tp_ih_ * ID, tp_ih_ * ID);
+                    else W.iq = upload(idxq8_[(size_t) l].data(), idxq8_[(size_t) l].size(), up);
+                    W.ik = upload(idxk8_[(size_t) l].data(), idxk8_[(size_t) l].size(), up);
+                    W.iqn = (float*) upload(L.idx_q_norm, (size_t) ID * 4, up);
+                    W.ikn = (float*) upload(L.idx_k_norm, (size_t) ID * 4, up);
+                    W.ikd = dalloc<uint8_t>((size_t) kv_cap_ * dacan::m3::kv_row_bytes(kv_i));
+                    if (dacan::m3::kv_row_scales(kv_i)) W.iks = dalloc<float>((size_t) kv_cap_ * dacan::m3::kv_row_scales(kv_i));
+                }
             }
         }
         GDev& last = gdev_.back();
         gpu_check(cudaSetDevice(last.id), "cudaSetDevice");
         out_w_ = upload(m_.output, q8b(E, g.n_vocab), up);
         out_norm_ = (float*) upload(m_.output_norm, (size_t) E * 4, up);
-        d_logits_ = dalloc<float>((size_t) g.n_vocab);
+        d_logits_ = dalloc<float>((size_t) kSpecMaxT * g.n_vocab);   // a verify window's rows
         scaling_.freq_base = g.rope_base;
         int per[16] = {0};
         for (const GLayer& W : gl_) ++per[std::min(W.dev, 15)];
         std::string split;
         for (int d = 0; d < n_dev; ++d) split += (d ? " / " : "") + std::to_string(per[d]);
+        if (tp_) split = "all on both (DACAN_M3_TP: a half of every layer's heads and feed-forward a card, NVLink)";
         std::fprintf(stderr, "dacan (minimax_m3): GPU path on %d card(s), layers %s, %.1f GB of weights uploaded in %.1f s; "
                      "the routed experts on the CPU\n", n_dev, split.c_str(), up / 1e9, now_s() - t0);
         return true;
@@ -1420,7 +2409,318 @@ public:
 #endif
     }
 
+    /// Speculative decoding (26.10.2026, Vadim «может MTP сделать какой-то»): the widest window verify() takes - the
+    /// last sampled token and up to kSpecMaxT - 1 drafts after it.
+    static constexpr int kSpecMaxT = 8;
+    int64_t n_past() const { return n_past_; }
+#if defined(DACAN_M3_CUDA)
+    /// The window `ids` (the last sampled token, then the drafts) at n_past in one decode forward, the logits of every
+    /// position into `rows` (ids.size() rows of n_vocab): row i is what follows ids[i].  The caller keeps the K/V of the
+    /// accepted prefix and drops the rest with reset().
+    void verify(const std::vector<int32_t>& ids, std::vector<float>& rows) {
+        if (ids.empty() || ids.size() > (size_t) kSpecMaxT || gdev_.empty())
+            die("verify takes 1..%d tokens on the GPU path", kSpecMaxT);
+        g_pool->set_wide(false);
+        logit_rows_ = (int) ids.size();
+        forward_gpu(ids.data(), (int) ids.size(), &rows, nullptr);
+        logit_rows_ = 1;
+    }
+
+    /// DSpark, the model's own draft head (26.10.2026, Vadim «может MTP сделать какой-то»; MiniMax-M3.1-Flash ships it
+    /// in dspark/).  DACAN_M3_DSPARK=<its safetensors> loads it onto the last card before the expert cache takes the
+    /// rest: 5 dense layers (64/4 heads x 128, partial RoPE 64, Gemma RMSNorm, FFN 12288 swigluoai) whose attention
+    /// sees the context through the target's hidden states - the outputs of layers 3, 17, 31, 45 and the final
+    /// post-norm one, fused by fc + hidden_norm into every draft layer's K/V (a ring of the last 4096 positions) - and
+    /// drafts the 7 tokens after the token just sampled in one pass over a block [that token, the mask token x 6]
+    /// (no causal mask inside the block): its logits through the target's own head, a rank-256 Markov head (logits_k
+    /// += W2 W1[the token before]) token by token, and a confidence head (each draft's acceptance given the ones
+    /// before it).  After NVIDIA NeMo AutoModel's MiniMaxM3DSparkModel; weights MXFP8 (E4M3, a power-of-two scale per
+    /// 32) and BF16 kept as Q8_0.
+    static constexpr int kDsBlock = 7;
+    bool ds_ready() const { return ds_on_; }
+    double ds_seconds() const { return ds_time_; }
+    /// the draft's seconds so far by part: its layers and head (until its states are on the host), the Markov head's
+    /// token-by-token steps, the commits into the context ring
+    void ds_parts(double& pass, double& markov, double& commit) const {
+        pass = ds_t_pass_;
+        markov = ds_t_markov_;
+        commit = ds_t_commit_;
+    }
+
+    bool ds_init() {
+        const char* path = std::getenv("DACAN_M3_DSPARK");
+        if (!path || !*path || gdev_.empty()) return false;
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv, QD = NH * HD, KD = NKV * HD;
+        if (g.n_layer != 60 || HD != 128 || g.n_rot != 64 || NH != NKV * 16) {
+            std::fprintf(stderr, "dacan (minimax_m3): DSpark: the model is not MiniMax-M3.1-Flash's shape - no drafts\n");
+            return false;
+        }
+        const double t0 = now_s();
+        FILE* f = std::fopen(path, "rb");
+        if (!f) {
+            std::fprintf(stderr, "dacan (minimax_m3): DSpark: cannot open %s - no drafts\n", path);
+            return false;
+        }
+        uint64_t hlen = 0;
+        std::string hdr;
+        if (std::fread(&hlen, 8, 1, f) == 1 && hlen < (1u << 26)) {
+            hdr.resize((size_t) hlen);
+            if (std::fread(hdr.data(), 1, hdr.size(), f) != hdr.size()) hdr.clear();
+        }
+        const auto tens = ds_header(hdr);
+        const std::string pre = "language_model.model.dspark.";
+        std::vector<uint8_t> raw, raw2;
+        auto load = [&](const std::string& name, const char* dtype, std::initializer_list<int64_t> shape,
+                        std::vector<uint8_t>& out) {
+            const auto it = tens.find(pre + name);
+            if (it == tens.end()) die("DSpark: no tensor %s in %s", (pre + name).c_str(), path);
+            const DsTensor& t = it->second;
+            if (t.dtype != dtype || t.shape != std::vector<int64_t>(shape))
+                die("DSpark: %s is %s with another shape than this path takes", name.c_str(), t.dtype.c_str());
+            out.resize((size_t) (t.end - t.off));
+#if defined(_WIN32)
+            _fseeki64(f, (long long) (8 + hlen + t.off), SEEK_SET);
+#else
+            fseeko(f, (off_t) (8 + hlen + t.off), SEEK_SET);
+#endif
+            if (std::fread(out.data(), 1, out.size(), f) != out.size()) die("DSpark: short read of %s", name.c_str());
+        };
+        GDev& D = gdev_.back();
+        ds_dev_ = (int) gdev_.size() - 1;
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        size_t up = 0;
+        auto fp8 = [&](const std::string& name, int64_t rows, int64_t cols) {   // MXFP8 -> Q8_0 on the card
+            load(name + ".weight", "F8_E4M3", {rows, cols}, raw);
+            load(name + ".weight_scale_inv", "U8", {rows, cols / 32}, raw2);
+            const std::vector<uint8_t> q = ds_q8_rows(raw.data(), raw2.data(), nullptr, rows, cols);
+            return upload(q.data(), q.size(), up);
+        };
+        auto bf16 = [&](const std::string& name, int64_t rows, int64_t cols) {   // BF16 -> Q8_0 on the card
+            load(name, "BF16", {rows, cols}, raw);
+            const std::vector<uint8_t> q = ds_q8_rows(nullptr, nullptr, (const uint16_t*) raw.data(), rows, cols);
+            return upload(q.data(), q.size(), up);
+        };
+        auto norm = [&](const std::string& name, int64_t n) {                  // Gemma RMSNorm: x / rms * (1 + w)
+            load(name, "BF16", {n}, raw);
+            std::vector<float> w((size_t) n);
+            for (int64_t i = 0; i < n; ++i) w[(size_t) i] = 1.0f + bf16_f((const uint16_t*) raw.data(), i);
+            return (float*) upload(w.data(), (size_t) n * 4, up);
+        };
+        ds_fc_ = bf16("fc.weight", E, kDsFeat * E);
+        ds_hn_ = norm("hidden_norm.weight", E);
+        ds_fn_ = norm("final_norm.weight", E);
+        ds_l_.assign(kDsLayers, DsLayer{});
+        for (int L = 0; L < kDsLayers; ++L) {
+            const std::string p = "layers." + std::to_string(L) + ".decoder_layer.";
+            DsLayer& Y = ds_l_[(size_t) L];
+            Y.n_in = norm(p + "input_layernorm.weight", E);
+            Y.n_post = norm(p + "post_attention_layernorm.weight", E);
+            Y.qn = norm(p + "self_attn.q_norm.weight", HD);
+            Y.kn = norm(p + "self_attn.k_norm.weight", HD);
+            Y.wq = fp8(p + "self_attn.q_proj", QD, E);
+            Y.wk = fp8(p + "self_attn.k_proj", KD, E);
+            Y.wv = fp8(p + "self_attn.v_proj", KD, E);
+            Y.wo = fp8(p + "self_attn.o_proj", E, QD);
+            Y.wg = fp8(p + "mlp.gate_proj", kDsFF, E);
+            Y.wu = fp8(p + "mlp.up_proj", kDsFF, E);
+            Y.wd = fp8(p + "mlp.down_proj", E, kDsFF);
+            Y.kr = dalloc<float>((size_t) kDsW * KD);
+            Y.vr = dalloc<float>((size_t) kDsW * KD);
+            gpu_check(cudaMemset(Y.kr, 0, (size_t) kDsW * KD * 4), "memset");
+            gpu_check(cudaMemset(Y.vr, 0, (size_t) kDsW * KD * 4), "memset");
+            up += (size_t) kDsW * KD * 8;
+        }
+        ds_w2_ = bf16("markov_head.markov_w2.weight", g.n_vocab, kDsRank);
+        load("markov_head.markov_w1.weight", "BF16", {g.n_vocab, kDsRank}, raw);
+        ds_w1_.assign((const uint16_t*) raw.data(), (const uint16_t*) raw.data() + (size_t) g.n_vocab * kDsRank);
+        ds_w1d_ = (uint16_t*) upload(raw.data(), raw.size(), up);   // the Markov steps run on the card
+        load("confidence_head.proj.weight", "BF16", {1, E + kDsRank}, raw);
+        ds_cw_.resize((size_t) (E + kDsRank));
+        for (int64_t i = 0; i < E + kDsRank; ++i) ds_cw_[(size_t) i] = bf16_f((const uint16_t*) raw.data(), i);
+        load("confidence_head.proj.bias", "BF16", {1}, raw);
+        ds_cb_ = bf16_f((const uint16_t*) raw.data(), 0);
+        std::fclose(f);
+        std::vector<uint8_t>().swap(raw);
+        std::vector<uint8_t>().swap(raw2);
+        // the pass's buffers: a block (8 rows: a commit's group), the scores, the head's bias, the positions
+        const int R = 8;
+        ds_x_ = dalloc<float>((size_t) R * E);
+        ds_xn_ = dalloc<float>((size_t) R * E);
+        ds_o_ = dalloc<float>((size_t) R * E);
+        ds_c_ = dalloc<float>((size_t) R * E);
+        ds_cat_ = dalloc<float>((size_t) R * kDsFeat * E);
+        ds_q_ = dalloc<float>((size_t) R * QD);
+        ds_att_ = dalloc<float>((size_t) R * QD);
+        ds_kb_ = dalloc<float>((size_t) R * KD);
+        ds_vb_ = dalloc<float>((size_t) R * KD);
+        ds_g_ = dalloc<float>((size_t) R * kDsFF);
+        ds_u_ = dalloc<float>((size_t) R * kDsFF);
+        ds_sc_ = dalloc<float>(dacan::m3::ds_scores_floats(kDsBlock, (int) NKV, kDsW));
+        ds_posq_ = dalloc<int>((size_t) R * NH);
+        ds_posk_ = dalloc<int>((size_t) R * NKV);
+        ds_pos1_ = dalloc<int>((size_t) R);
+        ds_tok_ = dalloc<int>((size_t) kDsBlock + 1);
+        ds_part_ = dalloc<int>((size_t) dacan::m3::ds_markov_part_ints());
+        ds_q81_ = dalloc<uint8_t>((size_t) 8 * (size_t) (kDsFeat * E / 32) * 36);
+        ds_rpos_ = dalloc<int>((size_t) kDsW);
+        gpu_check(cudaMemset(ds_rpos_, 0xff, (size_t) kDsW * sizeof(int)), "memset");   // -1: no position yet
+        gpu_check(cudaHostAlloc((void**) &ds_cap_, (size_t) kDsFeat * kDsCap * E * 4, cudaHostAllocPortable), "cudaHostAlloc");
+        ds_h_.resize((size_t) kDsBlock * E);
+        ds_rope_.freq_base = 1e7;                        // the draft's rope_theta (config: 10000000), rotary_dim 64
+        ds_on_ = true;
+        std::fprintf(stderr, "dacan (minimax_m3): DSpark draft head on card %d: %d layers, a block of %d, context ring %d, "
+                     "%.2f GB (Q8_0) in %.1f s\n", D.id, kDsLayers, kDsBlock, kDsW, up / 1e9, now_s() - t0);
+        return true;
+    }
+
+    /// A prompt's end (serve, before its pieces): run() commits only the rows the draft's window can still see
+    /// at that end; 0 after the prompt (decode commits every row)
+    void ds_prompt_end(int64_t end) { ds_need_from_ = end > kDsW ? end - kDsW : 0; }
+    /// A new conversation (no tokens kept): the ring's positions belong to another text - none valid
+    void ds_forget() {
+        if (!ds_on_) return;
+        gpu_check(cudaSetDevice(gdev_[(size_t) ds_dev_].id), "cudaSetDevice");
+        gpu_check(cudaStreamSynchronize(gdev_[(size_t) ds_dev_].s), "sync");   // a commit still running (27.10: not waited for)
+        gpu_check(cudaMemset(ds_rpos_, 0xff, (size_t) kDsW * sizeof(int)), "memset");
+    }
+    /// Whether this request drafts with DSpark (serve, before its prompt): only then do the forwards capture the target's
+    /// states and commit them into the context ring - a request without drafts pays nothing for the draft head
+    void ds_set_active(bool on) { ds_active_ = ds_on_ && on; }
+    /// run()'s commit of a forward: its captured rows from ds_need_from_ on
+    void ds_commit_run() {
+        if (!ds_active_) return;
+        const int64_t first = std::max<int64_t>(0, ds_need_from_ - ds_cap_pos_);
+        if (first < ds_cap_n_) ds_commit((int) first, ds_cap_n_ - (int) first);
+    }
+    /// Rows first .. first + n - 1 of the last forward's capture (positions ds_cap_pos_ + first ..) into every draft
+    /// layer's context ring: fc over the five target states, hidden_norm, then each layer's K (k_norm, RoPE at the
+    /// position) and V.  run() commits a forward's rows itself; after verify() the caller commits the accepted prefix.
+    void ds_commit(int first, int n) {
+        if (!ds_on_ || n <= 0 || first < 0) return;
+        n = std::min(n, ds_cap_n_ - first);
+        if (n <= 0) return;
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, NKV = g.n_head_kv, KD = NKV * HD;
+        GDev& D = gdev_[(size_t) ds_dev_];
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        cudaStream_t s = D.s;
+        const double t0 = now_s();
+        const DsFastMmvq fast;                           // the draft's own products: the faster multi-column layout
+        int pos1[8], posk[8 * 8];
+        for (int r0 = first; r0 < first + n; r0 += 8) {
+            const int nr = std::min(8, first + n - r0);
+            for (int j = 0; j < kDsFeat; ++j)
+                gpu_check(cudaMemcpy2DAsync(ds_cat_ + (size_t) j * E, (size_t) kDsFeat * E * 4,
+                                            ds_cap_ + ((size_t) j * kDsCap + (size_t) r0) * E, (size_t) E * 4, (size_t) E * 4,
+                                            (size_t) nr, cudaMemcpyHostToDevice, s), "dspark rows");
+            mmvq(ds_fc_, ds_cat_, ds_c_, kDsFeat * E, E, nr, ds_q81_, s);
+            dacan::kernels::rms_norm_weighted(ds_c_, ds_hn_, nr, E, kDsEps, s);
+            for (int r = 0; r < nr; ++r) {
+                pos1[r] = (int) (ds_cap_pos_ + r0 + r);
+                for (int64_t h = 0; h < NKV; ++h) posk[r * NKV + h] = pos1[r];
+            }
+            gpu_check(cudaMemcpyAsync(ds_pos1_, pos1, (size_t) nr * sizeof(int), cudaMemcpyHostToDevice, s), "pos");
+            gpu_check(cudaMemcpyAsync(ds_posk_, posk, (size_t) nr * NKV * sizeof(int), cudaMemcpyHostToDevice, s), "pos");
+            for (int L = 0; L < kDsLayers; ++L) {
+                const DsLayer& Y = ds_l_[(size_t) L];
+                mmvq(Y.wk, ds_c_, ds_kb_, E, KD, nr, ds_q81_, s);
+                mmvq(Y.wv, ds_c_, ds_vb_, E, KD, nr, ds_q81_, s);
+                ds_norm_rope(ds_kb_, Y.kn, (int) (nr * NKV), ds_posk_, s);
+                dacan::m3::gpu_ds_ring_store(ds_kb_, ds_vb_, Y.kr, Y.vr, L == kDsLayers - 1 ? ds_rpos_ : nullptr, ds_pos1_, nr,
+                                             (int) KD, kDsW, s);
+            }
+        }
+        // the captured rows are written by the next forward: the host waits for the commit's copies of them - unless every
+        // capture comes on this same stream (DACAN_M3_TP with the draft on x's card: the stream keeps the order), then the
+        // commit runs on while the host samples and queues the next step (27.10.2026; DACAN_M3_DS_SYNC=1: wait always)
+        static const bool ds_sync = [] {
+            const char* v = std::getenv("DACAN_M3_DS_SYNC");
+            return v && v[0] == '1';
+        }();
+        if (ds_sync || !(tp_ && ds_dev_ == tp_m_)) gpu_check(cudaStreamSynchronize(s), "sync");
+        ds_time_ += now_s() - t0;
+        ds_t_commit_ += now_s() - t0;
+    }
+
+    /// The drafts after `anchor` (the token just sampled, at position n_past): kDsBlock tokens into d and each one's
+    /// acceptance estimate given the ones before (the confidence head, a probability) into conf.  Returns how many.
+    int ds_draft(int32_t anchor, int32_t* d, float* conf) {
+        if (!ds_on_) return 0;
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv, QD = NH * HD, KD = NKV * HD;
+        const int nq = kDsBlock;
+        const int64_t p = n_past_;
+        GDev& D = gdev_[(size_t) ds_dev_];
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        cudaStream_t s = D.s;
+        const double t0 = now_s();
+        const DsFastMmvq fast;                           // the draft's own products: the faster multi-column layout
+        std::vector<float> xb((size_t) nq * E);
+        for (int i = 0; i < nq; ++i)
+            g_q8_deq(m_.token_embd + (size_t) (i == 0 ? anchor : kDsMask) * q8_row(E), xb.data() + (size_t) i * E, E);
+        gpu_check(cudaMemcpyAsync(ds_x_, xb.data(), xb.size() * 4, cudaMemcpyHostToDevice, s), "dspark block");
+        std::vector<int> pq((size_t) nq * NH), pk((size_t) nq * NKV);
+        for (int64_t r = 0; r < nq * NH; ++r) pq[(size_t) r] = (int) (p + r / NH);
+        for (int64_t r = 0; r < nq * NKV; ++r) pk[(size_t) r] = (int) (p + r / NKV);
+        gpu_check(cudaMemcpyAsync(ds_posq_, pq.data(), pq.size() * sizeof(int), cudaMemcpyHostToDevice, s), "pos");
+        gpu_check(cudaMemcpyAsync(ds_posk_, pk.data(), pk.size() * sizeof(int), cudaMemcpyHostToDevice, s), "pos");
+        const float scale = 1.0f / std::sqrt((float) HD);
+        for (int L = 0; L < kDsLayers; ++L) {
+            const DsLayer& Y = ds_l_[(size_t) L];
+            gpu_check(cudaMemcpyAsync(ds_xn_, ds_x_, (size_t) nq * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(ds_xn_, Y.n_in, nq, E, kDsEps, s);
+            mmvq(Y.wq, ds_xn_, ds_q_, E, QD, nq, ds_q81_, s);
+            mmvq(Y.wk, ds_xn_, ds_kb_, E, KD, nq, ds_q81_, s);
+            mmvq(Y.wv, ds_xn_, ds_vb_, E, KD, nq, ds_q81_, s);
+            ds_norm_rope(ds_q_, Y.qn, (int) (nq * NH), ds_posq_, s);
+            ds_norm_rope(ds_kb_, Y.kn, (int) (nq * NKV), ds_posk_, s);
+            if (!dacan::m3::gpu_ds_attention(ds_q_, ds_kb_, ds_vb_, Y.kr, Y.vr, ds_rpos_, ds_sc_, ds_att_, p, kDsW, nq, (int) NH,
+                                             (int) NKV, (int) HD, scale, s))
+                die("DSpark: the draft attention takes 16 heads a group of head_dim 128");
+            mmvq(Y.wo, ds_att_, ds_o_, QD, E, nq, ds_q81_, s);
+            dacan::kernels::add_inplace(ds_x_, ds_o_, nq * E, s);
+            gpu_check(cudaMemcpyAsync(ds_xn_, ds_x_, (size_t) nq * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(ds_xn_, Y.n_post, nq, E, kDsEps, s);
+            mmvq(Y.wg, ds_xn_, ds_g_, E, kDsFF, nq, ds_q81_, s);
+            mmvq(Y.wu, ds_xn_, ds_u_, E, kDsFF, nq, ds_q81_, s);
+            dacan::m3::gpu_swigluoai(ds_g_, ds_u_, ds_g_, (int64_t) nq * kDsFF, 1.702f, 7.0f, s);
+            mmvq(Y.wd, ds_g_, ds_o_, kDsFF, E, nq, ds_q81_, s);
+            dacan::kernels::add_inplace(ds_x_, ds_o_, nq * E, s);
+        }
+        gpu_check(cudaMemcpyAsync(ds_xn_, ds_x_, (size_t) nq * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+        dacan::kernels::rms_norm_weighted(ds_xn_, ds_fn_, nq, E, kDsEps, s);
+        mmvq(out_w_, ds_xn_, d_logits_, E, g.n_vocab, nq, ds_q81_, s);   // the target's own head
+        gpu_check(cudaMemcpyAsync(ds_h_.data(), ds_xn_, (size_t) nq * E * 4, cudaMemcpyDeviceToHost, s), "dspark h");
+        gpu_check(cudaStreamSynchronize(s), "sync");
+        const double t_pass = now_s();                   // the layers and the head done
+        ds_t_pass_ += t_pass - t0;
+        // the Markov head token by token, greedy, on the card: step k reads the token before its slot from ds_tok_[k]
+        // and writes its draft into ds_tok_[k + 1] - one copy back for all seven
+        gpu_check(cudaMemcpyAsync(ds_tok_, &anchor, sizeof(int), cudaMemcpyHostToDevice, s), "anchor");
+        for (int k = 0; k < nq; ++k)
+            dacan::m3::gpu_ds_markov_step(d_logits_ + (size_t) k * g.n_vocab, ds_w2_, ds_w1d_, (int) g.n_vocab, ds_tok_ + k,
+                                          ds_part_, s);
+        int32_t toks[kDsBlock + 1] = {0};
+        gpu_check(cudaMemcpyAsync(toks, ds_tok_, (size_t) (nq + 1) * sizeof(int), cudaMemcpyDeviceToHost, s), "drafts");
+        gpu_check(cudaStreamSynchronize(s), "sync");
+        for (int k = 0; k < nq; ++k) {                   // the confidence head: [h_k, W1[the token before]]
+            double z = ds_cb_;
+            const float* h = ds_h_.data() + (size_t) k * E;
+            for (int64_t i = 0; i < E; ++i) z += (double) ds_cw_[(size_t) i] * h[i];
+            for (int r = 0; r < kDsRank; ++r)
+                z += (double) ds_cw_[(size_t) (E + r)] * bf16_f(ds_w1_.data(), (int64_t) toks[k] * kDsRank + r);
+            d[k] = toks[k + 1];
+            conf[k] = (float) (1.0 / (1.0 + std::exp(-z)));
+        }
+        ds_t_markov_ += now_s() - t_pass;
+        ds_time_ += now_s() - t0;
+        return nq;
+    }
+#endif
+
 private:
+    int logit_rows_ = 1;                                 // the last positions forward_gpu writes logits for (verify)
     static constexpr int kWholeLayerTokens = 64;
     /// the layer-major prompt path: the streamed experts' ring (slots on a card) and the rows of a product's block
     static constexpr int kLmRing = 4;
@@ -1437,6 +2737,10 @@ private:
         cudaEvent_t ev = nullptr;
         cudaEvent_t ta = nullptr, tb = nullptr;          // the profile: the attention part's own time on the card
         cudaEvent_t t1 = nullptr, t2 = nullptr, t3 = nullptr;   // ... and its parts: q/k/v, keys ready, attention
+        cudaEvent_t esw = nullptr;                       // forward_pipe: this card's queue done up to x crossing to the next
+        // DACAN_M3_TP: card 0's normalised x ready (evx), a card's half of the attention's out (evo) and of the
+        // feed-forward (evp) ready for the other card
+        cudaEvent_t evx = nullptr, evo = nullptr, evp = nullptr;
         float *x = nullptr, *xn = nullptr, *o = nullptr, *o2 = nullptr, *q = nullptr, *k = nullptr, *v = nullptr;
         float *att = nullptr, *gt = nullptr, *ut = nullptr;
         uint8_t* q81 = nullptr;
@@ -1451,12 +2755,22 @@ private:
         dacan::prefill::Gemm* gemm = nullptr;
         uint16_t* xh = nullptr;
         float* part = nullptr;                           // the split attention's partials (a few tokens: decode)
+        float* dlg = nullptr;                            // 27.10: a decode step's router logits [kSpecMaxT][X]
         // the routed experts cached on this card (build_cache): slots of [gate F rows | up F rows | down E rows] in NVFP4
         // as the GGUF has them, and one cached pick's scratch (a few tokens: decode)
-        uint8_t* cpool = nullptr;
+        uint8_t* cpool = nullptr;                        // 27.10: the lent tail's chunk (lm_init's buffers), else unused
         int64_t n_cslots = 0;
+        // 27.10.2026 (kv_resize): the pool in chunks of kCacheChunk slots (the lent tail its own chunk) - a chunk goes to
+        // the K/V cache as the context grows and comes back as it shrinks; sptr: each slot's memory (nullptr: given away)
+        std::vector<uint8_t*> sptr;
+        std::vector<uint8_t*> chunk;                     // nullptr: given to the K/V cache
+        std::vector<int64_t> chunk_s0, chunk_n;          // its first slot, its slots
+        int64_t chunk_band = -1;                         // the lent tail's chunk (never given away)
         float *cg = nullptr, *cu = nullptr, *ch = nullptr, *cd = nullptr, *o3 = nullptr;
         void *cxq = nullptr, *chq = nullptr;             // q8_1 of the tokens' x (gate / up input) and of h (down input)
+        // 27.10: a layer's batch of cached picks (iq_mmvq_batch): [p][gate F | up F], h of each as q8_1, the down outputs [p][E]
+        float *cgu = nullptr, *cdb = nullptr;
+        void* chqb = nullptr;
         // the layer-major prompt path (lm_init): the run's residual [LM][E] and its normalised x in FP16, a sub-chunk's
         // router logits, the run's picks and weights [LM][K], the picks sorted by expert (token rows, weights), the
         // ring of streamed experts with its copy stream, an expert's weights in FP16 ([2F][E] gate|up, [E][F] down)
@@ -1481,15 +2795,19 @@ private:
         // prompt is read
         int64_t band0 = 0, band_n = 0;
         std::vector<int64_t> band_keys;
+        std::vector<int64_t> slot_key;                   // the expert (layer * X + expert) in each cache slot, -1 loading
+        std::vector<int64_t> slot_key0;                  // build_cache's (cache_follow's dbg 16 puts them back)
     };
     struct GLayer {
-        int dev = 0;
+        int dev = 0;                            // the card that runs the layer (DACAN_M3_TP: card 0, x's card)
+        int cdev = 0;                           // the card of its cached experts (DACAN_M3_TP: either; else dev)
         void *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr, *gate = nullptr, *up = nullptr, *down = nullptr;
         float *attn_norm = nullptr, *ffn_norm = nullptr, *q_norm = nullptr, *k_norm = nullptr;
         void *kd = nullptr, *vd = nullptr;      // the K / V cache: [ctx][n_kv] rows of head_dim in kv_k / kv_v
         float *ks = nullptr, *vs = nullptr;     // their scales (int8: one a row, 4-bit: one per 32 values)
         void *iq = nullptr, *ik = nullptr;      // MSA: the indexer's Q8_0 weights
         float *iqn = nullptr, *ikn = nullptr;   // its norms
+        float *rwd = nullptr, *rbd = nullptr;   // 27.10: a MoE layer's router [X][E] and bias here (a decode step's router)
         void* ikd = nullptr;                    // the index keys [ctx] rows of idx_dim in kv_i
         float* iks = nullptr;
         // the layer-major prompt path: the router's weights [X][E] and bias [X] on the layer's card; the run's events
@@ -1539,12 +2857,448 @@ private:
         D.gemm->native(D.xh, kTypeQ8_0, W, y, T, n_out, n_in);
     }
 
+    /// The attention of T rows at position np on card D: its NH query, NKV K/V and IH index heads (all of them, or
+    /// under DACAN_M3_TP the card's half) from the normalised x `xin` (x's card's, read over the bridge on the helper) - the
+    /// projections, their norms and RoPE (positions in D.posq / posk / posi / pos1), the K/V and index keys into the
+    /// layer's caches, the attention (MSA past K blocks), the out projection into D.o; with `ev` the profile's events.
+    void attn_rows(GDev& D, GLayer& W, const float* xin, int T, int64_t np, int64_t NH, int64_t NKV, int64_t IH, bool ev) {
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, HD = g.head_dim, QD = NH * HD, KD = NKV * HD;
+        const int64_t ID = g.idx_dim, BS = g.idx_block, K = g.idx_topk;
+        const bool fused = dacan::kernels::native_norm_rope_usable((int) HD, (int) g.n_rot);
+        const float scale = 1.0f / std::sqrt((float) HD);
+        const bool sparse = msa_ && np + T > BS * K;
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        cudaStream_t s = D.s;
+        proj(D, W.wq, xin, D.q, E, QD, T, s);
+        proj(D, W.wk, xin, D.k, E, KD, T, s);
+        proj(D, W.wv, xin, D.v, E, KD, T, s);
+        if (ev) gpu_check(cudaEventRecord(D.t1, s), "event");
+        if (fused) {
+            dacan::kernels::native_qsa_rms_norm_rope(D.q, (int) HD, W.q_norm, D.q, (int) (T * NH), (int) HD, (int) g.n_rot, g.eps,
+                                                     scaling_, D.posq, s);
+            dacan::kernels::native_qsa_rms_norm_rope(D.k, (int) HD, W.k_norm, D.k, (int) (T * NKV), (int) HD, (int) g.n_rot, g.eps,
+                                                     scaling_, D.posk, s);
+        } else {
+            dacan::kernels::rms_norm_weighted(D.q, W.q_norm, T * NH, HD, g.eps, s);
+            dacan::kernels::rms_norm_weighted(D.k, W.k_norm, T * NKV, HD, g.eps, s);
+            dacan::kernels::native_rope_apply(D.q, D.q, (int) (T * NH), (int) HD, (int) g.n_rot, scaling_, D.posq, s);
+            dacan::kernels::native_rope_apply(D.k, D.k, (int) (T * NKV), (int) HD, (int) g.n_rot, scaling_, D.posk, s);
+        }
+        if (!dacan::m3::gpu_kv_store(D.k, T, (int) NKV, (int) HD, kv_k, W.kd, W.ks, np, s) ||
+            !dacan::m3::gpu_kv_store(D.v, T, (int) NKV, (int) HD, kv_v, W.vd, W.vs, np, s))
+            die("the K/V cache takes head_dim 128");
+        if (msa_) {
+            proj(D, W.iq, xin, D.iqo, E, IH * ID, T, s);
+            proj(D, W.ik, xin, D.iko, E, ID, T, s);
+            if (fused) {
+                dacan::kernels::native_qsa_rms_norm_rope(D.iqo, (int) ID, W.iqn, D.iqo, (int) (T * IH), (int) ID, (int) g.n_rot,
+                                                         g.eps, scaling_, D.posi, s);
+                dacan::kernels::native_qsa_rms_norm_rope(D.iko, (int) ID, W.ikn, D.iko, T, (int) ID, (int) g.n_rot, g.eps, scaling_,
+                                                         D.pos1, s);
+            } else {
+                dacan::kernels::rms_norm_weighted(D.iqo, W.iqn, T * IH, ID, g.eps, s);
+                dacan::kernels::rms_norm_weighted(D.iko, W.ikn, T, ID, g.eps, s);
+                dacan::kernels::native_rope_apply(D.iqo, D.iqo, (int) (T * IH), (int) ID, (int) g.n_rot, scaling_, D.posi, s);
+                dacan::kernels::native_rope_apply(D.iko, D.iko, T, (int) ID, (int) g.n_rot, scaling_, D.pos1, s);
+            }
+            if (!dacan::m3::gpu_kv_store(D.iko, T, 1, (int) ID, kv_i, W.ikd, W.iks, np, s)) die("the index keys take 128");
+        }
+        if (ev) gpu_check(cudaEventRecord(D.t2, s), "event");
+        const bool mma = att_mma_ && T > dacan::m3::split_max_t();
+        if (sparse) {
+            if (!dacan::m3::gpu_index_scores(D.iqo, W.ikd, W.iks, kv_i, D.bsc, T, (int) IH, (int) ID, (int) BS, np, max_blocks_,
+                                             1.0f / std::sqrt((float) ID), s) ||
+                !dacan::m3::gpu_index_topk(D.bsc, D.bsel, T, (int) IH, (int) BS, np, max_blocks_, (int) K, s) ||
+                (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.att, T,
+                                                       (int) NH, (int) NKV, (int) HD, np, scale, s)) &&
+                 !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.part, D.att,
+                                                 T, (int) NH, (int) NKV, (int) HD, np, scale, s) &&
+                 !dacan::m3::gpu_sparse_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, D.att, T, (int) NH, (int) NKV,
+                                                  (int) IH, (int) K, (int) HD, (int) BS, np, scale, s)))
+                die("the GPU MSA could not run (heads / blocks of 128, up to 4 index heads, top <= 32)");
+        } else if (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.att, T, (int) NH,
+                                                         (int) NKV, (int) HD, np, scale, s)) &&
+                   !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.part, D.att, T, (int) NH,
+                                                   (int) NKV, (int) HD, np, scale, s) &&
+                   !dacan::m3::gpu_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.att, T, (int) NH, (int) NKV, (int) HD, np,
+                                             scale, s)) {
+            die("the GPU attention takes head_dim 128 and the K/V caches f32, fp16, int8, k8v4, q4_0");
+        }
+        if (ev) gpu_check(cudaEventRecord(D.t3, s), "event");
+        proj(D, W.wo, D.att, D.o, QD, E, T, s);
+    }
+
+    /// The shared expert / dense MLP of T rows on card D - its `ff` rows of gate / up (DACAN_M3_TP: the card's half) -
+    /// from `xin` into `out` (down's columns of those rows: a part of the sum under DACAN_M3_TP)
+    void ffn_rows(GDev& D, GLayer& W, const float* xin, int T, int64_t ff, float* out) {
+        const Geo& g = g_;
+        const int64_t E = g.n_embd;
+        gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+        cudaStream_t s = D.s;
+        proj(D, W.gate, xin, D.gt, E, ff, T, s);
+        proj(D, W.up, xin, D.ut, E, ff, T, s);
+        dacan::m3::gpu_swigluoai(D.gt, D.ut, D.gt, (int64_t) T * ff, g.alpha, g.limit, s);
+        proj(D, W.down, D.gt, out, ff, E, T, s);
+    }
+
+    /// A decode step queued a layer ahead (26.10.2026, Vadim «Разбирайся дальше с движком»).  forward_gpu queues a
+    /// layer's kernels only after the CPU's experts of the layer before - ~100 us of launches a layer while the card has
+    /// nothing to run, 57 MoE layers - and waits for the card with an event.  Here each MoE layer's card hands its
+    /// normalised x to the host through pinned memory and a counter (gpu_flag_out) that the host spins on, runs the
+    /// shared expert and the cached picks, and then holds on the host's counter (gpu_flag_wait) until the CPU's experts
+    /// are in pinned memory, adds them from there and goes straight on to the next layer, whose kernels thread 0 queued
+    /// while the other threads ran this layer's experts (moe(): pipe_after_).  The cards' kernels, their inputs and
+    /// their order are forward_gpu's: the same numbers.  A layer's x crosses to the next card over the bridge (a peer
+    /// copy after an event) instead of through the host.  T <= kSpecMaxT (a decode step, a verify window).
+    /// DACAN_M3_TP (tp_): every layer on both cards - x's card (tp_m_) normalises x, the helper (tp_h_) waits for that
+    /// (evx) and reads it over the bridge, each runs its half of the heads (attn) into its o and x's card adds both (the
+    /// helper's after evo); the feed-forward the same way into each card's o2, a MoE layer's halves added by back() with
+    /// the CPU's experts and the cached picks (on their card, into its o2) after the helper's evp.  Every forward but the
+    /// layer-major runs comes here then, a prompt chunk's rows too (T <= pipe_rows_): its x and experts cross the host by
+    /// copies, not mapped reads.
+    void forward_pipe(const int32_t* ids, int T, std::vector<float>* logits) {
+        const Geo& g = g_;
+        const int64_t E = g.n_embd, NL = g.n_layer;
+        if (n_past_ + T > ctx_) die("context full: %lld + %d > %lld", (long long) n_past_, T, (long long) ctx_);
+        kv_need(n_past_ + T);                            // the K/V arrays hold the positions (kv_resize, 27.10)
+        if (T > pipe_rows_) die("forward_pipe takes up to %lld rows, %d asked", (long long) pipe_rows_, T);
+        lm_restore();
+        const bool chunk = T >= kWholeLayerTokens;       // a prompt chunk (DACAN_M3_TP): no cache hook, adapt_cache's count
+        if (chunk) req_tokens_ += T;
+        else adapt_cache();                              // the request's first decode step: the cache follows its prompt
+        if (!chunk) cache_follow();                      // ... and every decode step: the answer's experts (27.10)
+        cur_T_ = T;
+        const double t_fwd = now_s();
+        prof_ = Prof{};
+        x_.assign((size_t) T * E, 0.0f);
+        for (int t = 0; t < T; ++t) {
+            const int32_t id = ids[t];
+            if (id < 0 || id >= g.n_vocab) die("token id %d outside the vocabulary", id);
+            g_q8_deq(m_.token_embd + (size_t) id * q8_row(E), x_.data() + (size_t) t * E, E);
+        }
+        // a card's heads: all of them, or (DACAN_M3_TP) its half of the query, K/V and index heads
+        const int64_t NH = tp_ ? g.n_head / 2 : g.n_head, NKV = tp_ ? g.n_head_kv / 2 : g.n_head_kv;
+        const int64_t IH = tp_ ? tp_ih_ : g.idx_heads;
+        std::vector<int> posq((size_t) (T * NH)), posk((size_t) (T * NKV)), posi((size_t) (T * IH)), pos1((size_t) T);
+        for (int64_t r = 0; r < T * NH; ++r) posq[(size_t) r] = (int) (n_past_ + r / NH);
+        for (int64_t r = 0; r < T * NKV; ++r) posk[(size_t) r] = (int) (n_past_ + r / NKV);
+        for (int64_t r = 0; r < T * IH; ++r) posi[(size_t) r] = (int) (n_past_ + r / IH);
+        for (int64_t r = 0; r < T; ++r) pos1[(size_t) r] = (int) (n_past_ + r);
+        for (GDev& D : gdev_) {
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            gpu_check(cudaMemcpyAsync(D.posq, posq.data(), posq.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+            gpu_check(cudaMemcpyAsync(D.posk, posk.data(), posk.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+            if (msa_) {
+                gpu_check(cudaMemcpyAsync(D.posi, posi.data(), posi.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+                gpu_check(cudaMemcpyAsync(D.pos1, pos1.data(), pos1.size() * sizeof(int), cudaMemcpyHostToDevice, D.s), "pos");
+            }
+        }
+        int cur = gl_[0].dev;                            // the card the queue has reached (DACAN_M3_TP: card 0 holds x)
+        gpu_check(cudaSetDevice(gdev_[(size_t) cur].id), "cudaSetDevice");
+        gpu_check(cudaMemcpyAsync(gdev_[(size_t) cur].x, x_.data(), (size_t) T * E * 4, cudaMemcpyHostToDevice, gdev_[(size_t) cur].s), "x");
+        const unsigned base = pipe_seq_;                 // layer l's counters: base + l + 1
+        pipe_seq_ += (unsigned) NL;
+        volatile unsigned* fl = pipe_flags_;
+        const bool mapped = T <= kSpecMaxT;              // x and the experts through mapped reads / writes, else copies
+        auto attn = [&](GDev& D, GLayer& W, const float* xin, bool ev) { attn_rows(D, W, xin, T, n_past_, NH, NKV, IH, ev); };
+        auto ffn = [&](GDev& D, GLayer& W, const float* xin, int64_t ff, float* out) { ffn_rows(D, W, xin, T, ff, out); };
+        // a MoE layer's normalised x (D.xn) to the host: through the mapped buffer, or a copy and then the counter
+        // 27.10.2026: a decode step's router on the card (the picks handed with x, gpu_router_rows)
+        const bool pick_on_card = router_gpu_ && mapped && !(dbg_ & 256);
+        auto hand_out = [&](GDev& D, int64_t l) {
+            const unsigned v = base + (unsigned) l + 1;
+            if (mapped) {
+                dacan::m3::gpu_flag_out(D.xn, (int64_t) T * E, pipe_dxn_[(size_t) D.id], pipe_dflags_[(size_t) D.id], v, D.s);
+            } else {
+                gpu_check(cudaMemcpyAsync(pipe_xn_, D.xn, (size_t) T * E * 4, cudaMemcpyDeviceToHost, D.s), "xn down");
+                dacan::m3::gpu_flag_out(D.xn, 0, pipe_dxn_[(size_t) D.id], pipe_dflags_[(size_t) D.id], v, D.s);
+            }
+        };
+        // a layer's front: the attention, the normalised x (a MoE layer's to the host), the shared expert / dense MLP
+        auto front = [&](int64_t l) {
+            const Layer& L = m_.layers[(size_t) l];
+            if (tp_) {
+                GDev& A = gdev_[(size_t) tp_m_];
+                GDev& B = gdev_[(size_t) tp_h_];
+                GLayer& WA = gl_[(size_t) l];
+                GLayer& WB = glb_[(size_t) l];
+                const bool ev = prof_on_ && L.moe;
+                gpu_check(cudaSetDevice(A.id), "cudaSetDevice");
+                if (ev) gpu_check(cudaEventRecord(A.ta, A.s), "event");
+                gpu_check(cudaMemcpyAsync(A.xn, A.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, A.s), "xn");
+                dacan::kernels::rms_norm_weighted(A.xn, WA.attn_norm, T, E, g.eps, A.s);
+                gpu_check(cudaEventRecord(A.evx, A.s), "event");
+                gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(B.s, A.evx, 0), "event wait");
+                attn(A, WA, A.xn, ev);
+                attn(B, WB, A.xn, false);
+                gpu_check(cudaEventRecord(B.evo, B.s), "event");
+                gpu_check(cudaSetDevice(A.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(A.s, B.evo, 0), "event wait");
+                dacan::m3::gpu_add_parts(A.x, A.o, B.o, nullptr, (int64_t) T * E, A.s);
+                gpu_check(cudaMemcpyAsync(A.xn, A.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, A.s), "xn");
+                dacan::kernels::rms_norm_weighted(A.xn, WA.ffn_norm, T, E, g.eps, A.s);
+                if (L.moe) {                             // the event before the counter: done when the host sees it
+                    if (pick_on_card && !dacan::m3::gpu_router_rows(A.xn, WA.rwd, WA.rbd, A.dlg, T, (int) g.n_expert, (int) E,
+                                                                    (int) g.n_used, g.exp_scale, pipe_dsel_[(size_t) A.id],
+                                                                    pipe_dwt_[(size_t) A.id], A.s))
+                        die("the decode step's router on the card: up to 8 tokens, 128 experts, top 8");
+                    if (prof_on_) gpu_check(cudaEventRecord(A.tb, A.s), "event");
+                    hand_out(A, l);
+                }
+                gpu_check(cudaEventRecord(A.evx, A.s), "event");
+                gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(B.s, A.evx, 0), "event wait");
+                ffn(A, WA, A.xn, L.ff / 2, A.o2);
+                ffn(B, WB, A.xn, L.ff / 2, B.o2);
+                if (!L.moe) {                            // a dense layer: its halves added now
+                    gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                    gpu_check(cudaEventRecord(B.evp, B.s), "event");
+                    gpu_check(cudaSetDevice(A.id), "cudaSetDevice");
+                    gpu_check(cudaStreamWaitEvent(A.s, B.evp, 0), "event wait");
+                    dacan::m3::gpu_add_parts(A.x, A.o2, B.o2, nullptr, (int64_t) T * E, A.s);
+                    if (ds_active_ && ds_slot(l) >= 0) ds_capture(ds_slot(l), A.x, T, A.s);
+                }
+                return;
+            }
+            GLayer& W = gl_[(size_t) l];
+            if (W.dev != cur) {
+                GDev& P = gdev_[(size_t) cur];
+                GDev& N = gdev_[(size_t) W.dev];
+                gpu_check(cudaSetDevice(P.id), "cudaSetDevice");
+                gpu_check(cudaEventRecord(P.esw, P.s), "event");
+                gpu_check(cudaSetDevice(N.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(N.s, P.esw, 0), "event wait");
+                gpu_check(cudaMemcpyPeerAsync(N.x, N.id, P.x, P.id, (size_t) T * E * 4, N.s), "x to the next card");
+                cur = W.dev;
+            }
+            GDev& D = gdev_[(size_t) cur];
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            cudaStream_t s = D.s;
+            if (prof_on_ && L.moe) gpu_check(cudaEventRecord(D.ta, s), "event");
+            gpu_check(cudaMemcpyAsync(D.xn, D.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(D.xn, W.attn_norm, T, E, g.eps, s);
+            attn(D, W, D.xn, prof_on_ && L.moe);
+            dacan::kernels::add_inplace(D.x, D.o, T * E, s);
+            gpu_check(cudaMemcpyAsync(D.xn, D.x, (size_t) T * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+            dacan::kernels::rms_norm_weighted(D.xn, W.ffn_norm, T, E, g.eps, s);
+            if (L.moe) {                                 // the event before the counter: done when the host sees it
+                if (pick_on_card && !dacan::m3::gpu_router_rows(D.xn, W.rwd, W.rbd, D.dlg, T, (int) g.n_expert, (int) E,
+                                                                (int) g.n_used, g.exp_scale, pipe_dsel_[(size_t) D.id],
+                                                                pipe_dwt_[(size_t) D.id], s))
+                    die("the decode step's router on the card: up to 8 tokens, 128 experts, top 8");
+                if (prof_on_) gpu_check(cudaEventRecord(D.tb, s), "event");
+                hand_out(D, l);
+            }
+            ffn(D, W, D.xn, L.ff, D.o);
+            dacan::kernels::add_inplace(D.x, D.o, T * E, s);
+            if (!L.moe && ds_active_ && ds_slot(l) >= 0) ds_capture(ds_slot(l), D.x, T, s);
+        };
+        // a MoE layer's back: x's card holds until the CPU's experts are in pinned memory and adds them (with, under
+        // DACAN_M3_TP, both cards' feed-forward halves - the helper's after its evp, the cached picks in them)
+        auto back = [&](int64_t l) {
+            GDev& D = gdev_[(size_t) gl_[(size_t) l].dev];
+            const float* cpu = pipe_do_[(size_t) D.id];
+            if (tp_) {
+                GDev& B = gdev_[(size_t) tp_h_];
+                gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                gpu_check(cudaEventRecord(B.evp, B.s), "event");
+            }
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+            dacan::m3::gpu_flag_wait(pipe_dflags_[(size_t) D.id] + 1, base + (unsigned) l + 1, D.s);
+            if (!mapped) {                               // a prompt chunk's experts: up by a copy into a free scratch
+                gpu_check(cudaMemcpyAsync(D.gt, pipe_o_, (size_t) T * E * 4, cudaMemcpyHostToDevice, D.s), "experts up");
+                cpu = D.gt;
+            }
+            if (tp_) {
+                GDev& B = gdev_[(size_t) tp_h_];
+                gpu_check(cudaStreamWaitEvent(D.s, B.evp, 0), "event wait");
+                dacan::m3::gpu_add_parts(D.x, D.o2, B.o2, cpu, (int64_t) T * E, D.s);
+            } else {
+                dacan::kernels::add_inplace(D.x, cpu, T * E, D.s);
+            }
+            if (ds_active_ && ds_slot(l) >= 0) ds_capture(ds_slot(l), D.x, T, D.s);
+        };
+        int64_t qd = 0;                                  // the layers whose fronts are queued
+        auto fronts = [&] {                              // up to and with the next MoE layer (dense ones whole)
+            while (qd < NL) {
+                const bool moe_l = m_.layers[(size_t) qd].moe;
+                front(qd++);
+                if (moe_l) break;
+            }
+        };
+        fronts();
+        for (int64_t l = 0; l < NL; ++l) {
+            beat(l);
+            const Layer& L = m_.layers[(size_t) l];
+            if (!L.moe) continue;                        // queued whole
+            GDev& D = gdev_[(size_t) gl_[(size_t) l].dev];
+            const unsigned seq = base + (unsigned) l + 1;
+            double tw = now_s();
+            while ((int) (fl[0] - seq) < 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+                _mm_pause();
+#endif
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const double tc = now_s();
+            prof_.wait += tc - tw;
+            if (prof_on_) {
+                float ms = 0.0f;
+                if (cudaEventSynchronize(D.tb) == cudaSuccess && cudaEventElapsedTime(&ms, D.ta, D.tb) == cudaSuccess)
+                    prof_.gpu += ms * 1e-3;
+                if (cudaEventElapsedTime(&ms, D.ta, D.t1) == cudaSuccess) prof_.g_qkv += ms * 1e-3;
+                if (cudaEventElapsedTime(&ms, D.t1, D.t2) == cudaSuccess) prof_.g_keys += ms * 1e-3;
+                if (cudaEventElapsedTime(&ms, D.t2, D.t3) == cudaSuccess) prof_.g_att += ms * 1e-3;
+            }
+            xn_.assign(pipe_xn_, pipe_xn_ + (size_t) T * E);
+            xq_.resize((size_t) T * q8_row(E));
+            quant_rows(xn_.data(), E, T, xq_.data());
+            o_.assign((size_t) T * E, 0.0f);
+            prof_.copy += now_s() - tc;
+            if (cache_on_ && !chunk) {
+                // the cached picks on their card (DACAN_M3_TP: either; x's card's normalised x, over the bridge on the helper), into
+                // x on the layer's card, or (DACAN_M3_TP) into that card's feed-forward half for back() to add
+                GDev& C = gdev_[(size_t) gl_[(size_t) l].cdev];
+                // (27.10: the launcher thread runs it after this iteration's references are gone - the card, the layer
+                // and x's card by pointer)
+                gpu_hook_ = [&, Cp = &C, Dp = &D, Lp = &L](const std::vector<CachedPick>& picks) {
+                    GDev& C = *Cp;
+                    GDev& D = *Dp;
+                    const Layer& L = *Lp;
+                    const int64_t F = g.n_ff_exp;
+                    const size_t gr = nv_row(E), q81 = (size_t) (E / 32) * 36;
+                    cudaStream_t s = C.s;
+                    gpu_check(cudaSetDevice(C.id), "cudaSetDevice");
+                    // 27.10.2026: the layer's picks a stage a launch - gate|up of all, swigluoai and q8_1 of all, down of
+                    // all, their sum into the layer's - 5 launches instead of 3 + 6 a pick (the launcher spent 220-340 us
+                    // a layer at 60 % of the picks on the cards); the same values (iq_mmvq_batch, gpu_expert_combine).
+                    // dbg 128: a pick at a time as before
+                    if (!(dbg_ & 128) && picks.size() <= (size_t) dacan::kernels::kIqBatch) {
+                        const size_t q81f = (size_t) (F / 32) * 36;
+                        dacan::kernels::quantize_q8_1_rows(D.xn, T, E, C.cxq, s);
+                        dacan::kernels::IqMmvqBatch bg{}, bd{};
+                        dacan::kernels::IqSwigluBatch sw{};
+                        dacan::m3::ExpertCombine cb{};
+                        const int n = (int) picks.size();
+                        for (int i = 0; i < n; ++i) {
+                            const CachedPick& p = picks[(size_t) i];
+                            const uint8_t* b = C.sptr[(size_t) p.slot];
+                            bg.w[i] = b;
+                            bg.x[i] = (const uint8_t*) C.cxq + (size_t) p.t * q81;
+                            bg.y[i] = C.cgu + (size_t) i * 2 * F;
+                            sw.sg[i] = L.s_gate[p.e];
+                            sw.su[i] = L.s_up[p.e];
+                            bd.w[i] = b + (size_t) 2 * F * gr;
+                            bd.x[i] = (const uint8_t*) C.chqb + (size_t) i * q81f;
+                            bd.y[i] = C.cdb + (size_t) i * E;
+                            cb.t[i] = p.t;
+                            cb.c[i] = L.s_down[p.e] * p.w;
+                        }
+                        dacan::kernels::iq_mmvq_batch(kTypeNvfp4, bg, n, (int) E, (int) (2 * F), s);
+                        dacan::kernels::iq_swigluoai_q8_1_batch(C.cgu, sw, n, (int) F, g.alpha, g.limit, C.chqb, s);
+                        dacan::kernels::iq_mmvq_batch(kTypeNvfp4, bd, n, (int) F, (int) E, s);
+                        dacan::m3::gpu_expert_combine(tp_ ? C.o2 : C.x, C.cdb, cb, n, E, T, s);
+                        prof_.cached += (double) picks.size();
+                        return;
+                    }
+                    gpu_check(cudaMemsetAsync(C.o3, 0, (size_t) T * E * 4, s), "o3");
+                    dacan::kernels::quantize_q8_1_rows(D.xn, T, E, C.cxq, s);
+                    for (const CachedPick& p : picks) {
+                        const uint8_t* b = C.sptr[(size_t) p.slot];
+                        const void* xq = (const uint8_t*) C.cxq + (size_t) p.t * q81;
+                        dacan::kernels::iq_mmvq(kTypeNvfp4, b, xq, C.cg, (int) E, (int) F, 1, s);
+                        dacan::kernels::iq_mmvq(kTypeNvfp4, b + (size_t) F * gr, xq, C.cu, (int) E, (int) F, 1, s);
+                        dacan::m3::gpu_swigluoai_scaled(C.cg, C.cu, C.ch, F, L.s_gate[p.e], L.s_up[p.e], g.alpha, g.limit, s);
+                        dacan::kernels::quantize_q8_1_rows(C.ch, 1, F, C.chq, s);
+                        dacan::kernels::iq_mmvq(kTypeNvfp4, b + (size_t) 2 * F * gr, C.chq, C.cd, (int) F, (int) E, 1, s);
+                        dacan::m3::gpu_axpy(C.o3 + (size_t) p.t * E, C.cd, L.s_down[p.e] * p.w, E, s);
+                    }
+                    dacan::kernels::add_inplace(tp_ ? C.o2 : C.x, C.o3, T * E, s);
+                    prof_.cached += (double) picks.size();
+                };
+            }
+            pipe_after_ = [&, l] {
+                back(l);
+                fronts();
+            };
+            gpu_picks_ = pick_on_card;
+            moe(L, l, T);
+            gpu_picks_ = false;
+            gpu_hook_ = nullptr;
+            pipe_after_ = nullptr;
+            tw = now_s();
+            std::memcpy(pipe_o_, o_.data(), (size_t) T * E * 4);
+            std::atomic_thread_fence(std::memory_order_release);
+            fl[1] = seq;
+            prof_.copy += now_s() - tw;
+        }
+        if (launcher_) {                                 // the launcher's last jobs queued before the head (27.10)
+            launcher_->idle();
+            prof_.enq += (double) enq_ns_.exchange(0, std::memory_order_relaxed) * 1e-9;
+        }
+        // the head and DSpark's final rows on the last card (x's card under DACAN_M3_TP; another card's x would be read over
+        // the bridge after its evx)
+        GDev& H = gdev_.back();
+        const float* xh = gdev_[(size_t) cur].x;
+        if (tp_ && &gdev_[(size_t) tp_m_] != &H) {
+            GDev& A = gdev_[(size_t) tp_m_];
+            gpu_check(cudaSetDevice(A.id), "cudaSetDevice");
+            gpu_check(cudaEventRecord(A.evx, A.s), "event");
+            gpu_check(cudaSetDevice(H.id), "cudaSetDevice");
+            gpu_check(cudaStreamWaitEvent(H.s, A.evx, 0), "event wait");
+            xh = A.x;
+        } else if (!tp_ && &gdev_[(size_t) cur] != &H) {
+            die("the head is on the last card, the last layer is not");
+        }
+        gpu_check(cudaSetDevice(H.id), "cudaSetDevice");
+        if (ds_active_) {                                // DSpark: the final post-norm rows
+            const int C = std::min(T, kDsCap);
+            gpu_check(cudaMemcpyAsync(H.o, xh + (size_t) (T - C) * E, (size_t) C * E * 4, cudaMemcpyDefault, H.s), "x");
+            dacan::kernels::rms_norm_weighted(H.o, out_norm_, C, E, g.eps, H.s);
+            ds_capture(kDsFeat - 1, H.o, C, H.s);
+            ds_cap_pos_ = n_past_ + T - C;
+            ds_cap_n_ = C;
+        }
+        n_past_ += T;
+        if (!logits) {
+            for (GDev& Dv : gdev_) {
+                gpu_check(cudaSetDevice(Dv.id), "cudaSetDevice");
+                gpu_check(cudaStreamSynchronize(Dv.s), "sync");
+            }
+            prof_line(T, t_fwd);
+            return;
+        }
+        const int nr = std::clamp(logit_rows_, 1, T);
+        gpu_check(cudaMemcpyAsync(H.xn, xh + (size_t) (T - nr) * E, (size_t) nr * E * 4, cudaMemcpyDefault, H.s), "x last");
+        dacan::kernels::rms_norm_weighted(H.xn, out_norm_, nr, E, g.eps, H.s);
+        mmvq(out_w_, H.xn, d_logits_, E, g.n_vocab, nr, H.q81, H.s);
+        logits->resize((size_t) nr * g.n_vocab);
+        gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) nr * g.n_vocab * 4, cudaMemcpyDeviceToHost, H.s), "logits");
+        gpu_check(cudaStreamSynchronize(H.s), "sync");
+        prof_line(T, t_fwd);
+    }
+
     void forward_gpu(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
+        if (tp_) {                                       // DACAN_M3_TP: the layers on both cards - forward_pipe alone
+            if (dump || verbose || layers_limit > 0) die("--dump, --verbose and --layers take DACAN_M3_TP=0");
+            forward_pipe(ids, T, logits);
+            return;
+        }
+        if (pipe_ok_ && !(dbg_ & 1) && T <= kSpecMaxT && !dump && !verbose && layers_limit <= 0) {
+            forward_pipe(ids, T, logits);
+            return;
+        }
         const Geo& g = g_;
         const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv;
         const int64_t QD = NH * HD, KD = NKV * HD;
         if (n_past_ + T > ctx_) die("context full: %lld + %d > %lld", (long long) n_past_, T, (long long) ctx_);
+        kv_need(n_past_ + T);                            // the K/V arrays hold the positions (kv_resize, 27.10)
         lm_restore();                                    // after a prompt's layer-major runs: the cache whole again
+        if (T >= kWholeLayerTokens) req_tokens_ += T;    // a prompt chunk (adapt_cache's threshold)
+        else adapt_cache();                              // the request's first decode step: the cache follows its prompt
+        if (T < kWholeLayerTokens) cache_follow();       // ... and every decode step: the answer's experts (27.10)
         cur_T_ = T;
         const double t_fwd = now_s();
         prof_ = Prof{};
@@ -1637,16 +3391,22 @@ private:
             if (prof_on_ && L.moe) gpu_check(cudaEventRecord(D.t2, s), "event");
             // a few tokens (decode): the split attention (the group's heads together, 16 blocks side by side); a chunk:
             // the grouped (MSA) / dense kernels
+            // a chunk: the tensor-core kernel first (att_mma_), then the split (a few tokens) and grouped / per-head ones
+            const bool mma = att_mma_ && T > dacan::m3::split_max_t();
             if (sparse) {
                 if (!dacan::m3::gpu_index_scores(D.iqo, W.ikd, W.iks, kv_i, D.bsc, T, (int) IH, (int) ID, (int) BS, n_past_,
                                                  max_blocks_, 1.0f / std::sqrt((float) ID), s) ||
                     !dacan::m3::gpu_index_topk(D.bsc, D.bsel, T, (int) IH, (int) BS, n_past_, max_blocks_, (int) K, s) ||
-                    (!dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.part,
+                    (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.att,
+                                                           T, (int) NH, (int) NKV, (int) HD, n_past_, scale, s)) &&
+                     !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.part,
                                                      D.att, T, (int) NH, (int) NKV, (int) HD, n_past_, scale, s) &&
                      !dacan::m3::gpu_sparse_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, D.att, T, (int) NH,
                                                       (int) NKV, (int) IH, (int) K, (int) HD, (int) BS, n_past_, scale, s)))
                     die("the GPU MSA could not run (heads / blocks of 128, up to 4 index heads, top <= 32)");
-            } else if (!dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.part, D.att, T,
+            } else if (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.att, T,
+                                                             (int) NH, (int) NKV, (int) HD, n_past_, scale, s)) &&
+                       !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.part, D.att, T,
                                                        (int) NH, (int) NKV, (int) HD, n_past_, scale, s) &&
                        !dacan::m3::gpu_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.att, T, (int) NH, (int) NKV, (int) HD,
                                                  n_past_, scale, s)) {
@@ -1696,7 +3456,7 @@ private:
                         const size_t gr = nv_row(E), q81 = (size_t) (E / 32) * 36;   // a q8_1 block: 2 halves + 32 int8
                         dacan::kernels::quantize_q8_1_rows(D.xn, T, E, D.cxq, s);
                         for (const CachedPick& p : picks) {
-                            const uint8_t* b = D.cpool + (size_t) p.slot * cache_blob_;
+                            const uint8_t* b = D.sptr[(size_t) p.slot];
                             const void* xq = (const uint8_t*) D.cxq + (size_t) p.t * q81;
                             dacan::kernels::iq_mmvq(kTypeNvfp4, b, xq, D.cg, (int) E, (int) F, 1, s);
                             dacan::kernels::iq_mmvq(kTypeNvfp4, b + (size_t) F * gr, xq, D.cu, (int) E, (int) F, 1, s);
@@ -1717,6 +3477,7 @@ private:
                 gpu_check(cudaMemcpyAsync(D.o2, D.h_o, (size_t) T * E * 4, cudaMemcpyHostToDevice, s), "experts up");
                 dacan::kernels::add_inplace(D.x, D.o2, T * E, s);
             }
+            if (ds_active_ && ds_slot(l) >= 0) ds_capture(ds_slot(l), D.x, T, s);   // DSpark: a layer its context reads
             if (dump || verbose) {
                 gpu_check(cudaMemcpyAsync(x_.data(), D.x, (size_t) T * E * 4, cudaMemcpyDeviceToHost, s), "x dump");
                 gpu_check(cudaStreamSynchronize(s), "sync");
@@ -1730,6 +3491,15 @@ private:
                 }
             }
         }
+        if (ds_active_ && n_run == g.n_layer) {              // DSpark: the final post-norm rows (D.o is free after the last layer)
+            GDev& P = gdev_[(size_t) cur];
+            const int C = std::min(T, kDsCap);
+            gpu_check(cudaMemcpyAsync(P.o, P.x + (size_t) (T - C) * E, (size_t) C * E * 4, cudaMemcpyDeviceToDevice, P.s), "x");
+            dacan::kernels::rms_norm_weighted(P.o, out_norm_, C, E, g.eps, P.s);
+            ds_capture(kDsFeat - 1, P.o, C, P.s);
+            ds_cap_pos_ = n_past_ + T - C;
+            ds_cap_n_ = C;
+        }
         n_past_ += T;
         GDev& D = gdev_[(size_t) cur];
         if (!logits || n_run < g.n_layer) {              // --layers: no head after a part of the stack
@@ -1739,11 +3509,13 @@ private:
             return;
         }
         if (&D != &gdev_.back()) die("the head is on the last card, the last layer is not");
-        gpu_check(cudaMemcpyAsync(D.xn, D.x + (size_t) (T - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, D.s), "x last");
-        dacan::kernels::rms_norm_weighted(D.xn, out_norm_, 1, E, g.eps, D.s);
-        mmvq(out_w_, D.xn, d_logits_, E, g.n_vocab, 1, D.q81, D.s);
-        logits->resize((size_t) g.n_vocab);
-        gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) g.n_vocab * 4, cudaMemcpyDeviceToHost, D.s), "logits");
+        // the last token's logits; a verify window's: every position's (logit_rows_)
+        const int nr = std::clamp(logit_rows_, 1, T);
+        gpu_check(cudaMemcpyAsync(D.xn, D.x + (size_t) (T - nr) * E, (size_t) nr * E * 4, cudaMemcpyDeviceToDevice, D.s), "x last");
+        dacan::kernels::rms_norm_weighted(D.xn, out_norm_, nr, E, g.eps, D.s);
+        mmvq(out_w_, D.xn, d_logits_, E, g.n_vocab, nr, D.q81, D.s);
+        logits->resize((size_t) nr * g.n_vocab);
+        gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) nr * g.n_vocab * 4, cudaMemcpyDeviceToHost, D.s), "logits");
         gpu_check(cudaStreamSynchronize(D.s), "sync");
         prof_line(T, t_fwd);
     }
@@ -1755,13 +3527,16 @@ private:
     /// card once (a peer copy).
     void forward_gpu_lm(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
         const Geo& g = g_;
-        const int64_t E = g.n_embd, HD = g.head_dim, NH = g.n_head, NKV = g.n_head_kv;
+        // a card's heads (DACAN_M3_TP: its half; the run's positions for them)
+        const int64_t E = g.n_embd, HD = g.head_dim, NH = tp_ ? g.n_head / 2 : g.n_head, NKV = tp_ ? g.n_head_kv / 2 : g.n_head_kv;
         const int64_t QD = NH * HD, KD = NKV * HD, X = g.n_expert, KU = g.n_used;
         if (n_past_ + T > ctx_) die("context full: %lld + %d > %lld", (long long) n_past_, T, (long long) ctx_);
+        kv_need(n_past_ + T);                            // the K/V arrays hold the positions (kv_resize, 27.10)
         if (T > lm_tokens_) die("a layer-major run of %d tokens, its buffers hold %d", T, lm_tokens_);
         cur_T_ = T;
         const double t_fwd = now_s();
         lprof_ = LmProf{};
+        req_tokens_ += T;                                // adapt_cache's threshold
         lm_borrow();                                     // the expert caches' lent tails carry the run's buffers
         x_.assign((size_t) T * E, 0.0f);
         for (int t = 0; t < T; ++t) {
@@ -1769,7 +3544,7 @@ private:
             if (id < 0 || id >= g.n_vocab) die("token id %d outside the vocabulary", id);
             g_q8_deq(m_.token_embd + (size_t) id * q8_row(E), x_.data() + (size_t) t * E, E);
         }
-        const int64_t IH = g.idx_heads, ID = g.idx_dim, BS = g.idx_block, K = g.idx_topk;
+        const int64_t IH = tp_ ? tp_ih_ : g.idx_heads, ID = g.idx_dim, BS = g.idx_block, K = g.idx_topk;
         lm_posq_.resize((size_t) (T * NH));
         lm_posk_.resize((size_t) (T * NKV));
         lm_posi_.resize((size_t) (T * std::max<int64_t>(IH, 1)));
@@ -1829,6 +3604,51 @@ private:
                     gpu_check(cudaMemcpyAsync(D.pos1, lm_pos1_.data() + (size_t) s0, (size_t) Ts * sizeof(int),
                                               cudaMemcpyHostToDevice, s), "pos");
                 }
+                if (tp_) {     // DACAN_M3_TP: the helper's positions, then the sub-chunk's halves on both cards (forward_pipe's)
+                    GDev& B = gdev_[(size_t) tp_h_];
+                    GLayer& WB = glb_[(size_t) l];
+                    gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                    gpu_check(cudaMemcpyAsync(B.posq, lm_posq_.data() + (size_t) s0 * NH, (size_t) Ts * NH * sizeof(int),
+                                              cudaMemcpyHostToDevice, B.s), "pos");
+                    gpu_check(cudaMemcpyAsync(B.posk, lm_posk_.data() + (size_t) s0 * NKV, (size_t) Ts * NKV * sizeof(int),
+                                              cudaMemcpyHostToDevice, B.s), "pos");
+                    if (msa_) {
+                        gpu_check(cudaMemcpyAsync(B.posi, lm_posi_.data() + (size_t) s0 * IH, (size_t) Ts * IH * sizeof(int),
+                                                  cudaMemcpyHostToDevice, B.s), "pos");
+                        gpu_check(cudaMemcpyAsync(B.pos1, lm_pos1_.data() + (size_t) s0, (size_t) Ts * sizeof(int),
+                                                  cudaMemcpyHostToDevice, B.s), "pos");
+                    }
+                    gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                    gpu_check(cudaMemcpyAsync(D.xn, xr, (size_t) Ts * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+                    dacan::kernels::rms_norm_weighted(D.xn, W.attn_norm, Ts, E, g.eps, s);
+                    gpu_check(cudaEventRecord(D.evx, s), "event");
+                    gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                    gpu_check(cudaStreamWaitEvent(B.s, D.evx, 0), "event wait");
+                    attn_rows(D, W, D.xn, Ts, np, NH, NKV, IH, false);
+                    attn_rows(B, WB, D.xn, Ts, np, NH, NKV, IH, false);
+                    gpu_check(cudaEventRecord(B.evo, B.s), "event");
+                    gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                    gpu_check(cudaStreamWaitEvent(s, B.evo, 0), "event wait");
+                    dacan::m3::gpu_add_parts(xr, D.o, B.o, nullptr, (int64_t) Ts * E, s);
+                    gpu_check(cudaMemcpyAsync(D.xn, xr, (size_t) Ts * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
+                    dacan::kernels::rms_norm_weighted(D.xn, W.ffn_norm, Ts, E, g.eps, s);
+                    if (L.moe) {
+                        if (!dacan::m3::gpu_router(D.xn, W.rw, W.rb, D.llg, Ts, (int) X, (int) E, (int) KU, g.exp_scale,
+                                                   D.lsel + (size_t) s0 * KU, D.lwt + (size_t) s0 * KU, s))
+                            die("the GPU router takes up to 128 experts, top 8");
+                        dacan::kernels::f32_to_f16_bulk(D.xn, D.lxn + (size_t) s0 * E, (int64_t) Ts * E, s);
+                    }
+                    gpu_check(cudaEventRecord(D.evx, s), "event");
+                    gpu_check(cudaSetDevice(B.id), "cudaSetDevice");
+                    gpu_check(cudaStreamWaitEvent(B.s, D.evx, 0), "event wait");
+                    ffn_rows(D, W, D.xn, Ts, L.ff / 2, D.o2);
+                    ffn_rows(B, WB, D.xn, Ts, L.ff / 2, B.o2);
+                    gpu_check(cudaEventRecord(B.evp, B.s), "event");
+                    gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                    gpu_check(cudaStreamWaitEvent(s, B.evp, 0), "event wait");
+                    dacan::m3::gpu_add_parts(xr, D.o2, B.o2, nullptr, (int64_t) Ts * E, s);
+                    continue;
+                }
                 const bool sparse = msa_ && np + Ts > BS * K;
                 // ---- attention (forward_gpu's, on the sub-chunk's rows of the run)
                 gpu_check(cudaMemcpyAsync(D.xn, xr, (size_t) Ts * E * 4, cudaMemcpyDeviceToDevice, s), "xn");
@@ -1868,16 +3688,21 @@ private:
                     if (!dacan::m3::gpu_kv_store(D.iko, Ts, 1, (int) ID, kv_i, W.ikd, W.iks, np, s)) die("the index keys take 128");
                 }
                 tick(lprof_.keys);
+                const bool mma = att_mma_ && Ts > dacan::m3::split_max_t();
                 if (sparse) {
                     if (!dacan::m3::gpu_index_scores(D.iqo, W.ikd, W.iks, kv_i, D.bsc, Ts, (int) IH, (int) ID, (int) BS, np,
                                                      max_blocks_, 1.0f / std::sqrt((float) ID), s) ||
                         !dacan::m3::gpu_index_topk(D.bsc, D.bsel, Ts, (int) IH, (int) BS, np, max_blocks_, (int) K, s) ||
-                        (!dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.part,
+                        (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K,
+                                                               D.att, Ts, (int) NH, (int) NKV, (int) HD, np, scale, s)) &&
+                         !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, (int) IH, (int) K, D.part,
                                                          D.att, Ts, (int) NH, (int) NKV, (int) HD, np, scale, s) &&
                          !dacan::m3::gpu_sparse_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.bsel, D.att, Ts, (int) NH,
                                                           (int) NKV, (int) IH, (int) K, (int) HD, (int) BS, np, scale, s)))
                         die("the GPU MSA could not run (heads / blocks of 128, up to 4 index heads, top <= 32)");
-                } else if (!dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.part, D.att, Ts,
+                } else if (!(mma && dacan::m3::gpu_attention_mma(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.att, Ts,
+                                                                 (int) NH, (int) NKV, (int) HD, np, scale, s)) &&
+                           !dacan::m3::gpu_attention_split(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, nullptr, 0, 0, D.part, D.att, Ts,
                                                            (int) NH, (int) NKV, (int) HD, np, scale, s) &&
                            !dacan::m3::gpu_attention(D.q, W.kd, W.ks, kv_k, W.vd, W.vs, kv_v, D.att, Ts, (int) NH, (int) NKV,
                                                      (int) HD, np, scale, s)) {
@@ -1907,6 +3732,7 @@ private:
             gpu_check(cudaEventRecord(W.lev[1], s), "event");
             if (L.moe) moe_gpu(D, W, l, T);
             gpu_check(cudaEventRecord(W.lev[2], s), "event");
+            if (ds_active_ && ds_slot(l) >= 0) ds_capture(ds_slot(l), D.lx, T, s);   // DSpark: a layer its context reads
             if (dump) {
                 gpu_check(cudaMemcpyAsync(dump->data() + (size_t) (l * E), D.lx + (size_t) (T - 1) * E, (size_t) E * 4,
                                           cudaMemcpyDeviceToHost, s), "x dump");
@@ -1916,14 +3742,37 @@ private:
         n_past_ += T;
         GDev& D = gdev_[(size_t) cur];
         if (logits && n_run == g.n_layer) {
-            if (&D != &gdev_.back()) die("the head is on the last card, the last layer is not");
-            gpu_check(cudaMemcpyAsync(D.xn, D.lx + (size_t) (T - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, D.s), "x last");
-            dacan::kernels::rms_norm_weighted(D.xn, out_norm_, 1, E, g.eps, D.s);
-            mmvq(out_w_, D.xn, d_logits_, E, g.n_vocab, 1, D.q81, D.s);
+            // the head on the last card (DACAN_M3_TP: x's last row from card 0 over the bridge, after its evx)
+            GDev& H = gdev_.back();
+            if (tp_) {
+                gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                gpu_check(cudaEventRecord(D.evx, D.s), "event");
+                gpu_check(cudaSetDevice(H.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(H.s, D.evx, 0), "event wait");
+            } else if (&D != &H) {
+                die("the head is on the last card, the last layer is not");
+            }
+            gpu_check(cudaMemcpyAsync(H.xn, D.lx + (size_t) (T - 1) * E, (size_t) E * 4, cudaMemcpyDefault, H.s), "x last");
+            dacan::kernels::rms_norm_weighted(H.xn, out_norm_, 1, E, g.eps, H.s);
+            mmvq(out_w_, H.xn, d_logits_, E, g.n_vocab, 1, H.q81, H.s);
             logits->resize((size_t) g.n_vocab);
-            gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) g.n_vocab * 4, cudaMemcpyDeviceToHost, D.s), "logits");
+            gpu_check(cudaMemcpyAsync(logits->data(), d_logits_, (size_t) g.n_vocab * 4, cudaMemcpyDeviceToHost, H.s), "logits");
+            if (tp_) {                                   // DSpark's in-place norm below waits for the head's copy of the row
+                gpu_check(cudaEventRecord(H.evx, H.s), "event");
+                gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
+                gpu_check(cudaStreamWaitEvent(D.s, H.evx, 0), "event wait");
+            }
+            gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
         } else if (logits) {
             logits->assign((size_t) g.n_vocab, 0.0f);
+        }
+        if (ds_active_ && n_run == g.n_layer) {              // DSpark: the final post-norm rows, in place (the head took its row)
+            const int C = std::min(T, kDsCap);
+            float* xr = D.lx + (size_t) (T - C) * E;
+            dacan::kernels::rms_norm_weighted(xr, out_norm_, C, E, g.eps, D.s);
+            ds_capture(kDsFeat - 1, xr, C, D.s);
+            ds_cap_pos_ = n_past_ - C;                   // n_past_ has moved past the run
+            ds_cap_n_ = C;
         }
         for (GDev& Dv : gdev_) {
             gpu_check(cudaSetDevice(Dv.id), "cudaSetDevice");
@@ -1966,34 +3815,55 @@ private:
             if (routes_.empty()) routes_.assign((size_t) (g.n_layer * X), 0);
             for (int64_t e = 0; e < X; ++e) routes_[(size_t) (l * X + e)] += (uint64_t) cnt[(size_t) e];
         }
+        if (!req_cnt_.empty())                              // the request's picks (adapt_cache)
+            for (int64_t e = 0; e < X; ++e) req_cnt_[(size_t) (l * X + e)] += (uint64_t) cnt[(size_t) e];
         gpu_check(cudaMemcpyAsync(D.lrows, lm_rows_h_.data(), np * sizeof(int), cudaMemcpyHostToDevice, s), "rows up");
         gpu_check(cudaMemcpyAsync(D.lrw, lm_rw_h_.data(), np * sizeof(float), cudaMemcpyHostToDevice, s), "row weights up");
         // the experts: the ones cached on this card here; the streamed ones split with the other card when the two are
         // peers over NVLink (every other one: each card's own PCIe link carries its half) - the other card gets the run's
         // x (lxn) and the rows over the bridge, sums its share into its own lx, and this card adds that over the bridge
         GDev* O = lm_peer_ && gdev_.size() == 2 ? &gdev_[(size_t) (&D == &gdev_[0] ? 1 : 0)] : nullptr;
+        // DACAN_M3_TP: a layer's cached experts may sit on the other card (W.cdev) - they run there with its streamed share
+        const bool cached_there = O && W.cdev == O->id;
+        // the streamed ones by the cards' copy rates (lm_init's probe; equal rates: every other one)
+        const double share = O && O->id < 2 && D.id < 2 ? lm_bw_[O->id] / (lm_bw_[D.id] + lm_bw_[O->id]) : 0.0;
+        double acc = 0.0;
         std::vector<int> cached, mine, theirs;
-        int k = 0;
         for (int64_t e = 0; e < X; ++e) {
             if (!cnt[(size_t) e]) continue;
-            if (cache_on_ && cslot_[(size_t) (l * X + e)] >= 0) cached.push_back((int) e);
-            else ((O && (k++ & 1)) ? theirs : mine).push_back((int) e);
+            if (cache_on_ && cslot_[(size_t) (l * X + e)] >= 0) {
+                cached.push_back((int) e);
+                continue;
+            }
+            acc += share;
+            if (O && acc >= 1.0 - 1e-9) {
+                acc -= 1.0;
+                theirs.push_back((int) e);
+            } else {
+                mine.push_back((int) e);
+            }
         }
-        if (O && !theirs.empty()) {
+        const bool other = O && (!theirs.empty() || (cached_there && !cached.empty()));
+        if (other) {
             gpu_check(cudaSetDevice(O->id), "cudaSetDevice");
             gpu_check(cudaStreamWaitEvent(O->s, W.lev[1], 0), "event wait");
             gpu_check(cudaMemcpyAsync(O->lrows, lm_rows_h_.data(), np * sizeof(int), cudaMemcpyHostToDevice, O->s), "rows up");
             gpu_check(cudaMemcpyAsync(O->lrw, lm_rw_h_.data(), np * sizeof(float), cudaMemcpyHostToDevice, O->s), "row weights up");
             gpu_check(cudaMemcpyPeerAsync(O->lxn, O->id, D.lxn, D.id, (size_t) T * E * 2, O->s), "x to the other card");
             gpu_check(cudaMemsetAsync(O->lx, 0, (size_t) T * E * 4, O->s), "partial sum");
+            if (cached_there)
+                for (int e : cached)
+                    expert_gpu(*O, l, e, O->sptr[(size_t) cslot_[(size_t) (l * X + e)]], off[(size_t) e],
+                               cnt[(size_t) e]);
             lm_stream_experts(*O, l, theirs, off, cnt);
             gpu_check(cudaEventRecord(O->ev_ep, O->s), "event");
             gpu_check(cudaSetDevice(D.id), "cudaSetDevice");
         }
-        for (int e : cached)
-            expert_gpu(D, l, e, D.cpool + (size_t) cslot_[(size_t) (l * X + e)] * cache_blob_, off[(size_t) e], cnt[(size_t) e]);
+        if (!cached_there)
+            for (int e : cached)
+                expert_gpu(D, l, e, D.sptr[(size_t) cslot_[(size_t) (l * X + e)]], off[(size_t) e], cnt[(size_t) e]);
         lm_stream_experts(D, l, mine, off, cnt);
-        if (O && !theirs.empty()) {
+        if (other) {
             gpu_check(cudaStreamWaitEvent(s, O->ev_ep, 0), "event wait");
             dacan::kernels::add_inplace(D.lx, O->lx, (int64_t) T * E, s);   // the other card's partial sum, read over NVLink
         }
@@ -2101,14 +3971,19 @@ private:
             if (dec_n_ >= 64) {
                 const Prof& p = dec_;
                 const double ex = p.router + p.gu + p.down + p.comb, nt = (double) g_pool->width();
+                long long swaps = 0;                     // cache_follow's swaps since the last line
+#if defined(DACAN_M3_CUDA)
+                swaps = (long long) (cswaps_ - cswaps_prev_);
+                cswaps_prev_ = cswaps_;
+#endif
                 std::fprintf(stderr, "dacan (minimax_m3): decode %d at %lld: %.2f s, %.1f t/s = waiting for the cards %.2f "
                              "(their attention part %.2f: q/k/v %.2f, keys %.2f, attention %.2f, out %.2f; enqueued in %.2f) + "
-                             "experts %.2f (router %.2f, gate/up %.2f in work %.0f%%, down %.2f in work %.0f%%, sum %.2f; the cards ran %.0f of the picks) + "
-                             "copies %.2f + the rest %.2f\n",
+                             "experts %.2f (router %.2f, gate/up %.2f in work %.0f%%, down %.2f in work %.0f%%, sum %.2f; the cards ran %.0f of the picks, "
+                             "%lld swaps) + copies %.2f + the rest %.2f\n",
                              dec_n_, (long long) n_past_, dec_all_, dec_n_ / dec_all_, p.wait, p.gpu, p.g_qkv, p.g_keys, p.g_att,
                              p.gpu - p.g_qkv - p.g_keys - p.g_att, p.enq, ex, p.router, p.gu,
                              100.0 * p.gu_work / (p.gu * nt + 1e-12), p.down, 100.0 * p.down_work / (p.down * nt + 1e-12),
-                             p.comb, p.cached, p.copy, dec_all_ - p.wait - ex - p.copy);
+                             p.comb, p.cached, swaps, p.copy, dec_all_ - p.wait - ex - p.copy);
                 dec_ = Prof{};
                 dec_all_ = 0.0;
                 dec_n_ = 0;
@@ -2127,12 +4002,200 @@ private:
 
     std::vector<GDev> gdev_;
     std::vector<GLayer> gl_;
+    /// DACAN_M3_TP=1 (26.10.2026, Vadim «давай» on both cards on every layer, «зато в vllm давал»): every layer's
+    /// attention and shared expert / dense MLP split over the two cards by heads and by the feed-forward's rows - x's card
+    /// tp_m_ (the faster host link, measured at the start; gl_) holds x and the first half of the query, K/V and index heads,
+    /// of wq / wk / wv / iq's rows, of wo's columns and of gate / up's rows and down's columns; the helper tp_h_ (glb_) the
+    /// second half, reading x's card's normalised x over NVLink; x's card adds both halves (the helper's read over the
+    /// bridge, 2.6 us an exchange measured).  The K/V of a card's heads on that card; the index keys on both.
+    bool tp_ = false;
+    std::vector<GLayer> glb_;
+    int64_t tp_ih_ = 0;                                  // a card's index heads (half of them, or all when one)
+    // the card holding x (init_gpu: the faster host link - 26.10 .105's slot B card came up on one PCIe lane after a
+    // reboot) and the helper card; the head and DSpark stay on the last card
+    int tp_m_ = 0, tp_h_ = 0;
+    /// the layer-major path: each card's measured host-to-card copy rate (GB/s) - the streamed experts split by it
+    double lm_bw_[2] = {1.0, 1.0};
+    // forward_pipe's handover: [0] the counter a card sets when a layer's normalised x is in pipe_xn_, [1] the one the
+    // host sets when the layer's experts are in pipe_o_ (pinned, mapped); the cards' addresses of them
+    unsigned* pipe_flags_ = nullptr;
+    float *pipe_xn_ = nullptr, *pipe_o_ = nullptr;
+    std::vector<unsigned*> pipe_dflags_;
+    std::vector<float*> pipe_dxn_, pipe_do_;
+    /// 27.10.2026: a decode step's router on the layer's card (gpu_router_rows; DACAN_M3_ROUTER_GPU=0 / dbg 256: the
+    /// CPU's) - its picks and weights [T][K] in mapped memory, handed with x; gpu_picks_: moe() takes them
+    int32_t* pipe_sel_ = nullptr;
+    float* pipe_wt_ = nullptr;
+    std::vector<int*> pipe_dsel_;
+    std::vector<float*> pipe_dwt_;
+    bool router_gpu_ = false;
+    bool gpu_picks_ = false;
+    unsigned pipe_seq_ = 0;
+    bool pipe_ok_ = false;
+    int64_t pipe_rows_ = 0;                              // the rows pipe_xn_ / pipe_o_ hold
     dacan::m3::KvFmt kv_i = dacan::m3::KvFmt::I8;   // MSA's index-key cache (init_gpu: F32 / F16 as K, else int8)
     int64_t max_blocks_ = 0;                          // the context's blocks of idx_block (the score buffer's width)
     void* out_w_ = nullptr;
     float* out_norm_ = nullptr;
     float* d_logits_ = nullptr;
     dacan::kernels::RopeScaling scaling_;
+
+    // ---- DSpark (ds_init): the draft head's weights on card ds_dev_ (the last), its context ring, the pass's buffers
+    static constexpr int kDsLayers = 5, kDsW = 4096, kDsRank = 256, kDsFeat = 5, kDsFF = 12288, kDsCap = 4096;
+    static constexpr int32_t kDsMask = 200058;          // the mask (noise) token of the block's draft slots
+    static constexpr float kDsEps = 1e-6f;
+    static constexpr int kDsTarget[kDsFeat] = {3, 17, 31, 45, 59};   // the last one is the final post-norm state
+    struct DsLayer {
+        void *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr, *wg = nullptr, *wu = nullptr, *wd = nullptr;
+        float *n_in = nullptr, *n_post = nullptr, *qn = nullptr, *kn = nullptr;   // (1 + w): Gemma RMSNorm
+        float *kr = nullptr, *vr = nullptr;              // the context's K / V [kDsW][n_kv][128], a slot per position % kDsW
+    };
+    struct DsTensor {
+        std::string dtype;
+        std::vector<int64_t> shape;
+        uint64_t off = 0, end = 0;
+    };
+    bool ds_on_ = false;
+    int ds_dev_ = -1;
+    std::vector<DsLayer> ds_l_;
+    void *ds_fc_ = nullptr, *ds_w2_ = nullptr;           // fc [E][5E], the Markov head's W2 [vocab][256] (Q8_0)
+    float *ds_hn_ = nullptr, *ds_fn_ = nullptr;          // hidden_norm, the final norm (1 + w)
+    std::vector<uint16_t> ds_w1_;                        // the Markov head's W1 [vocab][256], BF16 on the host
+    uint16_t* ds_w1d_ = nullptr;                         // ... and on the card (the Markov steps)
+    std::vector<float> ds_cw_;                           // the confidence head [E + 256] and its bias
+    float ds_cb_ = 0.0f;
+    int* ds_rpos_ = nullptr;                             // the position each ring slot holds (-1: none)
+    float *ds_x_ = nullptr, *ds_xn_ = nullptr, *ds_o_ = nullptr, *ds_c_ = nullptr, *ds_cat_ = nullptr, *ds_q_ = nullptr;
+    float *ds_att_ = nullptr, *ds_kb_ = nullptr, *ds_vb_ = nullptr, *ds_g_ = nullptr, *ds_u_ = nullptr, *ds_sc_ = nullptr;
+    int *ds_posq_ = nullptr, *ds_posk_ = nullptr, *ds_pos1_ = nullptr;
+    int *ds_tok_ = nullptr, *ds_part_ = nullptr;         // the Markov steps' tokens [anchor, d1 .. d7] and their scratch
+    bool ds_active_ = false;                             // this request drafts with DSpark: capture and commit (serve)
+    uint8_t* ds_q81_ = nullptr;                          // MMVQ's activations for inputs up to 5E wide
+    float* ds_cap_ = nullptr;                            // pinned [kDsFeat][kDsCap][E]: the last forward's target states
+    int64_t ds_cap_pos_ = 0;                             // the position of the captured first row
+    int ds_cap_n_ = 0;                                   // and how many rows
+    int64_t ds_need_from_ = 0;                           // run() commits rows from this position on (ds_prompt_end)
+    std::vector<float> ds_h_;                            // the draft's final hidden states on the host (confidence head)
+    double ds_time_ = 0.0;                               // seconds in the draft's passes and commits
+    double ds_t_pass_ = 0.0, ds_t_markov_ = 0.0, ds_t_commit_ = 0.0;   // ... by part (ds_parts)
+    dacan::kernels::RopeScaling ds_rope_;
+
+    /// The draft's own products (its pass, its commits) in MMVQ's faster multi-column layout, equal to a single column
+    /// only to float rounding - which a draft may be; the verify keeps the exact layout (its window's rows must be a
+    /// single token's bit for bit).  Measured 26.10 18:4x: the pass of 7 rows over 3.1 GB took 14-17 ms (~200 GB/s).
+    struct DsFastMmvq {
+        const bool was = dacan::kernels::native_mmvq_multi_exact();
+        DsFastMmvq() { dacan::kernels::native_mmvq_set_multi_exact(false); }
+        ~DsFastMmvq() { dacan::kernels::native_mmvq_set_multi_exact(was); }
+        DsFastMmvq(const DsFastMmvq&) = delete;
+        DsFastMmvq& operator=(const DsFastMmvq&) = delete;
+    };
+    static float bf16_f(const uint16_t* p, int64_t i) {
+        const uint32_t u = (uint32_t) p[i] << 16;
+        float f;
+        std::memcpy(&f, &u, 4);
+        return f;
+    }
+    /// rows x cols of MXFP8 (E4M3 codes `w`, a power-of-two E8M0 scale per 32 in `sc`) or of BF16 (`b`) as Q8_0 rows
+    static std::vector<uint8_t> ds_q8_rows(const uint8_t* w, const uint8_t* sc, const uint16_t* b, int64_t rows, int64_t cols) {
+        static const std::array<float, 256> e4m3 = [] {
+            std::array<float, 256> t{};
+            for (int v = 0; v < 256; ++v) {
+                const int e = (v >> 3) & 15, m = v & 7;
+                float x = e == 0 ? std::ldexp((float) m, -9) : std::ldexp(1.0f + (float) m / 8.0f, e - 7);
+                if (e == 15 && m == 7) x = 0.0f;         // NaN in E4M3FN: never a weight
+                t[(size_t) v] = (v & 0x80) ? -x : x;
+            }
+            return t;
+        }();
+        std::vector<uint8_t> out((size_t) rows * q8_row(cols));
+        par(rows, [&](int64_t r0, int64_t r1) {
+            std::vector<float> f((size_t) cols);
+            for (int64_t r = r0; r < r1; ++r) {
+                if (b) {
+                    for (int64_t c = 0; c < cols; ++c) f[(size_t) c] = bf16_f(b, r * cols + c);
+                } else {
+                    for (int64_t c = 0; c < cols; ++c) {
+                        const uint8_t s = sc[(size_t) (r * (cols / 32) + c / 32)];
+                        f[(size_t) c] = e4m3[w[(size_t) (r * cols + c)]] * (s == 255 ? 0.0f : std::ldexp(1.0f, (int) s - 127));
+                    }
+                }
+                g_q8_quant(f.data(), out.data() + (size_t) r * q8_row(cols), cols);
+            }
+        });
+        return out;
+    }
+    /// The safetensors header: name -> dtype, shape, data offsets (after the header)
+    static std::map<std::string, DsTensor> ds_header(const std::string& h) {
+        std::map<std::string, DsTensor> out;
+        auto ints = [](const std::string& s) {
+            std::vector<int64_t> v;
+            for (size_t i = 0; i < s.size();) {
+                if (std::isdigit((unsigned char) s[i])) {
+                    size_t j = i;
+                    while (j < s.size() && std::isdigit((unsigned char) s[j])) ++j;
+                    v.push_back(std::stoll(s.substr(i, j - i)));
+                    i = j;
+                } else {
+                    ++i;
+                }
+            }
+            return v;
+        };
+        size_t i = h.find('{');
+        if (i == std::string::npos) return out;
+        ++i;
+        for (;;) {
+            const size_t q0 = h.find('"', i);
+            if (q0 == std::string::npos) break;
+            const size_t q1 = h.find('"', q0 + 1);
+            const size_t b0 = q1 == std::string::npos ? q1 : h.find('{', q1);
+            const size_t b1 = b0 == std::string::npos ? b0 : h.find('}', b0);
+            if (b1 == std::string::npos) break;
+            const std::string key = h.substr(q0 + 1, q1 - q0 - 1), obj = h.substr(b0, b1 - b0 + 1);
+            i = b1 + 1;
+            if (key == "__metadata__") continue;
+            DsTensor t;
+            size_t d = obj.find("\"dtype\"");
+            if (d != std::string::npos) {
+                d = obj.find('"', obj.find(':', d) + 1);
+                t.dtype = obj.substr(d + 1, obj.find('"', d + 1) - d - 1);
+            }
+            const size_t s0 = obj.find('[', obj.find("\"shape\"")), s1 = obj.find(']', s0);
+            if (s0 != std::string::npos && s1 != std::string::npos) t.shape = ints(obj.substr(s0, s1 - s0));
+            const size_t o0 = obj.find('[', obj.find("\"data_offsets\"")), o1 = obj.find(']', o0);
+            if (o0 != std::string::npos && o1 != std::string::npos) {
+                const std::vector<int64_t> o = ints(obj.substr(o0, o1 - o0));
+                if (o.size() == 2) {
+                    t.off = (uint64_t) o[0];
+                    t.end = (uint64_t) o[1];
+                }
+            }
+            out[key] = t;
+        }
+        return out;
+    }
+    /// per-head Gemma RMSNorm (gamma = 1 + w) and the draft's RoPE (rotary 64 of 128, theta 1e7) over `rows` rows
+    void ds_norm_rope(float* x, const float* gamma, int rows, const int* pos, cudaStream_t s) {
+        const int HD = (int) g_.head_dim;
+        if (dacan::kernels::native_norm_rope_usable(HD, 64)) {
+            dacan::kernels::native_qsa_rms_norm_rope(x, HD, gamma, x, rows, HD, 64, kDsEps, ds_rope_, pos, s);
+        } else {
+            dacan::kernels::rms_norm_weighted(x, gamma, rows, HD, kDsEps, s);
+            dacan::kernels::native_rope_apply(x, x, rows, HD, 64, ds_rope_, pos, s);
+        }
+    }
+    /// A target layer's rows into the capture: the forward's last min(T, kDsCap) rows of x, slot j of kDsTarget
+    void ds_capture(int j, const float* x, int T, cudaStream_t s) {
+        const int C = std::min(T, kDsCap);
+        gpu_check(cudaMemcpyAsync(ds_cap_ + (size_t) j * kDsCap * g_.n_embd, x + (size_t) (T - C) * g_.n_embd,
+                                  (size_t) C * g_.n_embd * 4, cudaMemcpyDeviceToHost, s), "dspark capture");
+    }
+    static int ds_slot(int64_t l) {
+        for (int j = 0; j < kDsFeat - 1; ++j)
+            if (kDsTarget[j] == l) return j;
+        return -1;
+    }
 #endif
 
     void forward(const int32_t* ids, int T, std::vector<float>* logits, std::vector<float>* dump) {
@@ -2360,15 +4423,25 @@ private:
         const int64_t E = g.n_embd, F = g.n_ff_exp, X = g.n_expert, K = g.n_used;
         double tp = now_s();
         // router: sigmoid(W x); the top K of sigmoid + bias; weights = the chosen sigmoids renormalised x scale
-        std::vector<float> logit((size_t) (T * X));
+        std::vector<int32_t> sel((size_t) (T * K));
+        std::vector<float> wt((size_t) (T * K));
+        bool on_card_router = false;
+#if defined(DACAN_M3_CUDA)
+        if (gpu_picks_) {                                  // 27.10: the card's router, its picks handed with x
+            std::memcpy(sel.data(), pipe_sel_, (size_t) (T * K) * sizeof(int32_t));
+            std::memcpy(wt.data(), pipe_wt_, (size_t) (T * K) * sizeof(float));
+            on_card_router = true;
+        }
+#endif
+        std::vector<float> logit(on_card_router ? 0 : (size_t) (T * X));
+        if (!on_card_router)
         par((int64_t) T * X, [&](int64_t b, int64_t e) {
             for (int64_t i = b; i < e; ++i) {
                 const int64_t t = i / X, x = i % X;
                 logit[(size_t) i] = dot_f32(L.router + (size_t) (x * E), &xn_[(size_t) (t * E)], E);
             }
         });
-        std::vector<int32_t> sel((size_t) (T * K));
-        std::vector<float> wt((size_t) (T * K));
+        if (!on_card_router)
         par(T, [&](int64_t tb, int64_t te) {               // each token's top K on its own (one thread did all 512)
             std::vector<float> sg((size_t) X), key((size_t) X);
             std::vector<int> order((size_t) X);
@@ -2396,11 +4469,43 @@ private:
             if (routes_.empty()) routes_.assign((size_t) (g.n_layer * X), 0);
             for (int64_t i = 0; i < T * K; ++i) ++routes_[(size_t) (l * X + sel[(size_t) i])];
         }
+        if (T >= kWholeLayerTokens && !req_cnt_.empty())   // a prompt chunk's picks (adapt_cache)
+            for (int64_t i = 0; i < T * K; ++i) ++req_cnt_[(size_t) (l * X + sel[(size_t) i])];
+#if defined(DACAN_M3_CUDA)
+        if (T < kWholeLayerTokens && !dscore_.empty())     // a decode step's picks (cache_follow)
+            for (int64_t i = 0; i < T * K; ++i) dscore_[(size_t) (l * X + sel[(size_t) i])] += 1.0f;
+#endif
+        if (T < kWholeLayerTokens && routes_dec_path_) {   // a decode step's picks, kept across restarts
+            if (routes_dec_.empty()) {
+                routes_dec_.assign((size_t) (g.n_layer * X), 0);
+                if (FILE* f = std::fopen(routes_dec_path_, "rb")) {
+                    if (std::fread(routes_dec_.data(), sizeof(uint64_t), routes_dec_.size(), f) != routes_dec_.size())
+                        std::fill(routes_dec_.begin(), routes_dec_.end(), 0);
+                    std::fclose(f);
+                }
+            }
+            for (int64_t i = 0; i < T * K; ++i) ++routes_dec_[(size_t) (l * X + sel[(size_t) i])];
+        }
+        // DACAN_M3_PICKS_LOG=<file> (26.10.2026, Vadim «может MTP сделать какой-то»): every decode step's picks, a record
+        // per (token, layer): int32 position, int16 layer, int16 x K experts - how much neighbouring tokens' experts
+        // overlap, which decides whether checking several drafted tokens a step pays on the CPU's experts
+        if (T < kWholeLayerTokens && picks_log_) {
+            for (int t = 0; t < T; ++t) {
+                const int32_t pos = (int32_t) (n_past_ + t);
+                const int16_t ll = (int16_t) l;
+                int16_t ex[8] = {0};
+                for (int64_t k = 0; k < K && k < 8; ++k) ex[k] = (int16_t) sel[(size_t) (t * K + k)];
+                std::fwrite(&pos, 4, 1, picks_log_);
+                std::fwrite(&ll, 2, 1, picks_log_);
+                std::fwrite(ex, 2, (size_t) std::min<int64_t>(K, 8), picks_log_);
+            }
+            if (l == g.n_layer - 1) std::fflush(picks_log_);
+        }
         // the picks of experts cached on the card go there first (the hook launches them now, so the card runs them while
         // the CPU does the rest); the CPU leaves them out
         std::vector<char> on_card((size_t) (T * K), 0);
-        if (gpu_hook_ && cache_on_) {
-            std::vector<CachedPick> picks;
+        std::vector<CachedPick> picks;
+        if (gpu_hook_ && cache_on_ && !(dbg_ & 4)) {     // dbg 4: every pick on the CPU (a check of the cards' cache)
             for (int t = 0; t < T; ++t)
                 for (int64_t k = 0; k < K; ++k) {
                     const int e = sel[(size_t) (t * K + k)];
@@ -2409,7 +4514,30 @@ private:
                     picks.push_back({t, slot, e, wt[(size_t) (t * K + k)]});
                     on_card[(size_t) (t * K + k)] = 1;
                 }
+            if (!picks.empty() && !pipe_after_) gpu_hook_(picks);
+        }
+        // forward_pipe: thread 0 launches the cached picks and queues the card's next work (pipe_after_) as the gate/up
+        // starts - the other threads take the expert blocks meanwhile.  27.10.2026: the launcher thread does it beside
+        // the pool (launcher_; DACAN_M3_LAUNCHER=0: thread 0 as before) with its own copies of the picks and the jobs -
+        // forward_pipe waits for it before the head
+        const std::function<void()> host0 = [&] {
+            const double t0 = now_s();
             if (!picks.empty()) gpu_hook_(picks);
+            pipe_after_();
+            prof_.enq += now_s() - t0;
+        };
+        const std::function<void()>* first = pipe_after_ ? &host0 : nullptr;
+        // the launcher on the narrow calls only (a decode step): a wide one (a prompt chunk) has a pool thread on its CPU
+        if (pipe_after_ && launcher_ && !(dbg_ & 64) && g_pool->width() < g_pool->size()) {   // dbg 64: thread 0 as before
+            std::function<void(const std::vector<CachedPick>&)> hook = gpu_hook_;
+            std::function<void()> after = pipe_after_;
+            launcher_->post([this, hook, after, pk = picks] {
+                const double t0 = now_s();
+                if (!pk.empty()) hook(pk);
+                after();
+                enq_ns_.fetch_add((int64_t) ((now_s() - t0) * 1e9), std::memory_order_relaxed);
+            });
+            first = nullptr;
         }
         for (int t = 0; t < T; ++t)
             for (int64_t k = 0; k < K; ++k)
@@ -2451,7 +4579,9 @@ private:
         std::vector<int> busy(used);
         std::stable_sort(busy.begin(), busy.end(),
                          [&](int a, int b) { return etok[(size_t) a].size() > etok[(size_t) b].size(); });
-        constexpr int64_t kRows = 64;
+        // 26.10.2026: smaller blocks for a decode step's 2-3 experts (8 rows / 4 pairs: the threads in work 85-90 % instead
+        // of 70-77 %) took the same time - the CPU's experts are bound by the memory's bandwidth, not by the hand-out
+        constexpr int64_t kRows = 64, kPairs = 32;
         hf_.resize((size_t) np * F);
         const size_t gr = nv_row(E), dr = nv_row(F);
         const int64_t Fh = F / 2, Eh = E / 2;               // the halves (F and E are multiples of 64)
@@ -2482,7 +4612,7 @@ private:
             }
             in_work.fetch_add((int64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ti).count(),
                               std::memory_order_relaxed);
-        });
+        }, first);
         t1 = now_s();
         prof_.gu += t1 - tp;
         prof_.gu_work += in_work.exchange(0) * 1e-9;
@@ -2498,11 +4628,11 @@ private:
         });
         yd_.resize((size_t) np * E);
         const int64_t ph = Eh / 2;                          // row pairs of a half
-        const int64_t nb_d = (ph + kRows / 2 - 1) / (kRows / 2), n_d = (int64_t) busy.size() * nb_d;   // blocks of 32 pairs
+        const int64_t nb_d = (ph + kPairs - 1) / kPairs, n_d = (int64_t) busy.size() * nb_d;   // blocks of kPairs pairs
         par_numa(n_d, n_d, [&](int nd, int64_t i) {
             const auto ti = std::chrono::steady_clock::now();
             const int e = busy[(size_t) (i / nb_d)];
-            const int64_t p0 = nd * ph + (i % nb_d) * (kRows / 2), p1 = std::min((nd + 1) * ph, p0 + kRows / 2);
+            const int64_t p0 = nd * ph + (i % nb_d) * kPairs, p1 = std::min((nd + 1) * ph, p0 + kPairs);
             const uint8_t* d0 = A ? A->d[nd] + ((size_t) e * Eh + (size_t) (2 * p0 - nd * Eh)) * dr
                                   : L.down_exps + ((size_t) e * E + (size_t) (2 * p0)) * dr;
             const size_t cnt = etok[(size_t) e].size();
@@ -2573,12 +4703,46 @@ private:
     std::vector<int32_t> cslot_;
     bool cache_on_ = false;
     size_t cache_blob_ = 0;
+#if defined(DACAN_M3_CUDA)
+    /// cache_follow (27.10.2026): every decode pick's score [layer][expert], decaying; the uploads under way (the slot
+    /// unmapped, its new expert on the card's copy stream); their spare events; the swaps done; a request's first step
+    struct CacheSwap {
+        int dev;                                        // the card's index in gdev_
+        int64_t slot, key;                              // the slot, its new expert (layer * X + expert)
+        cudaEvent_t ev;
+    };
+    std::vector<float> dscore_;
+    double prof_max_ = 0.0;                             // the profile's largest count (follow_score's prior)
+    int64_t kv_cap_ = 0;                                // kv_resize: the positions the cards' K/V arrays hold now
+    const bool kv_lazy_ = [] {
+        const char* v = std::getenv("DACAN_M3_KV_LAZY");
+        return !(v && v[0] == '0');
+    }();
+    const int64_t kv_start_ = [] {
+        const char* v = std::getenv("DACAN_M3_KV_START");
+        return v && std::atoll(v) > 0 ? (int64_t) std::atoll(v) : (int64_t) 32768;
+    }();
+    const bool follow_on_ = [] {                        // DACAN_M3_CACHE_FOLLOW=0: off (the rollback without a build)
+        const char* v = std::getenv("DACAN_M3_CACHE_FOLLOW");
+        return !(v && v[0] == '0');
+    }();
+    std::vector<CacheSwap> cswap_;
+    std::vector<std::vector<cudaEvent_t>> cswap_evs_;   // spare events, per card (an event records only on its own card)
+    int64_t cswaps_ = 0, cswaps_prev_ = 0;
+    bool follow_first_ = false;
+#endif
     /// set by forward_gpu around moe() for a few tokens: a layer's picks of cached experts, handed to its card
     struct CachedPick {
         int t, slot, e;
         float w;
     };
     std::function<void(const std::vector<CachedPick>&)> gpu_hook_;
+    /// forward_pipe's queueing of the cards' work beside the pool (moe() posts it; Launcher), its time
+    std::unique_ptr<Launcher> launcher_;
+    std::atomic<int64_t> enq_ns_{0};
+    /// set by forward_pipe around moe(): the card's next work (this layer's add of the experts, the next layers'
+    /// fronts), queued by thread 0 while the experts run
+    std::function<void()> pipe_after_;
 
     /// the layer-major prompt path (26.10.2026, Vadim «Ищи узкие места почему нет нагрузки», «дожимай движок»): a run
     /// of up to lm_tokens_ prompt tokens goes layer by layer - the attention and the shared expert in sub-chunks of
@@ -2612,6 +4776,28 @@ private:
     } lprof_;
     bool lm_peer_ = false;
     bool lm_borrowed_ = false;
+    /// a chunk's attention on the tensor cores (gpu_attention_mma, 26.10.2026); DACAN_M3_ATT_MMA=0: the FP32 kernels
+    const bool att_mma_ = [] {
+        const char* v = std::getenv("DACAN_M3_ATT_MMA");
+        return !(v && v[0] == '0');
+    }();
+    /// the expert cache following the request (adapt_cache, 26.10.2026, Vadim «может экспертов ... местами поменять»):
+    /// the request's picks [layer][expert] counted while its prompt is read, the profile's counts as the tie-break.
+    /// DACAN_M3_CACHE_ADAPT=1 on (off by default: measured 26.10 16:0x on the Tidehaven answer, the prompt's picks
+    /// predicted the answer's worse than the profile - the cards ran 3278-5167 of 64 tokens' picks instead of
+    /// 4661-5542, decode 15.2 -> 13.7 t/s, and the swap cost 1.3 s before the first token); DACAN_M3_CACHE_ADAPT_MIN_T
+    /// (256): the shortest prompt it adapts to.
+    std::vector<uint64_t> prof_cnt_, req_cnt_;
+    int64_t req_tokens_ = 0;
+    bool adapt_done_ = true;
+    const bool adapt_on_ = [] {
+        const char* v = std::getenv("DACAN_M3_CACHE_ADAPT");
+        return v && v[0] == '1';
+    }();
+    const int64_t adapt_min_t_ = [] {
+        const char* v = std::getenv("DACAN_M3_CACHE_ADAPT_MIN_T");
+        return v && std::atoll(v) > 0 ? (int64_t) std::atoll(v) : (int64_t) 256;
+    }();
     const bool lm_detail_ = [] {
         const char* v = std::getenv("DACAN_M3_LM_PROF");
         return v && v[0] == '1';
@@ -2621,16 +4807,35 @@ public:
     /// DACAN_M3_ROUTES=<file>: the times each layer's experts were chosen, u64 [n_layer][n_expert], rewritten after every
     /// request (26.10.2026: how unevenly the model picks its experts - what a VRAM cache of the busiest ones would hold)
     void save_routes() const {
-        if (!routes_path_ || routes_.empty()) return;
-        if (FILE* f = std::fopen(routes_path_, "wb")) {
-            std::fwrite(routes_.data(), sizeof(uint64_t), routes_.size(), f);
-            std::fclose(f);
+        if (routes_path_ && !routes_.empty())
+            if (FILE* f = std::fopen(routes_path_, "wb")) {
+                std::fwrite(routes_.data(), sizeof(uint64_t), routes_.size(), f);
+                std::fclose(f);
+            }
+        // the decode's own picks, kept across restarts: written beside and renamed over, so a crash mid-write cannot
+        // leave the next start a half file
+        if (routes_dec_path_ && !routes_dec_.empty()) {
+            const std::string tmp = std::string(routes_dec_path_) + ".tmp";
+            if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+                const bool ok = std::fwrite(routes_dec_.data(), sizeof(uint64_t), routes_dec_.size(), f) == routes_dec_.size();
+                if (std::fclose(f) == 0 && ok) std::rename(tmp.c_str(), routes_dec_path_);
+            }
         }
     }
 
 private:
     const char* routes_path_ = std::getenv("DACAN_M3_ROUTES");
+    /// DACAN_M3_ROUTES_DECODE=<file> (26.10.2026): the decode steps' picks [layer][expert] (u64), loaded at the first
+    /// decode step and added to across restarts - the expert cache's profile from the real requests' answers
+    /// (DACAN_M3_CACHE_PROFILE may name the same file).  A profile from one answer covered other topics poorly: the
+    /// Tidehaven profile kept 33.8 % of its own answer's picks on the cards, 12-18 % of a Russian answer's.
+    const char* routes_dec_path_ = std::getenv("DACAN_M3_ROUTES_DECODE");
+    std::vector<uint64_t> routes_dec_;
     std::vector<uint64_t> routes_;
+    FILE* picks_log_ = [] {
+        const char* p = std::getenv("DACAN_M3_PICKS_LOG");
+        return p && *p ? std::fopen(p, "ab") : (FILE*) nullptr;
+    }();
 
     const Model& m_;
     const Geo& g_;
@@ -2658,6 +4863,21 @@ struct Sampling {
     float penalty_repeat = 1.0f, penalty_freq = 0.0f, penalty_present = 0.0f;
     int penalty_last_n = 64;
     uint64_t seed = 0;
+    /// speculative decoding for this request (dacan_tune spec_t / spec_force): the widest window, -1 = the engine's
+    /// default (DACAN_M3_SPEC_T), 0 or 1 = no drafts; spec_force = every proposal's drafts up to the window, without
+    /// the policy (a measurement of the windows' cost and acceptance)
+    int spec_t = -1;
+    bool spec_force = false;
+    int spec_src = 0;                                    // the drafts: 0 DSpark when loaded, else the lookup; 1 the lookup
+    /// dacan_tune dbg (26.10.2026): the earlier way for this request, to time it against the new one on the same process
+    /// and expert cache - bits: 1 decode without the queue a layer ahead (forward_gpu); 2 (27.10) DSpark's passes gated
+    /// by the old yield (0.5 drafts kept a pass) instead of the measured rates; 4 (27.10) no expert from the cards'
+    /// cache - the CPU runs every pick; 8 (27.10) the cache does not follow the answer (cache_follow); 16 the cache
+    /// back to its start (build_cache's slots, no scores) at the request's first decode step; 32 the K/V arrays from the
+    /// least at the request's start (kv_resize: they grow through it - a check of the growth); 64 the cards' work queued by
+    /// the pool's thread 0 as before the launcher thread; 128 the cards' cached picks one at a time (not the layer's batch);
+    /// 256 a decode step's router on the CPU (not on the layer's card)
+    int dbg = 0;
     bool set(const std::string& k, const std::string& v) {
         try {
             if (k == "temperature") temperature = std::stof(v);
@@ -2669,6 +4889,10 @@ struct Sampling {
             else if (k == "penalty_present") penalty_present = std::stof(v);
             else if (k == "penalty_last_n") penalty_last_n = std::stoi(v);
             else if (k == "seed") seed = std::stoull(v);
+            else if (k == "spec_t") spec_t = std::stoi(v);
+            else if (k == "spec_force") spec_force = std::stoi(v) != 0;
+            else if (k == "spec_src") spec_src = std::stoi(v);
+            else if (k == "dbg") dbg = std::stoi(v);
             // pcie_frac / spec_min_p (setup's calibration) mean nothing on this path: accepted, ignored
         } catch (...) {
             return false;
@@ -2796,11 +5020,42 @@ int serve(Engine& eng, const Geo& g, int64_t ctx, int chunk) {
     // About) in the qwen4exp path's names: the version, the context, the K/V cache (F32, all on the cards or in RAM on
     // the CPU path), no experts in VRAM (they stay on the CPU), no drafts, the pool.  26.10.2026: without them the
     // page lost its engine facts when the service moved to MiniMax (Vadim 01:4x «Где мой весь интерфейс то»).
+    // DACAN_M3_SPEC_T=<2..8>: speculative decoding with the suffix lookup's drafts, windows of up to that many tokens
+    // (a request's dacan_tune spec_t overrides it); 0 / unset: off.  DACAN_M3_LOOKUP_MIN: the shortest match that
+    // proposes (3, the drafter's floor)
+    const int spec_default_t = [] {
+        const char* v = std::getenv("DACAN_M3_SPEC_T");
+        return v ? std::clamp(std::atoi(v), 0, Engine::kSpecMaxT) : 0;
+    }();
+    const int lookup_min = [] {
+        const char* v = std::getenv("DACAN_M3_LOOKUP_MIN");
+        return v && std::atoi(v) > 0 ? std::atoi(v) : 3;
+    }();
+    dacan::spec::SuffixDrafter drafter(lookup_min, 32, (size_t) std::max<int64_t>(ctx, 1 << 16));
+    dacan::spec::DraftPolicy policy(Engine::kSpecMaxT);   // the windows' costs and the lookup's acceptance, kept across requests
+    std::vector<float> rows, row;                          // a verify window's logits; one row of them for sample()
+    // DSpark's confidence head calibrated against the verify, by draft slot: what it said and what was kept of the slots
+    // the verify reached (decayed, kept across requests).  Measured 26.10 17:2x on code at t 0.9: it says 0.71 / 0.89 /
+    // 0.82 / 0.66 for slots 1-4 where 0.78 / 0.97 / 0.84 / 0.82 were kept - too timid, so the windows came out short.
+    std::array<double, Engine::kSpecMaxT> cal_said{}, cal_kept{};
+    auto calibrated = [&](int i, float c) {
+        const double k = (cal_kept[(size_t) i] + 8.0) / (cal_said[(size_t) i] + 8.0);   // prior: as said, worth 8 slots
+        return std::clamp((double) c * k, 0.0, 0.995);
+    };
+#if defined(DACAN_M3_CUDA)
+    const bool ds_loaded = eng.ds_ready();
+#else
+    const bool ds_loaded = false;
+#endif
+    const bool spec_on = spec_default_t > 1 && eng.on_gpu();
+    // the web page's About (app.js): spec / mtp_max = the window with DSpark's drafts, lookup = the suffix drafts
     std::printf("INFO arch=minimax_m3 layers=%lld experts=%lld context=%lld kv=%s kv_resident=0 expert_slots=0 "
-                "expert_cache_mib=0 spec=0 mtp_max=0 lookup=0 vram_free_mib=%lld cvec=0 pool_workers=%d chunk=%d "
+                "expert_cache_mib=0 spec=%d mtp_max=%d lookup=%d vram_free_mib=%lld cvec=0 pool_workers=%d chunk=%d "
                 "experts_on=cpu msa=%d engine=" DACAN_VERSION "\n",
                 (long long) g.n_layer, (long long) g.n_expert, (long long) ctx, eng.kv_name().c_str(),
-                (long long) eng.vram_free_mib(), g_pool ? g_pool->size() : 1, chunk, eng.msa() ? 1 : 0);
+                spec_on && ds_loaded ? spec_default_t : 0, spec_on && ds_loaded ? spec_default_t : 0,
+                spec_on && !ds_loaded ? 1 : 0, (long long) eng.vram_free_mib(), g_pool ? g_pool->size() : 1, chunk,
+                eng.msa() ? 1 : 0);
     std::printf("READY %lld stop\n", (long long) ctx);
     std::fflush(stdout);
     std::vector<int32_t> session;                     // the tokens whose K/V the engine holds, positions 0 ..
@@ -2866,6 +5121,19 @@ int serve(Engine& eng, const Geo& g, int64_t ctx, int chunk) {
         while (keep < session.size() && keep + 1 < ids.size() && session[keep] == ids[keep]) ++keep;
         session.resize(keep);
         eng.reset((int64_t) keep);
+        // the request's drafts (see the decode loop below): decided before its prompt - DSpark's context ring is filled
+        // while the prompt is read, and only for a request that drafts with it
+        const int spec_t = std::min(Engine::kSpecMaxT, s.spec_t >= 0 ? s.spec_t : spec_default_t);
+        const bool spec = spec_t > 1 && eng.on_gpu();
+        const bool use_ds = spec && ds_loaded && s.spec_src != 1;
+        eng.dbg_ = s.dbg;
+#if defined(DACAN_M3_CUDA)
+        eng.begin_request();                         // the expert cache will follow this prompt's picks (adapt_cache)
+        eng.kv_fit((int64_t) ids.size());              // the K/V arrays to this request's size (kv_resize, 27.10)
+        eng.ds_set_active(use_ds);                     // DSpark: capture and commit the target's states for this one
+        if (keep == 0) eng.ds_forget();                // DSpark: a new text - the context ring's positions are another's
+        eng.ds_prompt_end((int64_t) ids.size());       // DSpark: the prompt's rows its window can see at the end
+#endif
         if (keep) std::printf("RESUME %zu\n", keep);
         const double t0 = now_s();
         const char* finish = "length";
@@ -2885,14 +5153,94 @@ int serve(Engine& eng, const Geo& g, int64_t ctx, int chunk) {
                 break;
             }
         }
+#if defined(DACAN_M3_CUDA)
+        eng.ds_prompt_end(0);                          // the answer's tokens: every row into the ring
+        const double ds_t0 = eng.ds_seconds();
+        double dp0 = 0.0, dm0 = 0.0, dc0 = 0.0;
+        eng.ds_parts(dp0, dm0, dc0);
+#endif
         eng.req_total = 0;
         const double prompt_ms = (now_s() - t0) * 1e3;
         const double t1 = now_s();
         long long gen = 0;
         std::mt19937_64 rng(s.seed ? s.seed : (uint64_t) std::chrono::steady_clock::now().time_since_epoch().count());
+        // Speculative decoding (26.10.2026, Vadim «может MTP сделать какой-то»): a window = the token just sampled and
+        // the drafts after it, run in one forward (Engine::verify).  The drafts: DSpark's (the model's own draft head,
+        // 7 tokens a pass, each with its acceptance estimate) when it is loaded, else the suffix lookup's (the tokens
+        // that followed the last earlier occurrence of the text's end).  Every row is sampled by the same sample()
+        // with the same rng, in order, as the plain loop samples; a draft is kept when it IS the token sampled for its
+        // row (a point-mass draft: kept with probability p(draft), else a token of p without it), so the output is the
+        // plain loop's token for token, for the same logits and seed (measured 26.10: the verify window's logits are
+        // bitwise a single token's).  The window: DSpark's - the most expected tokens per measured round time from its
+        // calibrated confidence head; the lookup's - the policy's by match length; spec_force takes every draft.
+        // DSpark's pass costs 16-19 ms a round (26.10 17:4x), paid for nothing when the window comes out empty.  26.10
+        // 22:0x (Vadim «да» on drafts by default): two empty windows in a row skipped 2, 4 .. 32 rounds and the first
+        // used window reset that - chat at t 0.9 still ran 97 passes in 495 rounds, 77 of them empty, and lost 5 %
+        // (19.84 -> 18.82 t/s) while editing gained 29 %.  Now the request's yield - the drafts kept a pass, averaged
+        // over the passes (1/8 the newest) from 1.0 - decides: under 0.5 (a kept draft saves a ~50 ms step for ~22 ms
+        // of verify, a pass costs ~18 ms) the next rounds run without a pass, 2, 4 .. 128 of them, doubling while the
+        // yield stays low; at 0.5 and over the skip halves back.  One kept draft does not undo a long run of empty passes.
+        // 27.10.2026 (Vadim «пробуй выжать еще скорость тогда из того что есть»): the 0.5 was a guess, and on the cards'
+        // split (DACAN_M3_TP) it let a losing run go on - his chat 26.10 23:4x, 840 tokens at 17.1 t/s: 65 % of the
+        // drafts kept, 0.85 a pass, so the passes never stopped, while a round with a pass took 73.6 ms (window 1), 102
+        // (2: 1.58 tokens), 125 (3: 2.38) against ~45 ms a plain token - 9.5 s of the 57 lost.  Now the gate compares
+        // measured rates: the passes' rounds (tokens out and their time with the pass, averaged 1/8 the newest) against
+        // a plain token's time (the rounds without a pass, and a pass's empty window less the pass); the passes run
+        // while their rounds come out at least as fast, else 2, 4 .. 128 rounds go without one.  The window after a pass
+        // is priced by the verify's time alone (the policy observes the round less the pass): the pass is paid by then.
+        // dbg 2: the old yield gate, for an A/B on one process.
+        long long offered = 0, accepted = 0, rounds = 0, wrounds = 0, skipped = 0;
+        int ds_skip = 0, ds_backoff = 2;
+        double ds_yield = 1.0;
+        constexpr double kDsBreakEven = 0.5;
+        const bool ds_old_gate = (s.dbg & 2) != 0;
+        double plain_ms = 0.0;                             // a token without a pass (EMA, 1/8 the newest); 0 = none yet
+        double ds_tok = 0.0, ds_ms = 0.0;                  // the passes' rounds: tokens out, ms with the pass (EMA)
+        bool ds_seen = false;
+        auto plain_seen = [&](double ms) { plain_ms = plain_ms > 0.0 ? 0.875 * plain_ms + 0.125 * ms : ms; };
+        // 27.10.2026 05:2x: on the rate gate the skips stop at 64 rounds (the old gate's 128 let one bad start shut an edit's
+        // drafts for its whole answer: 11 passes in 759 rounds at 89 % of them kept)
+        const int ds_backoff_max = ds_old_gate ? 128 : 64;
+        int ds_passes = 0;                                 // the passes' rounds of the request (the rate gate waits for 6)
+        auto ds_gate = [&](bool skip) {
+            if (skip) {
+                ds_skip = ds_backoff;
+                ds_backoff = std::min(2 * ds_backoff, ds_backoff_max);
+            } else {
+                ds_backoff = std::max(2, ds_backoff / 2);
+            }
+        };
+        auto ds_after_pass = [&](int kept) {               // the old gate (dbg 2)
+            if (!ds_old_gate) return;
+            ds_yield = 0.875 * ds_yield + 0.125 * (double) kept;
+            ds_gate(ds_yield < kDsBreakEven);
+        };
+        auto ds_after_round = [&](int tokens, double ms) {   // a round with a pass: its tokens out and its whole time
+            if (ds_old_gate) return;
+            if (!ds_seen) {
+                ds_tok = (double) tokens;
+                ds_ms = ms;
+                ds_seen = true;
+            } else {
+                ds_tok = 0.875 * ds_tok + 0.125 * (double) tokens;
+                ds_ms = 0.875 * ds_ms + 0.125 * ms;
+            }
+            // before a plain token is timed: the policy's window of 1 (priced on verifies alone), once it has one.  Shut
+            // only past 6 passes of the request and 5 % slower than plain tokens (a few short windows at the start of an
+            // answer whose prompt was kept whole are no verdict)
+            const double p = plain_ms > 0.0 ? plain_ms : policy.cost_ms(1);
+            ++ds_passes;
+            ds_gate(p > 2.0 && ds_passes >= 6 && ds_tok * p * 1.05 < ds_ms);
+        };
+        std::array<double, Engine::kSpecMaxT + 1> w_n{}, w_s{}, w_acc{};   // rounds, seconds, drafts kept by window
+        std::array<double, Engine::kSpecMaxT> c_pred{}, c_hit{}, c_seen{};   // DSpark's confidence by draft slot vs the verify
+        if (spec) {
+            drafter.reset();
+            drafter.append(ids.data(), ids.size());
+        }
         if (std::strcmp(finish, "cancel") != 0) {
+            int32_t next = sample(logits, s, session, rng);
             for (;;) {
-                const int32_t next = sample(logits, s, session, rng);
                 std::printf("T %d\n", next);
                 std::fflush(stdout);
                 ++gen;
@@ -2905,14 +5253,165 @@ int serve(Engine& eng, const Geo& g, int64_t ctx, int chunk) {
                     finish = "cancel";
                     break;
                 }
-                eng.run({next}, logits, nullptr);
+                if (!spec) {
+                    eng.run({next}, logits, nullptr);
+                    session.push_back(next);
+                    next = sample(logits, s, session, rng);
+                    continue;
+                }
+#if defined(DACAN_M3_CUDA)
+                const double r0 = now_s();
+                drafter.append(next);
+                if (use_ds && ds_skip > 0) {                  // DSpark's drafts unused lately: a round without one
+                    --ds_skip;
+                    ++skipped;
+                    eng.run({next}, logits, nullptr);
+                    session.push_back(next);
+                    next = sample(logits, s, session, rng);
+                    plain_seen((now_s() - r0) * 1e3);
+                    continue;
+                }
+                int32_t d[Engine::kSpecMaxT];
+                float conf[Engine::kSpecMaxT];
+                int k = 0, match = 0, use = 0;
+                double pass_ms = 0.0;                         // DSpark's pass of this round
+                if (use_ds) {
+                    k = std::min(eng.ds_draft(next, d, conf), spec_t - 1);
+                    pass_ms = (now_s() - r0) * 1e3;
+                    if (s.spec_force) {
+                        use = k;
+                    } else {                                  // the most expected tokens per measured round time
+                        double surv = 1.0, e = 1.0, best = 1.0 / policy.cost_ms(1);
+                        for (int n = 1; n <= k; ++n) {
+                            surv *= calibrated(n - 1, conf[n - 1]);
+                            e += surv;
+                            const double r = e / policy.cost_ms(n + 1);
+                            if (r > best) {
+                                best = r;
+                                use = n;
+                            }
+                        }
+                        if (use == 0) ds_after_pass(0);     // an empty window; a used one's after its verify
+                    }
+                } else {
+                    k = drafter.propose(spec_t - 1, d);
+                    match = drafter.last_match();
+                    use = k <= 0 ? 0 : s.spec_force ? k : policy.choose(1, k, match).t - 1;
+                }
+                use = (int) std::min<long long>(use, max_new - gen);
+                ++rounds;
+                if (use <= 0) {
+                    eng.run({next}, logits, nullptr);
+                    session.push_back(next);
+                    next = sample(logits, s, session, rng);
+                    const double sec = now_s() - r0;
+                    policy.observe(false, 1, 0, 0, sec * 1e3 - pass_ms);
+                    if (use_ds) {
+                        plain_seen(sec * 1e3 - pass_ms);
+                        if (!s.spec_force) ds_after_round(1, sec * 1e3);
+                    }
+                    w_n[1] += 1;
+                    w_s[1] += sec;
+                    continue;
+                }
+                ++wrounds;
+                std::vector<int32_t> win((size_t) use + 1);
+                win[0] = next;
+                std::copy(d, d + use, win.begin() + 1);
+                eng.verify(win, rows);
                 session.push_back(next);
+                const size_t V = (size_t) g.n_vocab;
+                int acc = 0;
+                bool done = false;
+                int32_t x = 0;
+                for (int i = 0;; ++i) {
+                    row.assign(rows.begin() + (long) (i * V), rows.begin() + (long) ((i + 1) * V));
+                    x = sample(row, s, session, rng);
+                    if (i >= use || x != win[(size_t) i + 1]) break;   // the bonus token, or the first draft rejected
+                    ++acc;                                              // the draft is the token: out, its K/V kept
+                    std::printf("T %d\n", x);
+                    std::fflush(stdout);
+                    ++gen;
+                    drafter.append(x);
+                    session.push_back(x);
+                    if (x == g.eos) {
+                        finish = "stop";
+                        done = true;
+                    } else if (gen >= max_new) {
+                        done = true;
+                    } else if (stop_req.load()) {
+                        finish = "cancel";
+                        done = true;
+                    }
+                    if (done) break;
+                }
+                eng.reset((int64_t) session.size());                 // the rejected drafts' K/V dropped
+                if (use_ds) {
+                    if (!s.spec_force) ds_after_pass(acc);
+                    eng.ds_commit(0, acc + 1);                        // the kept rows' states into the draft's context
+                    for (int i = 0; i <= acc && i < use; ++i) {       // each reached slot: its estimate, and was it kept
+                        c_pred[(size_t) i] += conf[i];
+                        c_hit[(size_t) i] += i < acc ? 1.0 : 0.0;
+                        c_seen[(size_t) i] += 1.0;
+                        cal_said[(size_t) i] = 0.995 * cal_said[(size_t) i] + conf[i];
+                        cal_kept[(size_t) i] = 0.995 * cal_kept[(size_t) i] + (i < acc ? 1.0 : 0.0);
+                    }
+                }
+                offered += use;
+                accepted += acc;
+                const double sec = now_s() - r0;
+                policy.observe(!use_ds, use + 1, acc, match, sec * 1e3 - pass_ms);
+                if (use_ds && !s.spec_force) ds_after_round(acc + 1, sec * 1e3);
+                w_n[(size_t) use + 1] += 1;
+                w_s[(size_t) use + 1] += sec;
+                w_acc[(size_t) use + 1] += acc;
+                if (done) break;
+                next = x;
+#endif
             }
         }
-        std::printf("DONE %lld %zu %.1f %.1f %s 0 0 %zu\n", gen, ids.size(), prompt_ms, (now_s() - t1) * 1e3, finish, keep);
+        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu\n", gen, ids.size(), prompt_ms, (now_s() - t1) * 1e3, finish,
+                    accepted, offered, keep);
         std::fflush(stdout);
         std::fprintf(stderr, "dacan (minimax_m3): request: prompt %zu (kept %zu) in %.1f s, %lld generated in %.1f s, %s\n",
                      ids.size(), keep, prompt_ms / 1e3, gen, now_s() - t1, finish);
+        if (spec) {
+            std::string per;
+            for (int t = 1; t <= Engine::kSpecMaxT; ++t)
+                if (w_n[(size_t) t] > 0) {
+                    char b[96];
+                    std::snprintf(b, sizeof b, "%s%d: %.0f x %.1f ms, %.2f kept", per.empty() ? "" : "; ", t, w_n[(size_t) t],
+                                  1e3 * w_s[(size_t) t] / w_n[(size_t) t], w_acc[(size_t) t] / w_n[(size_t) t]);
+                    per += b;
+                }
+            std::fprintf(stderr, "dacan (minimax_m3): drafts (%s, window up to %d%s): %lld rounds (+%lld without a draft pass), "
+                         "%lld with drafts, %lld drafts offered, %lld kept (%.0f%%), %.2f tokens a round; windows (tokens: rounds "
+                         "x time, kept) %s; the passes' gate%s: a plain token %.1f ms, the passes' rounds %.1f ms a token\n",
+                         use_ds ? "DSpark" : "suffix lookup", spec_t, s.spec_force ? ", forced" : "", rounds, skipped, wrounds,
+                         offered, accepted, 100.0 * (double) accepted / (double) std::max(1LL, offered),
+                         (double) (gen - 1) / (double) std::max(1LL, rounds + skipped), per.c_str(),
+                         ds_old_gate ? " (dbg 2: the old yield gate)" : "", plain_ms, ds_tok > 0.0 ? ds_ms / ds_tok : 0.0);
+#if defined(DACAN_M3_CUDA)
+            if (use_ds) {                                // the confidence head against the verify, slot by slot
+                std::string cal;
+                for (int i = 0; i < Engine::kSpecMaxT; ++i)
+                    if (c_seen[(size_t) i] > 0) {
+                        char b[80];
+                        std::snprintf(b, sizeof b, "%s%d: %.0f reached, said %.2f, kept %.2f", cal.empty() ? "" : "; ", i + 1,
+                                      c_seen[(size_t) i], c_pred[(size_t) i] / c_seen[(size_t) i],
+                                      c_hit[(size_t) i] / c_seen[(size_t) i]);
+                        cal += b;
+                    }
+                double dp = 0.0, dm = 0.0, dc = 0.0;
+                eng.ds_parts(dp, dm, dc);
+                const double rn = (double) std::max(1LL, rounds);
+                std::fprintf(stderr, "dacan (minimax_m3): DSpark: %.1f s in its passes and commits (%.1f ms a round: layers "
+                             "and head %.1f, Markov steps %.1f, commits %.1f); by draft slot %s\n", eng.ds_seconds() - ds_t0,
+                             1e3 * (eng.ds_seconds() - ds_t0) / rn, 1e3 * (dp - dp0) / rn, 1e3 * (dm - dm0) / rn,
+                             1e3 * (dc - dc0) / rn, cal.c_str());
+            }
+#endif
+        }
         eng.save_routes();
     }
     return 0;
@@ -3018,10 +5517,13 @@ int dacan::m3::run(int argc, char** argv) {
 #endif
 #if defined(DACAN_M3_CUDA)
     if (!cpu_only && !eng.init_gpu()) std::fprintf(stderr, "dacan (minimax_m3): no CUDA card - the CPU path\n");
+    if (layers == 0) eng.ds_init();                      // DSpark's draft head (DACAN_M3_DSPARK), before the expert cache
 #else
     (void) cpu_only;
 #endif
     if (layers == 0) eng.build_arena();                  // the experts in their NUMA nodes' memory (--layers: none read)
+    if (const char* bv = std::getenv("DACAN_M3_BENCH_EXPERTS"))   // the decode's expert work timed (bench_experts)
+        if (layers == 0) eng.bench_experts(std::atoi(bv));
     if (layers == 0) eng.build_cache();                  // the busiest experts on the cards (DACAN_M3_CACHE_PROFILE)
     eng.lm_init();                                       // the layer-major prompt path (DACAN_M3_LM=1)
     if (serve_mode) return serve(eng, g, eng.context(), chunk);   // the context the cards hold (READY, INFO)

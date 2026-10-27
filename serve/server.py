@@ -1006,6 +1006,27 @@ class DacanEngine:
             ac = tune.get("aux_cpus")
             if isinstance(ac, bool) or (isinstance(ac, (int, float)) and ac in (0, 1)):
                 keys += f" aux_cpus={int(ac)}"
+            # the minimax_m3 path's drafts for this request (26.10.2026): spec_t = the widest verify window (0/1 = none),
+            # spec_force = 1 verifies every proposal's drafts without the policy (a measurement of the windows)
+            st = tune.get("spec_t")
+            if isinstance(st, int) and not isinstance(st, bool) and 0 <= st <= 8:
+                keys += f" spec_t={st}"
+            sf = tune.get("spec_force")
+            if isinstance(sf, bool) or (isinstance(sf, int) and sf in (0, 1)):
+                keys += f" spec_force={int(sf)}"
+            # spec_src: 0 = DSpark's drafts when the engine has the draft head, else the lookup's; 1 = the lookup's
+            ss = tune.get("spec_src")
+            if isinstance(ss, int) and not isinstance(ss, bool) and ss in (0, 1):
+                keys += f" spec_src={ss}"
+            # dbg: the earlier way of the minimax_m3 path for this request, to time it against the new one in the same
+            # engine and expert cache - bits: 1 decode without the queue a layer ahead, 2 (27.10) DSpark's old yield
+            # gate, 4 (27.10) no expert from the cards' cache, 8 the cache does not follow the answer, 16 the cache back to
+            # its start at the first decode step, 32 the K/V arrays from the least (they grow through the request), 64 the
+            # cards' work queued by the pool's thread 0 as before the launcher thread, 128 the cached picks one at a time
+            # (not a layer's batch), 256 the CPU's router (not the card's)
+            db = tune.get("dbg")
+            if isinstance(db, int) and not isinstance(db, bool) and 0 <= db <= 511:
+                keys += f" dbg={db}"
         # "dacan_checkpoint": false - a one-shot call (a classification, a probe) whose turn no later request
         # extends: no conversation checkpoint for it (#830).  It still reuses a cached prefix.  Absent = as before.
         if sampling.get("dacan_checkpoint") is False:

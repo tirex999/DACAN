@@ -52,10 +52,18 @@ class ChatTemplate:
         env.globals["raise_exception"] = raise_exception
         self.source = Path(path).read_text(encoding="utf-8")
         self.template = env.from_string(self.source)
+        # 26.10.2026: the server hands a template its tools flat ({"name", "description", "parameters"} - the Qwen
+        # templates' shape); MiniMax-M3.1's reads tool.function (the OpenAI shape) and every request with tools failed
+        # in it (400 «Object of type Undefined is not JSON serializable»: the agents' calls 26.10 17:0x, when they fell
+        # back to the local service).  A template that reads tool.function gets them wrapped back.
+        self.nested_tools = "tool.function" in self.source
         self.caps = self._detect_caps()
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
+        if tools and self.nested_tools:
+            tools = [t if isinstance(t, dict) and isinstance(t.get("function"), dict) else {"type": "function", "function": t}
+                     for t in tools]
         # Do not use completed empty assistant turns as examples for the next reply. Keep the final message.
         # (#843.  DACAN_KEEP_EMPTY_TURNS=1 renders them as before.)
         messages = [m for i, m in enumerate(messages)
