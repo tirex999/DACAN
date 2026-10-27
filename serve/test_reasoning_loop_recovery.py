@@ -1,7 +1,7 @@
 """CPU-only regression for opt-in reasoning recovery: python -m unittest serve.test_reasoning_loop_recovery."""
 import threading
 import unittest
-from serve.server import (Service, ByteTokenizer, MockEngine, HIGH_EFFORT,
+from serve.server import (Service, ByteTokenizer, MockEngine, HIGH_EFFORT, REASONING_WRAP_UP,
                           reasoning_repeat_coverage, focused_recovery_prompt)
 
 
@@ -160,14 +160,26 @@ class ReasoningLoopRecovery(unittest.TestCase):
         self.assertEqual(len(engine.calls), 1)
         self.assertEqual(events[-1][1]['reasoning_recoveries'], 0)
 
-    def test_missing_native_high_hint_skips_recovery(self):
-        engine = RecordingEngine(self.tok, [self.loop])
+    def test_missing_native_high_hint_wraps_up_the_thinking(self):
+        """27.10.2026: with no xhigh sentence to swap (effort high, as the service's other apps send) the loop ran on
+        for 108K tokens.  Now the thinking is closed as the budget closes it, and the model answers at the
+        recovery's temperature and presence penalty; the client's request dict is not changed."""
+        engine = RecordingEngine(self.tok, [self.loop, 'Complete solution.'])
         service = Service(engine, self.tok, None)
         service.reasoning_loop_recovery = True
         ids = self.tok.encode('<|im_start|>user\nTask<|im_end|>\n', parse_special=True)
-        events = list(service.run(ids, True, [], 40000, {}, threading.Event()))
-        self.assertEqual(len(engine.calls), 1)
-        self.assertEqual(events[-1][1]['reasoning_recoveries'], 0)
+        request = {'temperature': .9, 'top_p': .95, 'top_k': 20, 'seed': 9}
+        events = list(service.run(ids, True, [], 40000, request, threading.Event()))
+        self.assertEqual(len(engine.calls), 2)
+        self.assertTrue(self.tok.decode(engine.calls[1][0]).endswith(REASONING_WRAP_UP))
+        self.assertEqual((engine.sampling_calls[1]['temperature'], engine.sampling_calls[1]['presence_penalty']), (1.0, 1.5))
+        self.assertEqual((engine.sampling_calls[1]['top_p'], engine.sampling_calls[1]['top_k']), (.95, 20))
+        self.assertEqual(request, {'temperature': .9, 'top_p': .95, 'top_k': 20, 'seed': 9})
+        self.assertEqual(events[-1][1]['reasoning_recoveries'], 1)
+        self.assertEqual(events[-1][1]['finish'], 'stop')
+        self.assertLess(events[-1][1]['completion_tokens'], 5000)
+        content = ''.join(e.text or '' for kind, e in events if kind == 'event' and e.kind == 'content')
+        self.assertEqual(content, 'Complete solution.')
 
     def test_cancel_during_reasoning_does_not_start_recovery(self):
         engine = RecordingEngine(self.tok, [self.loop, 'Unused'])

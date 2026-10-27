@@ -3769,6 +3769,7 @@ class Service:
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
+        loop_wrap = False               # "recover" with no xhigh sentence to swap: the loop closes the thinking
         raw_ids = []                                    # every generated id (DACAN_DEBUG: dump raw model text)
         emb, self.embeddings.path = getattr(self.embeddings, "path", None), None   # this run's to delete now
         # Only a DONE line replaces engine.last, so a request that died, errored or was disconnected must not have
@@ -3922,6 +3923,13 @@ class Service:
                                             recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
                                             if recover_prompt is not None:
                                                 break
+                                        # 27.10.2026: no xhigh sentence to swap (effort high or lower, or a request
+                                        # with pictures) - a 108K-token loop at effort high ran on with "recover".
+                                        # Close the thinking as the budget does and let it answer, at the
+                                        # recovery's temperature and presence penalty (the wrap-up below).
+                                        wrap = loop_wrap = True
+                                        recovery_count += 1
+                                        break
                                 if budget and parser.state == "reasoning":
                                     thought += 1
                                     # at a clean point: no tag held back, no character split across tokens
@@ -4016,7 +4024,19 @@ class Service:
                         extra = self.tok.encode(text, parse_special=True)
                         if max_new - n - len(extra) < 1:
                             break                       # no room left to answer: "length", as without a budget
-                        if wrap:
+                        if wrap and loop_wrap:
+                            want = (max(1.0, float((sampling or {}).get("temperature") or 0)),
+                                    max(1.5, float((sampling or {}).get("presence_penalty") or 0)))
+                            sampling = {**(sampling or {}), "temperature": want[0], "presence_penalty": want[1]}
+                            with self.status_lock:
+                                st["reasoning_recoveries"] = recovery_count
+                            if trace is not None:
+                                trace["reasoning_recoveries"] = recovery_count
+                                trace["reasoning_repeat_coverage"] = round(repeat_coverage, 3)
+                            print(f"[dacan] repeated reasoning detected at {n} tokens (coverage={repeat_coverage:.3f}) "
+                                  "and no xhigh instruction to swap: wrapping up the thinking at temperature "
+                                  f"{want[0]:g}, presence penalty {want[1]:g} (reasoning_loop_recovery)", flush=True)
+                        elif wrap:
                             print(f"[dacan] thinking budget reached ({thought} tokens): wrapping up the thinking",
                                   flush=True)
                         for t in extra:
