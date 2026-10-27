@@ -20,7 +20,7 @@
 
 | конфиг | модель | запуск |
 |---|---|---|
-| `/root/dacan2s/dacan2_flash_odin.json` | Qwen3.8-Flash-Next NVFP4 + Q8, контекст 524288 | **по умолчанию с 27.10** |
+| `/root/dacan2s/dacan2_flash_odin.json` | Qwen3.8-Flash-Next NVFP4 + Q8, контекст 1048576 с YaRN×4 ([FLASH_1M](FLASH_1M.ru.md)) | **по умолчанию с 27.10** |
 | `/root/dacan2s/dacan_m31.json` | MiniMax-M3.1-Flash, контекст 262144 | по слову |
 
 Конфиг выбирает строка `--config` в `/etc/systemd/system/dacan.service.d/dacan2.conf`. После правки:

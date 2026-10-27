@@ -135,15 +135,24 @@ Measured on 27.10.2026 on the .105 node: 2× RTX 2080 Ti 22 GB with NVLink, 2× 
 
 | model on this engine | chat | code | prompt reading |
 |---|---|---|---|
-| Qwen3.8-Flash-Next NVFP4 + Q8 (512 tokens) | **90.9 tok/s** | **89.6-89.8 tok/s** | — |
+| Qwen3.8-Flash-Next NVFP4 + Q8, 512K (512 tokens) | **90.9 tok/s** | **89.6-89.8 tok/s** | — |
+| Qwen3.8-Flash-Next NVFP4 + Q8, **1M with YaRN×4** (512 tokens) | **75.4-76.1 tok/s** | **87.0-87.5 tok/s** | **748 tok/s** (939,536 tokens) |
 | MiniMax-M3.1-Flash (768 tokens, DSpark drafts) | **24.4-25.4 tok/s** (was 21.5) | **22.1-23.7 tok/s** (was ~21) | **378-382 tok/s** (6161 tokens) |
 
-MiniMax is too slow for work, so since 27.10 the service runs Flash 3.8. Flash holds a 512K context in ~150 GiB of RAM
-(the container has 180); MiniMax needs ~240 GiB.
+MiniMax is too slow for work, so since 27.10 the service runs Flash 3.8. MiniMax needs ~240 GiB of RAM.
+
+Since 27.10 Flash holds a **1,048,576-token context** with YaRN×4. The needle test at 939,536 tokens: 5 of 5 (4 of 5
+without YaRN). A million tokens are read in 21 minutes, the next question on the same text in ~25 s. The price of YaRN:
+chat 90.6 → 76 tok/s, because the draft head was trained without the stretch. The K/V of 1M is 5.16 GiB of pinned
+RAM. The container has 180 GiB.
+
+The server now has a reasoning-loop guard: a loop is closed and the model answers. Details:
+[docs/FLASH_1M.md](docs/FLASH_1M.md).
 
 ## Documents
 
 [docs/](docs/): [MINIMAX_M3](docs/MINIMAX_M3.md) (one engine, MiniMax-M3.1, measurements),
+[FLASH_1M](docs/FLASH_1M.md) (a 1M context, needles, YaRN, the loop guard),
 [DETAILS](docs/DETAILS.md) (flags, API, images, how the engine works),
 [MULTI_GPU](docs/MULTI_GPU.md) and [SECOND_GPU](docs/SECOND_GPU.md) (two cards), [BATCHING](docs/BATCHING.md)
 (several requests at once), [UNSLOTH_Q4](docs/UNSLOTH_Q4.md), [MCP_SERVER](docs/MCP_SERVER.md) (DACAN as a tool for AI

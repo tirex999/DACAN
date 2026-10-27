@@ -21,7 +21,7 @@ The service on the .105 node (CT 200, port 8000) runs the engine `/root/dacan2s/
 
 | config | model | runs |
 |---|---|---|
-| `/root/dacan2s/dacan2_flash_odin.json` | Qwen3.8-Flash-Next NVFP4 + Q8, context 524288 | **the default since 27.10** |
+| `/root/dacan2s/dacan2_flash_odin.json` | Qwen3.8-Flash-Next NVFP4 + Q8, context 1048576 with YaRN×4 ([FLASH_1M](FLASH_1M.md)) | **the default since 27.10** |
 | `/root/dacan2s/dacan_m31.json` | MiniMax-M3.1-Flash, context 262144 | on request |
 
 The `--config` line in `/etc/systemd/system/dacan.service.d/dacan2.conf` picks the config. After an edit:
