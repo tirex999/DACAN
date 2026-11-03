@@ -1610,8 +1610,18 @@ class DacanEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         bias_api.validate_request(sampling or {}, self, None)
         if getattr(self, "batch", 0):
-            yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
-            return
+            waits = 0
+            while True:
+                try:
+                    yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
+                    return
+                except ValueError as e:
+                    # the engine refused the admission (no free slot its own way): wait for a slot and try again
+                    # instead of failing the request with 400 - the caller waits for its turn, it does not give up
+                    if "no such free slot" not in str(e) or waits > SLOT_WAITS_MAX:
+                        raise
+                    waits += 1
+                    time.sleep(0.5)
         self.progress, self.progress_ms, self.reused = None, 0, 0
         self.prefill_tok_s_mean = None
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
@@ -2349,6 +2359,7 @@ def engine_args(cfg: dict) -> list[str]:
     return learned_profile_args(cfg, args)
 
 
+SLOT_WAITS_MAX = 40   # how many times a request may be refused a batch slot before it gives up
 PARALLEL_MAX = 8      # the engine's batch window holds at most 8 rows (kVerifyMaxT); --batch-mtp waves more through it
 
 

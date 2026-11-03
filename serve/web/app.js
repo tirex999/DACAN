@@ -321,6 +321,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     detail = t("last: {n} tokens", {n: last.output_tokens}) + (last.decode_tok_s ? t(" at {x} tok/s", {x: fmt(last.decode_tok_s, 1)}) : "");
   }
   $("state-label").textContent = label;
+  if (live.parallel > 1) {
+    const busy = (live.slots || []).filter((s) => s.state !== "idle").length;
+    const concurrency = t("Requests: {n} · busy slots: {a}/{b}", {n: live.running || 0, a: busy, b: live.parallel});
+    detail = detail ? `${detail} · ${concurrency}` : concurrency;
+  }
   $("state-detail").textContent = detail;
   $("state-bar").style.width = `${pct}%`;
 
@@ -330,7 +335,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const lastDec = (requests || []).find((r) => r.decode_tok_s != null);
   const speed = live.state === "generating" ? live.tok_s : lastDec ? lastDec.decode_tok_s : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), t("t/s"),
-            live.state === "generating" ? t("Decode now")
+            live.state === "generating" ? t(live.parallel > 1 ? "Decode now · total" : "Decode now")
             : lastDec ? t("Decode last answer · {n} tokens", {n: lastDec.output_tokens}) : t("Decode"));
   // the prompt read of the last request that read enough fresh tokens to measure it: a few tokens take the engine's
   // fixed start-up time, not reading time
@@ -362,10 +367,12 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), t("W"),
             hw.gpu_power_limit ? t("of {x} W limit", {x: fmt(hw.gpu_power_limit)}) : "");
   spark("sp-power", h.gpu_power, hw.gpu_power_limit);
-  const gen = hw.gpu_pcie_gen_max || hw.gpu_pcie_gen;
-  setMetric("pcie", gen ? `Gen${gen}` : null, hw.gpu_pcie_width ? `x${hw.gpu_pcie_width}` : "",
-            hw.gpu_pcie_rx_mb == null ? "" : t("to GPU {x} MB/s", {x: fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)}) +
-            (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? t(" · idle Gen{g}", {g: String(hw.gpu_pcie_gen)}) : ""));
+  // Show each current link: a healthy first GPU must not hide a narrow second one.
+  const links = (hw.gpus || []).length ? hw.gpus : [{pcie_gen: hw.gpu_pcie_gen, pcie_width: hw.gpu_pcie_width}];
+  const linkText = (g) => g.pcie_gen ? `Gen${g.pcie_gen} x${g.pcie_width || "?"}` : "–";
+  setMetric("pcie", links.map((g) => `x${g.pcie_width || "?"}`).join(" / "), "",
+            links.map((g) => `${g.index == null ? "" : `GPU ${g.index}: `}${linkText(g)}`).join(" · ") +
+            (hw.gpu_pcie_rx_mb == null ? "" : " · " + t("to GPU {x} MB/s", {x: fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)})));
   spark("sp-pcie", h.gpu_pcie_rx_mb);
   setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", [(st.sockets || []).length > 1 ? t("{n} sockets", {n: st.sockets.length}) : "",
             st.threads ? `${st.cores ? `${t("{n} cores", {n: st.cores})} · ` : ""}${t("{n} threads", {n: st.threads})}` : "",
@@ -390,7 +397,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     setText(`dv-gpu${i}-temp`, g.temp == null ? null : `${fmt(g.temp)} °C`);
     const te = $(`dv-gpu${i}-temp`); if (te) te.dataset.hot = g.temp >= 80 ? "1" : "";
     setText(`dv-gpu${i}-power`, g.power == null ? null : `${fmt(g.power)} ${t("W")}${g.power_limit ? t(" of {x}", {x: fmt(g.power_limit)}) : ""}`);
-    const gn = g.pcie_gen_max || g.pcie_gen;
+    const gn = g.pcie_gen;
     setText(`dv-gpu${i}-pcie`, gn ? `Gen${gn} x${g.pcie_width || "?"}${g.pcie_rx_mb == null ? "" :
             ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb || 0, (g.pcie_tx_mb || 0) < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
   });

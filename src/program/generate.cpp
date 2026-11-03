@@ -7415,7 +7415,49 @@ int main(int argc, char** argv) {
             const size_t hb = (size_t) dacan::kernels::kVerifyMaxT *
                               (size_t) dacan::core::Verifier::handoff_floats(g) * sizeof(float);
             std::vector<float*> hand((size_t) n_stages - 1, nullptr);
-            for (float*& h : hand) {
+            // NVLink: the hand-off buffer stays in the writer stage's VRAM and the reader stage reads it over the
+            // peer link.  Through mapped host memory the same bytes cross PCIe twice (GPU0 -> RAM -> GPU1).
+            int cur_dev = 0;
+            cudaGetDevice(&cur_dev);
+            std::vector<int> hand_dev((size_t) n_stages - 1, cur_dev);
+            std::vector<int> hand_peer((size_t) n_stages - 1, 0);
+            for (int st = 0; st + 1 < n_stages; ++st) {
+                const int w = (st == 0) ? cur_dev : split_devs[(size_t) st - 1];   // the writer stage's card
+                const int r = split_devs[(size_t) st];                             // the reader stage's card
+                if (w == r) continue;
+                int can = 0;
+                if (cudaDeviceCanAccessPeer(&can, r, w) != cudaSuccess || !can) {
+                    std::fprintf(stderr, "dacan serve: the hand-off %d->%d has no peer link (CUDA%d -> CUDA%d)\n",
+                                 st, st + 1, w, r);
+                    continue;
+                }
+                cudaError_t pe = cudaSuccess;
+                {
+                    const dacan::core::OnDevice on(r);
+                    pe = cudaDeviceEnablePeerAccess(w, 0);
+                }
+                if (pe != cudaSuccess && pe != cudaErrorPeerAccessAlreadyEnabled) {
+                    std::fprintf(stderr, "dacan serve: the hand-off %d->%d cannot enable peer access (CUDA%d -> CUDA%d): %s\n",
+                                 st, st + 1, w, r, cudaGetErrorString(pe));
+                    continue;
+                }
+                hand_dev[(size_t) st] = w;
+                hand_peer[(size_t) st] = 1;
+                std::fprintf(stderr, "dacan serve: the hand-off %d->%d goes over the peer link (CUDA%d -> CUDA%d)\n",
+                             st, st + 1, w, r);
+            }
+            for (int st = 0; st + 1 < n_stages; ++st) {
+                float*& h = hand[(size_t) st];
+                if (hand_peer[(size_t) st]) {
+                    float* dh = nullptr;
+                    {
+                        const dacan::core::OnDevice on(hand_dev[(size_t) st]);
+                        if (cudaMalloc((void**) &dh, hb) != cudaSuccess) dh = nullptr;
+                        else cudaMemset(dh, 0, hb);
+                    }
+                    if (dh != nullptr) { h = dh; continue; }
+                    hand_peer[(size_t) st] = 0;
+                }
                 float* hh = nullptr;
                 if (cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
                     cudaHostGetDevicePointer((void**) &h, hh, 0) != cudaSuccess) {
