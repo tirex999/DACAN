@@ -52,8 +52,8 @@ EDITABLE = [
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache")   # server.py starts the engine again when one changes
-CTX_CHOICES = [32768, 65536, 131072, 262144, 524288]       # the page's list (any whole number CTX_MIN..CTX_MAX is taken)
-CTX_MIN, CTX_MAX = 4096, 524288                            # the engine's default; the largest run on this model here
+CTX_CHOICES = [32768, 65536, 131072, 262144, 524288, 1048576]       # the page's list (any whole number CTX_MIN..CTX_MAX is taken)
+CTX_MIN, CTX_MAX = 4096, 1048576                            # 1M is validated on the deployed Flash YaRN profile
 KV_ALL = ("fp16", "int8", "q4_0", "k8v4")                  # the engine's --kv storages (its usage text)
 _KNOWS: dict = {}
 
