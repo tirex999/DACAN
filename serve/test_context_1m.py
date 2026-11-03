@@ -31,7 +31,7 @@ class Context1MTests(unittest.TestCase):
         for value in [True,4095,1048577]:
             with self.subTest(value=value):
                 cfg=self.config();original=copy.deepcopy(cfg)
-                with self.assertRaises(ValueError):runconfig.apply(cfg,{"sampling.seed":9,"max_context":value})
+                with self.assertRaises(ValueError):runconfig.apply(cfg,{"sampling.temperature":0.3,"max_context":value})
                 self.assertEqual(cfg,original)
 
     def test_unchanged_one_million_needs_no_restart(self):
