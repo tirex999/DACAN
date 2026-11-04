@@ -624,6 +624,9 @@ struct Options {
     /// conversation_cache_slots whatever its length, so without it a client that interleaves short side requests
     /// with one long conversation evicts the long one (oldest first).  0 = park every conversation.
     int64_t conversation_cache_min_tokens = 0;
+    /// --conversation-cache-expire-min N / DACAN_CONV_CACHE_EXPIRE_MIN: припаркованные разговоры, которыми не
+    /// пользовались дольше N минут, снимаются - кэш KV не держит их вечно (0 = не снимать по возрасту)
+    int64_t conversation_cache_expire_min = 0;
     /// --memory-limit-mib N / DACAN_MEMORY_LIMIT_MIB: the total RAM this engine's container or cgroup may use, for a
     /// container that cannot see its real limit (0 or unset = none; the flag wins over the variable)
     int64_t memory_limit_mib = -1;
@@ -777,6 +780,8 @@ void usage() {
                  "                       wins; 0 = none). Parking and session save/restore keep their floor under it\n"
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens, so\n"
                  "                       short side requests do not take the slots a long one needs (default 0 = park any)\n"
+                 "  --conversation-cache-expire-min N  --serve: drop the parked conversations not used for N minutes,\n"
+                 "                       so the KV cache does not hold them for good (default 0 = never)\n"
                  "  --session-min-free-mib N  --serve: disk space a SAVE must leave free (default 4096; 0 = no check)\n"
                  "  --session-save-reclaim  --serve: reclaim unpinned host caches if SAVE needs RAM (opt-in)\n"
                  "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
@@ -2035,6 +2040,7 @@ int main(int argc, char** argv) {
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
         else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--conversation-cache-min-tokens" ||
+                 a == "--conversation-cache-expire-min" ||
                  a == "--session-min-free-mib" || a == "--memory-limit-mib") {
             const std::string value = next(a.c_str());
             int64_t number = 0;
@@ -2050,6 +2056,7 @@ int main(int argc, char** argv) {
             else if (a == "--conversation-cache-min-tokens") o.conversation_cache_min_tokens = number;
             else if (a == "--session-min-free-mib") o.session_min_free_mib = number;
             else if (a == "--memory-limit-mib") o.memory_limit_mib = number;
+            else if (a == "--conversation-cache-expire-min") o.conversation_cache_expire_min = number;
             else o.conversation_cache_slots = (int) number;
         }
         else if (a == "--prompt-cache-tail") o.prompt_cache_tail = true;
@@ -2214,6 +2221,21 @@ int main(int argc, char** argv) {
         if (!dacan::aux_cpus::configure(ac, aerr)) {
             std::fprintf(stderr, "dacan generate: DACAN_AUX_CPUS: %s\n", aerr.c_str());
             return 2;
+        }
+    }
+    {   // --conversation-cache-expire-min, иначе DACAN_CONV_CACHE_EXPIRE_MIN: возраст припаркованных разговоров
+        if (o.conversation_cache_expire_min == 0) {
+            const char* env = std::getenv("DACAN_CONV_CACHE_EXPIRE_MIN");
+            if (env != nullptr && env[0] != '\0') {
+                const size_t len = std::strlen(env);
+                int64_t minutes = 0;
+                const auto parsed = std::from_chars(env, env + len, minutes);
+                if (parsed.ec != std::errc{} || parsed.ptr != env + len || minutes < 0) {
+                    std::fprintf(stderr, "DACAN_CONV_CACHE_EXPIRE_MIN needs a nonnegative integer (got \"%s\")\n", env);
+                    return 2;
+                }
+                o.conversation_cache_expire_min = minutes;
+            }
         }
     }
     dacan::core::set_peer_portable(o.peer_device >= 1);   // multi-GPU: the Portable flag on mapped host buffers only with a peer device (before any allocation)
@@ -8836,13 +8858,44 @@ int main(int argc, char** argv) {
             in_eof = true;
             in_cv.notify_one();
         }).detach();
+        // --conversation-cache-expire-min: свип идёт на ЭТОМ потоке (единственном, кто трогает кэш разговоров),
+        // поэтому свой замок ему не нужен; ожидание несёт дедлайн, иначе в простое свип не срабатывал бы никогда.
+        Clock::time_point conv_expire_at = Clock::now();
+        auto conv_sweep = [&]() {
+            const size_t dropped =
+                conversations.expire_older_than(std::chrono::seconds(o.conversation_cache_expire_min * 60));
+            conv_expire_at = Clock::now() +
+                             std::chrono::duration_cast<Clock::duration>(
+                                 std::chrono::duration<double>(o.conversation_cache_expire_min * 60.0));
+            if (dropped > 0) {
+                std::fprintf(stderr,
+                             "dacan serve: conversation cache: expired %zu parked conversations (older than %lld minutes); parked=%zu bytes=%zu\n",
+                             dropped, (long long) o.conversation_cache_expire_min, conversations.size(), conversations.bytes());
+                std::fflush(stderr);
+            }
+        };
         auto next_line = [&](std::string& out) -> bool {
             std::unique_lock<std::mutex> lk(in_mu);
-            in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
-            if (in_lines.empty()) return false;
-            out = std::move(in_lines.front());
-            in_lines.pop_front();
-            return true;
+            for (;;) {
+                if (o.conversation_cache_expire_min > 0) {
+                    const auto now = Clock::now();
+                    if (now >= conv_expire_at) {
+                        lk.unlock();
+                        conv_sweep();
+                        lk.lock();
+                        continue;
+                    }
+                    in_cv.wait_for(lk, conv_expire_at - now, [&] { return !in_lines.empty() || in_eof; });
+                } else {
+                    in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
+                }
+                if (!in_lines.empty()) {
+                    out = std::move(in_lines.front());
+                    in_lines.pop_front();
+                    return true;
+                }
+                if (in_eof) return false;
+            }
         };
         sp.should_stop = [&] { return stop_req.load(); };
         // DACAN_TRACE=1: one stderr line per step of a request (the log shows where a request stops)

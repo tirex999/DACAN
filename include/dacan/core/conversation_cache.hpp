@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -156,6 +157,8 @@ struct SavedConversation {
     bool cvec = true;
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
+    // Когда этот разговор припаркован (это читает свип --conversation-cache-expire-min)
+    std::chrono::steady_clock::time_point parked_at{};
 
     /// Holds a pinned shared prefix (see ConversationCheckpoint::pinned): the parked-conversation budget keeps it.
     bool pinned() const {
@@ -289,6 +292,28 @@ public:
         return true;
     }
 
+    // --conversation-cache-expire-min: припаркованные разговоры, которыми не пользовались дольше этого, снимаются -
+    // кэш KV не держит их вечно.  0 = никогда (по умолчанию).  entries_ упорядочен по порядку парковки, поэтому
+    // первыми идут самые старые; запись с закреплённым общим префиксом остаётся (к нему возвращаются запросы).
+    // K/V работающего разговора здесь нет - он у живой сессии, её этот свип не трогает.
+    size_t expire_older_than(std::chrono::seconds age) {
+        if (age.count() <= 0) return 0;
+        const auto now = std::chrono::steady_clock::now();
+        size_t dropped = 0;
+        while (!entries_.empty()) {
+            const SavedConversation& e = entries_.front();
+            if (now - e.parked_at < age) break;
+            if (e.pinned()) break;
+            bytes_ -= e.bytes();
+            entries_.pop_front();
+            ++expired_;
+            ++dropped;
+        }
+        return dropped;
+    }
+    // сколько разговоров снял свип по возрасту (читают лог и /metrics)
+    size_t expired() const { return expired_; }
+
     // The slot count, so a caller that evicts in a loop has a bound it did not invent.
     size_t slots() const { return slots_; }
 
@@ -331,13 +356,14 @@ public:
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
         if (!make_room(n, held)) return false;
+        image.parked_at = std::chrono::steady_clock::now();   // с этого момента считается возраст записи
         entries_.push_back(std::move(image));
         bytes_ += n;
         return true;
     }
 
 private:
-    size_t budget_ = 0, slots_ = 0, bytes_ = 0, evictions_ = 0, superseded_ = 0;
+    size_t budget_ = 0, slots_ = 0, bytes_ = 0, evictions_ = 0, superseded_ = 0, expired_ = 0;
     int64_t min_tokens_ = 0;   // --conversation-cache-min-tokens: 0 parks every conversation, whatever its size
     std::deque<SavedConversation> entries_; // least recently active first
     ConversationKvReuse reuse_;
