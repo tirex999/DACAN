@@ -18,6 +18,8 @@ const RU = {
 "Decode now · total": "Генерация сейчас · суммарно",
 "Requests: {n} · busy slots: {a}/{b}": "Запросов: {n} · занято слотов: {a}/{b}",
 "Views": "Разделы",
+"Users": "Пользователи",
+"The model restarts with {n} simultaneous users (about 2 minutes). Continue?": "Модель перезапустится с {n} одновременными пользователями (около 2 минут). Продолжить?",
 "Chat": "Чат",
 "Monitor": "Монитор",
 "About": "О программе",
