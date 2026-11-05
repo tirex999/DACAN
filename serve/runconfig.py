@@ -49,13 +49,21 @@ EDITABLE = [
     ("kv_cache", ("kv", "--kv"),
      "How the KV cache is stored: fp16 (full precision), int8 (half the memory), q4_0 (a quarter, 4-bit after a "
      "rotation, slightly less precise), k8v4 (int8 K + 4-bit V); a change restarts the model"),
+    # DACAN 05.11.2026 (Vadim: the memory/speed balance right in the web page): the engine's parked cache and
+    # prompt chunk; a change starts the engine again (server.py restart_engine)
+    ("conversation_cache_mib", ("arg", "--conversation-cache-mib"),
+     "Host RAM for parked conversations, MiB (0: off); a change restarts the model"),
+    ("prefill_chunk", ("arg", "--prefill"),
+     "Prompt chunk in tokens: a smaller chunk keeps the other slots decoding while a prompt is read; a change "
+     "restarts the model"),
     # DACAN 05.11.2026 (Vadim: 1, 2, 3 or 4 users at once right in the web page): the engine's --batch N opens
     # N slot sessions; a change starts the engine again (server.py restart_engine), as the threads slider
     ("slots", ("slots", "--batch"),
      "Simultaneous users: slot sessions the engine serves at once (1-4); a change restarts the model"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
-RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache", "slots")   # server.py starts the engine again when one changes
+RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache", "slots",
+                "conversation_cache_mib", "prefill_chunk")   # server.py starts the engine again when one changes
 CTX_CHOICES = [32768, 65536, 131072, 262144, 524288, 1048576]       # the page's list (any whole number CTX_MIN..CTX_MAX is taken)
 CTX_MIN, CTX_MAX = 4096, 1048576                            # 1M is validated on the deployed Flash YaRN profile
 KV_ALL = ("fp16", "int8", "q4_0", "k8v4")                  # the engine's --kv storages (its usage text)

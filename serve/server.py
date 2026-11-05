@@ -3181,7 +3181,8 @@ class Service:
             args[args.index("--batch") + 1] = str(slots)
         elif slots is not None:
             args += ["--batch", str(slots)]
-        for opt in ("--max-context", "--kv"):              # 21.10: the context size and the KV cache's storage
+        for opt in ("--max-context", "--kv", "--prefill", "--conversation-cache-mib"):   # 21.10: context, KV;
+                                                          # 05.11: the prompt chunk and the parked cache
             v = runconfig._arg(cfg, opt)
             if opt in args[:-1]:
                 j = args.index(opt)
@@ -3200,7 +3201,7 @@ class Service:
         def val(a, opt):
             return a[a.index(opt) + 1] if opt in a[:-1] else None
         parts = []
-        for o in (flag, "--max-context", "--kv", "--batch"):
+        for o in (flag, "--max-context", "--kv", "--batch", "--prefill", "--conversation-cache-mib"):
             if val(args, o) != val(old, o):
                 parts.append(f"{o} {val(args, o)}" if val(args, o) is not None else
                              "every physical core" if o == flag else f"no {o} (the engine's default)")
