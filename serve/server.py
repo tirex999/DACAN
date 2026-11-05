@@ -3164,7 +3164,7 @@ class Service:
         old = list(spawn[1])
         args, i = [], 0
         while i < len(old):
-            if old[i] in ("--threads", "--pool-workers") and i + 1 < len(old):
+            if old[i] in ("--threads", "--pool-workers", "--slots") and i + 1 < len(old):
                 i += 2
                 continue
             if old[i] != "--threads-smt":
@@ -3176,6 +3176,11 @@ class Service:
             args += [flag, str(want)]
             if "--threads-smt" in (cfg.get("args") or []):   # past the physical cores (runconfig.apply)
                 args.append("--threads-smt")
+        slots = runconfig.value_of(cfg, "slots")           # 05.11: the slot sessions (the users at once)
+        if slots is not None and "--batch" in args[:-1]:
+            args[args.index("--batch") + 1] = str(slots)
+        elif slots is not None:
+            args += ["--batch", str(slots)]
         for opt in ("--max-context", "--kv"):              # 21.10: the context size and the KV cache's storage
             v = runconfig._arg(cfg, opt)
             if opt in args[:-1]:
@@ -3195,7 +3200,7 @@ class Service:
         def val(a, opt):
             return a[a.index(opt) + 1] if opt in a[:-1] else None
         parts = []
-        for o in (flag, "--max-context", "--kv"):
+        for o in (flag, "--max-context", "--kv", "--batch"):
             if val(args, o) != val(old, o):
                 parts.append(f"{o} {val(args, o)}" if val(args, o) is not None else
                              "every physical core" if o == flag else f"no {o} (the engine's default)")
