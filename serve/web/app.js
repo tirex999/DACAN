@@ -97,6 +97,39 @@ function headers(json = false) {
 $("api-key").value = store.get("apikey", "");
 $("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); toast("success", t("API key saved"), t("Kept in this browser only.")); };
 
+// ------------------------------------------------------------------ simultaneous users (the config's "slots", 06.11.2026)
+// Same key as About -> Model settings, but in the header: the owner asked for the switch where he looks.  The
+// value is the engine's --batch N; a change restarts the model, so the switch asks first.
+async function loadSlotsQuick() {
+  try {
+    const r = await fetch("config", {headers: headers()});
+    if (!r.ok) return;                                   // an older server, or no key yet
+    const c = await r.json();
+    const k = (c.keys || []).find((x) => x.key === "slots");
+    if (!k) return;
+    const sel = $("slots-quick");
+    sel.innerHTML = (k.choices || [1, 2, 3, 4]).map((n) => `<option value="${n}">${n}</option>`).join("");
+    if (k.value != null) sel.value = String(k.value);
+    $("slots-box").hidden = false;
+  } catch (e) { /* no switch, the card in Settings stays */ }
+}
+$("slots-quick").onchange = async () => {
+  const n = Number($("slots-quick").value);
+  if (!confirm(t("The model restarts with {n} simultaneous users (about 2 minutes). Continue?", {n}))) {
+    loadSlotsQuick();
+    return;
+  }
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set: {slots: n}})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    toast("success", t("Saved"), b.engine === "restarting" ? t("The model restarts; requests wait meanwhile.") : "", 6000);
+  } catch (e) {
+    toast("error", t("Not saved"), String(e.message || e), 6000);
+  }
+};
+loadSlotsQuick();
+
 let health = {model: "dacan", images: false, max_context: 0}, healthLoaded = false;
 // the texts that come from /health: the attach button's tip, the empty chat's line with the model's name
 function healthTexts() {
