@@ -336,14 +336,15 @@ public:
         size_t dropped = 0;
         for (size_t i = 0; i < entries_.size();) {
             const auto& e = entries_[i];
+            // та же беседа ход назад: полный список id записи (live.ids) — начало id уходящего
+            // разговора, либо совпадает с ним; чужой разговор расходится после системного промпта.
+            const bool same_talk = !e.live.ids.empty() && e.live.ids.size() <= ids.size() &&
+                                   std::equal(e.live.ids.begin(), e.live.ids.end(), ids.begin());
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
-            // та же беседа ход назад: её id — строгое начало id уходящего разговора
-            const bool prefix_of_live = deepest && !deepest->ids.empty() &&
-                                        deepest->ids.size() < ids.size() &&
-                                        std::equal(deepest->ids.begin(), deepest->ids.end(), ids.begin());
-            if (e.cvec == cvec && deepest && !deepest->ids.empty() && (held(*deepest) || prefix_of_live)) {
+            const bool held_deepest = deepest && !deepest->ids.empty() && held(*deepest);
+            if (e.cvec == cvec && (same_talk || held_deepest)) {
                 bytes_ -= e.bytes();
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 ++dropped;
