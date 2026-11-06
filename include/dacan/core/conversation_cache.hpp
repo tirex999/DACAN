@@ -339,7 +339,11 @@ public:
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
-            if (e.cvec == cvec && deepest && !deepest->ids.empty() && held(*deepest)) {
+            // та же беседа ход назад: её id — строгое начало id уходящего разговора
+            const bool prefix_of_live = deepest && !deepest->ids.empty() &&
+                                        deepest->ids.size() < ids.size() &&
+                                        std::equal(deepest->ids.begin(), deepest->ids.end(), ids.begin());
+            if (e.cvec == cvec && deepest && !deepest->ids.empty() && (held(*deepest) || prefix_of_live)) {
                 bytes_ -= e.bytes();
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 ++dropped;
