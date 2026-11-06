@@ -300,12 +300,13 @@ public:
         if (age.count() <= 0) return 0;
         const auto now = std::chrono::steady_clock::now();
         size_t dropped = 0;
-        while (!entries_.empty()) {
-            const SavedConversation& e = entries_.front();
-            if (now - e.parked_at < age) break;
-            if (e.pinned()) break;
-            bytes_ -= e.bytes();
-            entries_.pop_front();
+        // entries_ идёт по порядку парковки, поэтому дальше только моложе; закреплённый общий префикс
+        // остаётся, но свип он больше не останавливает (иначе всё, что за ним, не истекало никогда).
+        for (auto it = entries_.begin(); it != entries_.end(); ) {
+            if (now - it->parked_at < age) break;
+            if (it->pinned()) { ++it; continue; }
+            bytes_ -= it->bytes();
+            it = entries_.erase(it);
             ++expired_;
             ++dropped;
         }
