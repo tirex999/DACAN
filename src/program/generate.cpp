@@ -6914,7 +6914,10 @@ int main(int argc, char** argv) {
             }
         }
 #endif
-        const bool share_pool = o.batch <= 0 && !o.no_pool;
+        // 05.11.2026: DACAN_PREFILL_CPU_SHARE may open the share for batch slots and the layer split too;
+        // unset, the old gates decide exactly as before.
+        const bool cpu_share_forced = std::getenv("DACAN_PREFILL_CPU_SHARE") != nullptr;
+        const bool share_pool = (o.batch <= 0 || cpu_share_forced) && !o.no_pool;
         bool share_has_work = dacan::prefill::share_rules::default_share_has_work(
             (int64_t) xcache.slots(), (int64_t) (g.n_layers * g.n_expert));   // #1595
         if (!share_has_work)
@@ -6922,7 +6925,8 @@ int main(int argc, char** argv) {
                                  "nothing to take, so it is not armed by default (DACAN_PREFILL_CPU_SHARE=auto forces it)\n",
                          (long long) xcache.slots(), (long long) (g.n_layers * g.n_expert));
         if (share_pool && stages.empty() && !multi_gpu && share_has_work && !share_default_ok()) share_has_work = false;   // H11
-        dacan::prefill::Prefill::arm_cpu_share(share_pool, share_pool && stages.empty() && !multi_gpu && share_has_work);
+        dacan::prefill::Prefill::arm_cpu_share(share_pool, cpu_share_forced ||
+            (share_pool && stages.empty() && !multi_gpu && share_has_work));
         void* borrow = nullptr;
         uint64_t borrow_bytes = 0;
         int32_t lend_first = -1;          // the first slot the prompt path may borrow (its largest chunk)
@@ -9222,7 +9226,13 @@ int main(int argc, char** argv) {
         long long admit_max_new = 0;
         auto batch_on = [&] { for (const BSlot& b : bs) if (b.active) return true; return false; };
         auto try_next_line = [&](std::string& out) -> bool {
-            std::lock_guard<std::mutex> lk(in_mu);
+            std::unique_lock<std::mutex> lk(in_mu);
+            // в batch-режиме next_line не вызывается, свип по возрасту делаем здесь
+            if (o.conversation_cache_expire_min > 0 && Clock::now() >= conv_expire_at) {
+                lk.unlock();
+                conv_sweep();
+                lk.lock();
+            }
             if (in_lines.empty()) return false;
             out = std::move(in_lines.front());
             in_lines.pop_front();
