@@ -155,6 +155,7 @@ struct SavedConversation {
     std::vector<ConversationCheckpoint> checkpoints;
     std::vector<ConversationKv> kv; // main layers followed by the draft layer
     bool cvec = true;
+    int64_t sid = 0;   // 0 = no session id (legacy); nonzero keys the cache instead of the token prefix
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
     // Когда этот разговор припаркован (это читает свип --conversation-cache-expire-min)
@@ -240,13 +241,15 @@ public:
     }
 
     template<class Token>
-    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
+    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec,
+               int64_t sid) const {
         Match best;
         // Ties prefer the most recently parked branch. The caller prefers its
         // already-active state when that offers the same prefix length.
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
             if (e.cvec != cvec) continue;
+            if (sid != 0 && e.sid != sid) continue;   // a session id picks its own conversation, not a shared prefix
             auto consider = [&](const ConversationCheckpoint& c, bool live) {
                 const int64_t n = conversation_prefix(c, prompt, images);
                 if (n > best.tokens) best = {i, n, live};
@@ -326,7 +329,7 @@ public:
     // checkpoints, or whose deepest checkpoint the outgoing chain does not hold (another conversation that only
     // shares the system prompt's root with it), is kept.  Returns how many were dropped.
     size_t drop_superseded(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                           const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) {
+                           const std::vector<ConversationCheckpoint>& checkpoints, bool cvec, int64_t sid) {
         auto held = [&](const ConversationCheckpoint& c) {
             if (c.ids == ids && c.imgs == images) return true;
             for (const auto& k : checkpoints)
@@ -338,13 +341,14 @@ public:
             const auto& e = entries_[i];
             // та же беседа ход назад: полный список id записи (live.ids) — начало id уходящего
             // разговора, либо совпадает с ним; чужой разговор расходится после системного промпта.
+            const bool same_sid = sid != 0 && e.sid == sid;   // a session id names the conversation exactly
             const bool same_talk = !e.live.ids.empty() && e.live.ids.size() <= ids.size() &&
                                    std::equal(e.live.ids.begin(), e.live.ids.end(), ids.begin());
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
             const bool held_deepest = deepest && !deepest->ids.empty() && held(*deepest);
-            if (e.cvec == cvec && (same_talk || held_deepest)) {
+            if (e.cvec == cvec && (same_sid || same_talk || held_deepest)) {
                 bytes_ -= e.bytes();
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 ++dropped;
@@ -360,7 +364,7 @@ public:
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
-        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, image.sid);
         if (!make_room(n, held)) return false;
         image.parked_at = std::chrono::steady_clock::now();   // с этого момента считается возраст записи
         entries_.push_back(std::move(image));
