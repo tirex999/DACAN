@@ -1,7 +1,5 @@
 # DACAN (Дацан)
 
-> **Agents operating CT200:** read [README_AGENTS.ru.md](README_AGENTS.ru.md) before starting, rebuilding or changing the deployment. Current private branch: `minimax-m3`; measured profile and startup procedure are recorded there.
-
 🇬🇧 [English](README.md) | 🇷🇺 **Русский** · [❤️ Поддержать проект](#поддержать-проект)
 
 **DACAN** — движок для запуска **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125 млрд

@@ -63,6 +63,28 @@ bool mtp_catchup_all() {
     }();
     return on;
 }
+
+// 27.10.2026: the draft layer was trained on the model's plain rotation.  With YaRN on the model (--rope-scaling
+// yarn --rope-scale 4, a 1M context) its drafts were accepted less: Russian chat 73 % -> 60 %, 90.6 -> 76 tok/s.
+// DACAN_MTP_ROPE_PLAIN=1 gives the draft layer's q and k the trained rotation (type none, the model's base, no mscale)
+// while the model keeps its scaling.  Every draft is still verified by the model, so the output does not change; past
+// the trained 262,144 positions the drafter alone sees angles it never saw.  The native rope path only (--native);
+// the table path keeps the model's tables.
+const dacan::kernels::RopeScaling& mtp_rope() {
+    static const bool plain_on = [] {
+        const char* v = std::getenv("DACAN_MTP_ROPE_PLAIN");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    if (!plain_on) return dacan::kernels::rope_scaling();
+    static const dacan::kernels::RopeScaling plain = [] {
+        dacan::kernels::RopeScaling r{};
+        r.freq_base = dacan::kernels::rope_scaling().freq_base;    // set at the engine's start, before any draft
+        std::fprintf(stderr, "dacan: the draft layer's rotation is the trained one (DACAN_MTP_ROPE_PLAIN=1, base %g)\n",
+                     r.freq_base);
+        return r;
+    }();
+    return plain;
+}
 constexpr int GGML_Q8_0 = 8;
 constexpr int GGML_Q4_0 = 2;
 using Clock = std::chrono::steady_clock;
@@ -743,12 +765,12 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
         const bool fuse_nr = native_rope_enabled() && native_norm_rope_usable((int) HD, (int) s.n_rot);
         if (T == 1 && fuse_nr) {
             native_qsa_rms_norm_rope(kcur_, (int) HD, f32("self_attn.k_norm.weight"), kcur_, (int) NKV, (int) HD,
-                                     (int) s.n_rot, EPS, rope_scaling(), pos, cs);
+                                     (int) s.n_rot, EPS, mtp_rope(), pos, cs);
         } else {
             native_qsa_rms_norm_weighted(kcur_, f32("self_attn.k_norm.weight"), kcur_, (int) HD, (int) (T * NKV), EPS, cs);
             for (int t = 0; t < T; ++t) {
                 float* kc = kcur_ + t * NKV * HD;
-                if (native_rope_enabled()) native_rope_apply(kc, kc, (int) NKV, (int) HD, (int) s.n_rot, rope_scaling(), pos + t * NH, cs);
+                if (native_rope_enabled()) native_rope_apply(kc, kc, (int) NKV, (int) HD, (int) s.n_rot, mtp_rope(), pos + t * NH, cs);
                 else rope_neox_apply(kc, kc, (int) NKV, (int) HD, (int) s.n_rot, st_.cos_tab, st_.sin_tab, pos + t * NH, cs);
             }
         }
@@ -785,7 +807,7 @@ void MtpDrafter::norm_rope(float* data, const float* gamma, int rows, int cols, 
     using namespace dacan::kernels;
     const QsaShapes s = shapes_of(*g_);
     native_qsa_rms_norm_weighted(data, gamma, data, cols, rows, EPS, cs);
-    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), p, cs);
+    if (native_rope_enabled()) native_rope_apply(data, data, rows, cols, (int) s.n_rot, mtp_rope(), p, cs);
     else rope_neox_apply(data, data, rows, cols, (int) s.n_rot, st_.cos_tab, st_.sin_tab, p, cs);
 }
 
@@ -810,7 +832,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         // all T tokens' q rows at once (the rows of token t sit at pos[t * NH ..], so row r reads pos[r])
         if (fuse_nr) {
             native_qsa_rms_norm_rope(qfull_, (int) (2 * HD), f32("self_attn.q_norm.weight"), qcur_, (int) (T * NH),
-                                     (int) HD, (int) s.n_rot, EPS, rope_scaling(), pos, cs);
+                                     (int) HD, (int) s.n_rot, EPS, mtp_rope(), pos, cs);
         } else {
             if (cudaMemcpy2DAsync(qcur_, (size_t) HD * 4, qfull_, (size_t) HD * 2 * 4, (size_t) HD * 4,
                                   (size_t) (T * NH), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {

@@ -505,7 +505,6 @@ class ConvCacheLog:
     EVENT = re.compile(r"conversation cache: (parked|skipped|restored) (\d+) tokens.*?parked=(\d+) bytes=(\d+)"
                        r"(?: evictions=(\d+))?")
     DROPPED = re.compile(r"conversation cache: dropped \d+ superseded .*?parked=(\d+)")
-    SKIPPED = re.compile(r"conversation cache: skip parking")   # 05.11: the host was too tight to park a snapshot
     READ_MAX = 1 << 20                                  # at most the last MiB of new lines per read
 
     def __init__(self):
@@ -514,7 +513,7 @@ class ConvCacheLog:
 
     def reset(self):
         self.state = {"parked": 0, "bytes": 0, "evictions": 0, "parks": 0, "restores": 0, "last_event": None,
-                      "last_tokens": None, "last_at": None, "skipped_parks": 0, "last_skip_at": None}
+                      "last_tokens": None, "last_at": None}
 
     def poll(self, path, start) -> dict:
         """The state after the log's new lines; `start` is where the engine's current run began in it."""
@@ -553,10 +552,6 @@ class ConvCacheLog:
             m = self.DROPPED.search(line)
             if m:
                 self.state["parked"] = int(m.group(1))
-                continue
-            if self.SKIPPED.search(line):
-                self.state["skipped_parks"] += 1
-                self.state["last_skip_at"] = now
         return dict(self.state)
 
 
@@ -1615,18 +1610,8 @@ class DacanEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         bias_api.validate_request(sampling or {}, self, None)
         if getattr(self, "batch", 0):
-            waits = 0
-            while True:
-                try:
-                    yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
-                    return
-                except ValueError as e:
-                    # the engine refused the admission (no free slot its own way): wait for a slot and try again
-                    # instead of failing the request with 400 - the caller waits for its turn, it does not give up
-                    if "no such free slot" not in str(e) or waits > SLOT_WAITS_MAX:
-                        raise
-                    waits += 1
-                    time.sleep(0.5)
+            yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
+            return
         self.progress, self.progress_ms, self.reused = None, 0, 0
         self.prefill_tok_s_mean = None
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
@@ -2364,7 +2349,6 @@ def engine_args(cfg: dict) -> list[str]:
     return learned_profile_args(cfg, args)
 
 
-SLOT_WAITS_MAX = 40   # how many times a request may be refused a batch slot before it gives up
 PARALLEL_MAX = 8      # the engine's batch window holds at most 8 rows (kVerifyMaxT); --batch-mtp waves more through it
 
 
@@ -3169,7 +3153,7 @@ class Service:
         old = list(spawn[1])
         args, i = [], 0
         while i < len(old):
-            if old[i] in ("--threads", "--pool-workers", "--slots") and i + 1 < len(old):
+            if old[i] in ("--threads", "--pool-workers") and i + 1 < len(old):
                 i += 2
                 continue
             if old[i] != "--threads-smt":
@@ -3181,13 +3165,7 @@ class Service:
             args += [flag, str(want)]
             if "--threads-smt" in (cfg.get("args") or []):   # past the physical cores (runconfig.apply)
                 args.append("--threads-smt")
-        slots = runconfig.value_of(cfg, "slots")           # 05.11: the slot sessions (the users at once)
-        if slots is not None and "--batch" in args[:-1]:
-            args[args.index("--batch") + 1] = str(slots)
-        elif slots is not None:
-            args += ["--batch", str(slots)]
-        for opt in ("--max-context", "--kv", "--prefill", "--conversation-cache-mib"):   # 21.10: context, KV;
-                                                          # 05.11: the prompt chunk and the parked cache
+        for opt in ("--max-context", "--kv"):              # 21.10: the context size and the KV cache's storage
             v = runconfig._arg(cfg, opt)
             if opt in args[:-1]:
                 j = args.index(opt)
@@ -3206,7 +3184,7 @@ class Service:
         def val(a, opt):
             return a[a.index(opt) + 1] if opt in a[:-1] else None
         parts = []
-        for o in (flag, "--max-context", "--kv", "--batch", "--prefill", "--conversation-cache-mib"):
+        for o in (flag, "--max-context", "--kv"):
             if val(args, o) != val(old, o):
                 parts.append(f"{o} {val(args, o)}" if val(args, o) is not None else
                              "every physical core" if o == flag else f"no {o} (the engine's default)")

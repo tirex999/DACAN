@@ -1,9 +1,9 @@
+# CT200 DACAN: инструкция перед действиями
+
+По поручению Вадима прочитай README_AGENTS.ru.md рядом с этим файлом перед запуском, восстановлением или сменой профиля. Актуальный приватный Git: /root/dacan-repo, ветка minimax-m3, коммит 5b61cdc70cae160fde05a5745f0f530bb5a4836e.
+Запуск: dacan.service; PLE после reboot восстанавливает ExecStartPre. Проверенный быстрый профиль parallel0/prefill16384; не возвращать parallel2 без отдельного сравнительного опыта. Контекст на диске мог измениться1M→512K: сверить с health, не перезаписывать автоматически. Git-копия не является командой на развёртывание или перезапуск службы.
+
 # AGENTS.md
-
-## CT200: действующая служба Вадима
-
-Перед запуском, восстановлением или изменением DACAN на CT200 прочитай [README_AGENTS.ru.md](README_AGENTS.ru.md). Это локальный профиль, его нельзя заменять общими советами установки. Рабочая линия — приватная minimax-m3. Не возвращай parallel2 без отдельного измерения: быстрый профиль parallel0/prefill16384, остальные запросы FIFO. Запускать через dacan.service; PLE после reboot восстанавливает ExecStartPre. Контекст на диске мог быть изменён1M→512K: не перезаписывать его по устаревшему manifest. Изменение кода в Git не является командой на развёртывание или перезапуск. Фактический источник/бинарь и ограничения измерений описаны в инструкции.
-
 
 DACAN runs the Qwen3.8-Flash-Next mixture-of-experts model (and its Coder, Swift 1.5 and Unsloth variants) on a
 normal PC: one NVIDIA or AMD graphics card plus system RAM, on Windows or Linux. It has a C++/CUDA/HIP engine

@@ -68,19 +68,6 @@ speech worse.
 The head gets the same stretched angles as the model (`src/core/mtp.cpp`, `rope_scaling()`), so this is not a bug in
 the code: the head was simply trained on other angles.
 
-**A probe on 27.10: the plain angles for the head under the model's YaRN did not help.** The engine had a switch that is
-not on this branch: the head computed its angles without YaRN and without the 1.1386 attention factor, the model with
-them. The engine confirmed the switch was on.
-
-| request | YaRN, the head on YaRN angles | YaRN, the head on plain angles |
-|---|---|---|
-| chat | 283/475 drafts (60%) | 283/482 and 274/486 (56-59%) |
-| code | 326/460 (71%) | 320/443 (72%) |
-
-So the acceptance does not drop because of the head's own angles but because YaRN changes the model states the head
-takes as input. Chat speed can only come back by training the head under YaRN (self-distillation). That was not done:
-the service stays at 1M with YaRN×4, chat ~76 tok/s.
-
 ## The service's configs
 
 | file | what |
