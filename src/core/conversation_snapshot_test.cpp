@@ -19,9 +19,12 @@ using namespace dacan::kernels;
 
 namespace {
 int checks = 0;
+int context_format = -1, context_mode = -1;
+int64_t context_extent = -1;
 void check(bool ok, const char* label) {
     ++checks;
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", label); std::exit(1); }
+    if (!ok) { std::fprintf(stderr, "FAIL: %s (format=%d mode=%d extent=%lld)\n", label,
+                            context_format,context_mode,(long long)context_extent); std::exit(1); }
 }
 void cuda_check(cudaError_t e) {
     if (e != cudaSuccess) { std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); std::exit(1); }
@@ -95,6 +98,9 @@ struct Fixture {
             for (size_t j=0;j<data.size();++j) data[j]=(uint8_t)(salt+i*31+j*7+j/257);
             if (!data.empty()) cuda_check(cudaMemcpy(sources[i],data.data(),data.size(),cudaMemcpyDefault));
         }
+        // A pageable H2D cudaMemcpy may return after staging, before its default-stream DMA completes. Snapshot
+        // transfers deliberately use a non-blocking stream, so fixture initialization must honor their sync contract.
+        cuda_check(cudaDeviceSynchronize());
     }
     void fill_after(uint8_t salt, int64_t first_dirty) {
         for (size_t i=0;i<sources.size();++i) {
@@ -140,6 +146,26 @@ void full_session(int fmt, int mode, int experts) {
         cuda_check(cudaDeviceSynchronize());
     };
     fill(13);
+    {
+        Fixture peer(fmt,mode);
+        SessionState dst;
+        dst.max_cells=ss.max_cells; dst.qsa_states=&peer.state;
+        dst.layer_hi=ss.layer_hi; dst.gdn_alloc=ss.gdn_alloc; dst.qsa_alloc=ss.qsa_alloc;
+        peer.alloc(dst.gdn_state,sizes.gdn); peer.alloc(dst.ple_hist,sizes.ple);
+        peer.alloc(peer.state.idx_tail,sizes.tail); peer.alloc(peer.state.idx_dead,sizes.dead);
+        peer.alloc(peer.state.idx_block_pos,sizes.block_pos);
+        check(conversation_running_copy(ss,dst,g,ids,err),"direct running-state transfer");
+        ConversationCheckpoint src_check,dst_check;
+        src_check.ids=ids; dst_check.ids=ids;
+        check(conversation_checkpoint_save(src_check,ss,g,err) && conversation_checkpoint_save(dst_check,dst,g,err),
+              "read direct running-state transfer");
+        check(src_check.gdn==dst_check.gdn && src_check.ple==dst_check.ple && src_check.tails==dst_check.tails &&
+              src_check.dead==dst_check.dead && src_check.block_pos==dst_check.block_pos,
+              "direct running state byte-exact against checkpoint path");
+        check(dst.ple_prev[0]==ids[ids.size()-2] && dst.ple_prev[1]==ids.back(),"direct PLE history tokens");
+        ++dst.qsa_ord0;
+        check(!conversation_running_copy(ss,dst,g,ids,err),"reject a different direct layer carve");
+    }
     ConversationCheckpoint checkpoint;
     checkpoint.ids.assign(ids.begin(),ids.begin()+3);
     check(conversation_checkpoint_save(checkpoint,ss,g,err),"save complete running checkpoint");
@@ -275,8 +301,9 @@ int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
     for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {
+        context_format=fmt; context_mode=mode;
         if (fmt==3 && mode!=0) continue;
-        Fixture f(fmt,mode);
+        Fixture f(fmt,mode), peer(fmt,mode);
         if (fmt==3) {
             std::string err;
             ConversationKv invalid;
@@ -297,6 +324,7 @@ int main() {
             }
         }
         for (int64_t upto : {0,1,3,4,5,63,64,65,96}) {
+            context_extent=upto;
             const bool index=mode!=2;
             std::string err;
             f.fill(13);
@@ -304,12 +332,41 @@ int main() {
             cuda_check(cudaDeviceSynchronize());
             check(conversation_kv_save(a,f.state,f.g,upto,index,err),"save A");
             check(a.bytes()==conversation_kv_bytes(f.state,f.g,upto,index),"size estimate equals snapshot payload");
+            peer.fill(177);
+            check(conversation_kv_copy(f.state,peer.state,f.g,upto,index,err),"direct K/V transfer");
+            cuda_check(cudaDeviceSynchronize());
+            ConversationKv direct;
+            check(conversation_kv_save(direct,peer.state,peer.g,upto,index,err),"read direct K/V transfer");
+            check(equal(a,direct),"direct K/V byte-exact against snapshot path");
+            uint64_t direct_fingerprint=0;
+            check(conversation_kv_verify(a,peer.state,peer.g,upto,index,direct_fingerprint,err),
+                  "direct transfer refreshes authoritative and resident ring bytes");
+            ConversationKv source_unchanged;
+            check(conversation_kv_save(source_unchanged,f.state,f.g,upto,index,err) && equal(a,source_unchanged),
+                  "direct transfer and verification leave source unchanged");
+            if (fmt==kKvInt8) {
+                peer.state.kv_rot=true;
+                check(!conversation_kv_copy(f.state,peer.state,f.g,upto,index,err),"direct transfer rejects foreign rotation");
+                peer.state.kv_rot=false;
+                ConversationKv unchanged;
+                check(conversation_kv_save(unchanged,peer.state,peer.g,upto,index,err) && equal(direct,unchanged),
+                      "rejected direct transfer leaves destination unchanged");
+            }
             f.fill(177);
             check(conversation_kv_save(b,f.state,f.g,upto,index,err),"save B");
             check(upto==0 || !equal(a,b),"fixture changes state");
             check(conversation_kv_restore(a,f.state,f.g,upto,index,err),"restore A over B");
             cuda_check(cudaDeviceSynchronize());
             check(conversation_kv_save(restored,f.state,f.g,upto,index,err),"read back restored A");
+            if (!equal(a,restored)) std::fprintf(stderr,"different parts K=%d V=%d KS=%d VS=%d pooled=%d\n",
+                a.k!=restored.k,a.v!=restored.v,a.k_scale!=restored.k_scale,a.v_scale!=restored.v_scale,a.pooled!=restored.pooled);
+            if (a.pooled!=restored.pooled) {
+                std::vector<uint8_t> want(a.pooled.size()),got(restored.pooled.size());
+                a.pooled.read(want.data(),0,want.size());restored.pooled.read(got.data(),0,got.size());
+                for(size_t z=0;z<want.size();++z) if(want[z]!=got[z]) {
+                    std::fprintf(stderr,"pooled first difference %zu of %zu: expected%d got%d\n",z,want.size(),want[z],got[z]);break;
+                }
+            }
             check(equal(a,restored),"A/B/A byte-exact K/V and indexer state");
             uint64_t fingerprint = 0;
             check(conversation_kv_verify(a,f.state,f.g,upto,index,fingerprint,err),"verify restored authoritative and resident bytes without rewriting them");

@@ -234,6 +234,40 @@ bool conversation_kv_part_sizes(const QsaState& st, const ModelGeometry& g, int6
     return true;
 }
 
+bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g,
+                          int64_t upto, bool index, std::string& error) {
+    Layout a{}, b{};
+    if (!layout(from, g, upto, index, a, error) || !valid(from, a, upto, error) ||
+        !layout(to, g, upto, index, b, error) || !valid(to, b, upto, error)) return false;
+    if (a.format != b.format || a.cells != b.cells || a.pooled_rows != b.pooled_rows ||
+        a.data != b.data || a.value_data != b.value_data || a.scales != b.scales ||
+        a.value_scales != b.value_scales || a.pooled != b.pooled) {
+        error = "conversation direct copy: incompatible K/V layouts";
+        return false;
+    }
+    const auto src = pools(from), dst = pools(to);
+    const std::array<size_t, 5> sizes = {a.data, a.value_data, a.scales, a.value_scales, a.pooled};
+    for (size_t i = 0; i < sizes.size(); ++i)
+        if (sizes[i] && (!src[i] || !dst[i])) {
+            error = "conversation direct copy: missing K/V buffer";
+            return false;
+        }
+    for (size_t i = 0; i < sizes.size(); ++i)
+        if (src[i] != dst[i] && !transfer(dst[i], src[i], sizes[i], error)) return false;
+    if (to.kv_mode == 1) dacan::kernels::kv_stream_reset(to.map, nullptr);
+    if (to.kv_mode == 2 && upto > 0) {
+        auto shapes = dacan::kernels::qsa_real_shapes();
+        shapes.n_head_kv = g.n_head_kv; shapes.head_dim = g.head_dim;
+        const int64_t end = (upto + shapes.page_size - 1) / shapes.page_size;
+        dacan::kernels::kv_ring_restore(qsa_attn_pools(to), to.host, qsa_kv_format(to),
+                                        std::max<int64_t>(0, end - to.n_slots), end, to.n_slots, shapes, nullptr);
+    }
+    const auto status = cudaGetLastError();
+    if (status == cudaSuccess) return true;
+    error = std::string("conversation direct copy residency: ") + cudaGetErrorString(status);
+    return false;
+}
+
 bool conversation_kv_source(SessionKvSource& out, const QsaState& st, const ModelGeometry& g,
                             int64_t upto, bool index, std::string& error) {
     Layout l{};

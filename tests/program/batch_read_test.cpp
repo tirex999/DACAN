@@ -12,6 +12,12 @@ int main() {
     // no --batch, or the pipelined groups: one run
     CHECK(batch_read_piece(false, false, false, false, 2048, 8) == 0);
     CHECK(batch_read_piece(true, true, true, false, 2048, 8) == 0);
+    // Opted-in pipelined groups yield every chunk beside live decoders, and keep pipeline-sized pieces otherwise.
+    CHECK(batch_read_piece(true, true, true, true, 2048, 8, true) == 2048);
+    CHECK(batch_read_piece(true, true, true, false, 2048, 8, true) == 16384);
+    CHECK(batch_read_piece(true, true, true, true, 0, 0, true) == 1);
+    CHECK(batch_read_piece(true, true, true, false, 2048, 0, true) == 0);
+    CHECK(batch_read_piece(false, true, true, true, 2048, 8, true) == 0);
     // one GPU: a chunk per piece, whether or not a slot decodes (the yield point is the chunk boundary)
     CHECK(batch_read_piece(true, false, false, false, 2048, 8) == 2048);
     CHECK(batch_read_piece(true, false, false, true, 2048, 8) == 2048);
