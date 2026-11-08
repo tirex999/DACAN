@@ -97,6 +97,39 @@ function headers(json = false) {
 $("api-key").value = store.get("apikey", "");
 $("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); toast("success", t("API key saved"), t("Kept in this browser only.")); };
 
+// ------------------------------------------------------------------ simultaneous users (the config's "slots", 06.11.2026)
+// Same key as About -> Model settings, but in the header: the owner asked for the switch where he looks.  The
+// value is the engine's --batch N; a change restarts the model, so the switch asks first.
+async function loadSlotsQuick() {
+  try {
+    const r = await fetch("config", {headers: headers()});
+    if (!r.ok) return;                                   // an older server, or no key yet
+    const c = await r.json();
+    const k = (c.keys || []).find((x) => x.key === "slots");
+    if (!k) return;
+    const sel = $("slots-quick");
+    sel.innerHTML = (k.choices || [1, 2, 3, 4]).map((n) => `<option value="${n}">${n}</option>`).join("");
+    if (k.value != null) sel.value = String(k.value);
+    $("slots-box").hidden = false;
+  } catch (e) { /* no switch, the card in Settings stays */ }
+}
+$("slots-quick").onchange = async () => {
+  const n = Number($("slots-quick").value);
+  if (!confirm(t("The model restarts with {n} simultaneous users (about 2 minutes). Continue?", {n}))) {
+    loadSlotsQuick();
+    return;
+  }
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set: {slots: n}})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    toast("success", t("Saved"), b.engine === "restarting" ? t("The model restarts; requests wait meanwhile.") : "", 6000);
+  } catch (e) {
+    toast("error", t("Not saved"), String(e.message || e), 6000);
+  }
+};
+loadSlotsQuick();
+
 let health = {model: "dacan", images: false, max_context: 0}, healthLoaded = false;
 // the texts that come from /health: the attach button's tip, the empty chat's line with the model's name
 function healthTexts() {
@@ -165,6 +198,8 @@ function buildDevices(st) {
       <div class="dev-card__value"><span class="st-metric__value" id="dv-gpu${i}">–</span><span class="muted small">${esc(t("load"))}</span></div>
       ${sparkSvg(`sp-gpu${i}`)}
       <dl class="dev-card__rows">${row(`dv-gpu${i}-mem`, "VRAM")}${row(`dv-gpu${i}-temp`, "Temperature")}
+        ${row(`dv-gpu${i}-smclock`, "SM clock")}${row(`dv-gpu${i}-memclock`, "VRAM clock")}
+        ${row(`dv-gpu${i}-hotspot`, "Hot spot")}${row(`dv-gpu${i}-vramtemp`, "VRAM temp")}
         ${row(`dv-gpu${i}-power`, "Power")}${row(`dv-gpu${i}-pcie`, "PCIe")}</dl>
     </div>`).join("") + sockets.map((s, i) => `
     <div class="st-card dev-card" data-kind="cpu">
@@ -321,6 +356,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     detail = t("last: {n} tokens", {n: last.output_tokens}) + (last.decode_tok_s ? t(" at {x} tok/s", {x: fmt(last.decode_tok_s, 1)}) : "");
   }
   $("state-label").textContent = label;
+  if (live.parallel > 1) {
+    const busy = (live.slots || []).filter((s) => s.state !== "idle").length;
+    const concurrency = t("Requests: {n} · busy slots: {a}/{b}", {n: live.running || 0, a: busy, b: live.parallel});
+    detail = detail ? `${detail} · ${concurrency}` : concurrency;
+  }
   $("state-detail").textContent = detail;
   $("state-bar").style.width = `${pct}%`;
 
@@ -330,7 +370,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const lastDec = (requests || []).find((r) => r.decode_tok_s != null);
   const speed = live.state === "generating" ? live.tok_s : lastDec ? lastDec.decode_tok_s : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), t("t/s"),
-            live.state === "generating" ? t("Decode now")
+            live.state === "generating" ? t(live.parallel > 1 ? "Decode now · total" : "Decode now")
             : lastDec ? t("Decode last answer · {n} tokens", {n: lastDec.output_tokens}) : t("Decode"));
   // the prompt read of the last request that read enough fresh tokens to measure it: a few tokens take the engine's
   // fixed start-up time, not reading time
@@ -362,10 +402,12 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setMetric("power", hw.gpu_power == null ? null : fmt(hw.gpu_power), t("W"),
             hw.gpu_power_limit ? t("of {x} W limit", {x: fmt(hw.gpu_power_limit)}) : "");
   spark("sp-power", h.gpu_power, hw.gpu_power_limit);
-  const gen = hw.gpu_pcie_gen_max || hw.gpu_pcie_gen;
-  setMetric("pcie", gen ? `Gen${gen}` : null, hw.gpu_pcie_width ? `x${hw.gpu_pcie_width}` : "",
-            hw.gpu_pcie_rx_mb == null ? "" : t("to GPU {x} MB/s", {x: fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)}) +
-            (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? t(" · idle Gen{g}", {g: String(hw.gpu_pcie_gen)}) : ""));
+  // Show each current link: a healthy first GPU must not hide a narrow second one.
+  const links = (hw.gpus || []).length ? hw.gpus : [{pcie_gen: hw.gpu_pcie_gen, pcie_width: hw.gpu_pcie_width}];
+  const linkText = (g) => g.pcie_gen ? `Gen${g.pcie_gen} x${g.pcie_width || "?"}` : "–";
+  setMetric("pcie", links.map((g) => `x${g.pcie_width || "?"}`).join(" / "), "",
+            links.map((g) => `${g.index == null ? "" : `GPU ${g.index}: `}${linkText(g)}`).join(" · ") +
+            (hw.gpu_pcie_rx_mb == null ? "" : " · " + t("to GPU {x} MB/s", {x: fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)})));
   spark("sp-pcie", h.gpu_pcie_rx_mb);
   setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", [(st.sockets || []).length > 1 ? t("{n} sockets", {n: st.sockets.length}) : "",
             st.threads ? `${st.cores ? `${t("{n} cores", {n: st.cores})} · ` : ""}${t("{n} threads", {n: st.threads})}` : "",
@@ -389,8 +431,15 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     setText(`dv-gpu${i}-mem`, g.mem_total ? `${gb(g.mem_used)} / ${gb(g.mem_total, 0)} ${t("GB")}` : null);
     setText(`dv-gpu${i}-temp`, g.temp == null ? null : `${fmt(g.temp)} °C`);
     const te = $(`dv-gpu${i}-temp`); if (te) te.dataset.hot = g.temp >= 80 ? "1" : "";
+    // The clocks and the extra temperature sensors: a card that has no such sensor (no hot spot, no memory
+    // temperature) says NA rather than a dash, so a missing reading is not mistaken for a zero.
+    const na = (v) => v == null ? t("NA") : v;
+    setText(`dv-gpu${i}-smclock`, na(g.sm_clock == null ? null : `${fmt(g.sm_clock)} MHz`));
+    setText(`dv-gpu${i}-memclock`, na(g.mem_clock == null ? null : `${fmt(g.mem_clock)} MHz`));
+    setText(`dv-gpu${i}-hotspot`, na(g.temp_hotspot == null ? null : `${fmt(g.temp_hotspot)} °C`));
+    setText(`dv-gpu${i}-vramtemp`, na(g.temp_vram == null ? null : `${fmt(g.temp_vram)} °C`));
     setText(`dv-gpu${i}-power`, g.power == null ? null : `${fmt(g.power)} ${t("W")}${g.power_limit ? t(" of {x}", {x: fmt(g.power_limit)}) : ""}`);
-    const gn = g.pcie_gen_max || g.pcie_gen;
+    const gn = g.pcie_gen;
     setText(`dv-gpu${i}-pcie`, gn ? `Gen${gn} x${g.pcie_width || "?"}${g.pcie_rx_mb == null ? "" :
             ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb || 0, (g.pcie_tx_mb || 0) < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
   });
