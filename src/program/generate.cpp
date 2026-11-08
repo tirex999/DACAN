@@ -4343,6 +4343,67 @@ int main(int argc, char** argv) {
             batch_mtp = false;
         }
     }
+    dacan::core::ArenaExpertSource arena_src;
+    bool expert_arena_ready = false;
+    auto load_expert_arena = [&]() -> bool {
+        arena_src.set_gguf(o.native_preset);   // plan v0.3 P6: a native pack may take its experts from shard 1
+        if (o.numa) {   // DACAN --numa: each group's rows of every expert in its node's memory (the pool's static schedule)
+            const dacan::kernels::cpu::PoolNuma pn = pool_numa_groups(o);
+            if (pn.cores.size() >= 2) arena_src.set_numa(pn.cores);
+            else std::fprintf(stderr, "dacan generate: --numa: fewer than two NUMA nodes with allowed cores - "
+                                      "the default layout\n");
+        }
+        // Under WDDM (Windows, WSL2), a multi-GPU run (a layer split, or remote experts) starts with at most 8 GiB of
+        // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
+        // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
+        // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
+        // such limit, so there the whole arena is pinned (#253).  DACAN_ARENA_PIN_GIB overrides both ways.
+        const int pin_env = dacan::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
+        const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
+        const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
+        if (pin_env >= 0)
+            std::fprintf(stderr, "dacan generate: DACAN_ARENA_PIN_GIB=%d: %s\n", pin_env,
+                         pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
+        else if (pin_wddm_cap)
+            std::fprintf(stderr, "dacan generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
+                                 "(DACAN_ARENA_PIN_GIB changes it)\n");
+        if (!arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
+                            o.shared_expert_arena)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
+            return false;
+        }
+        if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
+            std::fprintf(stderr, "dacan generate: WARNING: %s\n", arena_src.ram_warning().c_str());
+        std::fprintf(stderr, "dacan generate: expert arena: %s\n", arena_src.note().c_str());
+        std::fprintf(stderr, "dacan generate: loaded %.2f GiB at %.2f GiB/s\n",
+                     (double) dacan::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
+                     arena_src.load_gib_per_second());
+        // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
+        // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
+        // scheduler's defaults - Below normal priority and a least-privilege token - were the only
+        // difference between the runs).  Say so instead of letting the user blame the disk; see
+        // docs/DETAILS.md, "Running it at startup (Task Scheduler)".
+#ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
+        if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
+            std::fprintf(stderr,
+                         "dacan generate: hint: ~24x below what this hardware streams from a normal "
+                         "launch. If DACAN is started by Task Scheduler or a service, register the task "
+                         "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
+                         "defaults (Below normal + a least-privilege token) throttle the load. See "
+                         "docs/DETAILS.md ('Running it at startup').\n");
+        }
+#endif
+        expert_arena_ready = true;
+        return true;
+    };
+#if defined(__linux__)
+    // Both GPU contexts exist here. Place the CPU rows before per-slot pinned host pools can consume a socket.
+    // WDDM keeps its original allocation order; this order is opt-in on Linux only.
+    if (ple_lock_deferred && !under_wddm()) {
+        std::fprintf(stderr,"dacan generate: placing NUMA expert arena before batch slot host pools\n");
+        if (!load_expert_arena()) return 1;
+    }
+#endif
     std::vector<std::vector<std::unique_ptr<dacan::core::SessionState>>> bslot_ss;
     if (o.batch != 0) {
         const int cap = dacan::kernels::kVerifyMaxT;
@@ -4624,7 +4685,6 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    dacan::core::ArenaExpertSource arena_src;
     dacan::core::ExpertSource* srcp = nullptr;
     if (o.mmap_experts) {
         // FileExpertSource maps the pack's experts.bin: a canonical pack has it; a native (IQ) pack has it when
@@ -4705,53 +4765,7 @@ int main(int argc, char** argv) {
         }
         srcp = &src;
     } else {
-        arena_src.set_gguf(o.native_preset);   // plan v0.3 P6: a native pack may take its experts from shard 1
-        if (o.numa) {   // DACAN --numa: each group's rows of every expert in its node's memory (the pool's static schedule)
-            const dacan::kernels::cpu::PoolNuma pn = pool_numa_groups(o);
-            if (pn.cores.size() >= 2) arena_src.set_numa(pn.cores);
-            else std::fprintf(stderr, "dacan generate: --numa: fewer than two NUMA nodes with allowed cores - "
-                                      "the default layout\n");
-        }
-        // Under WDDM (Windows, WSL2), a multi-GPU run (a layer split, or remote experts) starts with at most 8 GiB of
-        // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
-        // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
-        // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
-        // such limit, so there the whole arena is pinned (#253).  DACAN_ARENA_PIN_GIB overrides both ways.
-        const int pin_env = dacan::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
-        const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
-        const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
-        if (pin_env >= 0)
-            std::fprintf(stderr, "dacan generate: DACAN_ARENA_PIN_GIB=%d: %s\n", pin_env,
-                         pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
-        else if (pin_wddm_cap)
-            std::fprintf(stderr, "dacan generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
-                                 "(DACAN_ARENA_PIN_GIB changes it)\n");
-        if (!arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
-                            o.shared_expert_arena)) {
-            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
-            return 1;
-        }
-        if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
-            std::fprintf(stderr, "dacan generate: WARNING: %s\n", arena_src.ram_warning().c_str());
-        std::fprintf(stderr, "dacan generate: expert arena: %s\n", arena_src.note().c_str());
-        std::fprintf(stderr, "dacan generate: loaded %.2f GiB at %.2f GiB/s\n",
-                     (double) dacan::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
-                     arena_src.load_gib_per_second());
-        // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
-        // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
-        // scheduler's defaults - Below normal priority and a least-privilege token - were the only
-        // difference between the runs).  Say so instead of letting the user blame the disk; see
-        // docs/DETAILS.md, "Running it at startup (Task Scheduler)".
-#ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
-        if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
-            std::fprintf(stderr,
-                         "dacan generate: hint: ~24x below what this hardware streams from a normal "
-                         "launch. If DACAN is started by Task Scheduler or a service, register the task "
-                         "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
-                         "defaults (Below normal + a least-privilege token) throttle the load. See "
-                         "docs/DETAILS.md ('Running it at startup').\n");
-        }
-#endif
+        if (!expert_arena_ready && !load_expert_arena()) return 1;
         srcp = &arena_src;
     }
     if (ple_lock_deferred) {
@@ -9053,7 +9067,7 @@ int main(int argc, char** argv) {
                         (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
                         o.batch > 0 ? (" batch_slots=" + std::to_string(o.batch) +
                                        " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
-                                       " batch_groups=" + std::to_string(o.batch_groups)).c_str() : "");
+                                       " batch_groups=" + std::to_string(o.batch_groups) + " batch_release_ack=1").c_str() : "");
         }
         // issue #29: a request whose heartbeat (tokens, prompt chunks, verify windows) stops for this long is stuck on
         // a flag nobody will raise - end the engine with where it was, so the server starts it again instead of the
@@ -9862,6 +9876,20 @@ int main(int argc, char** argv) {
             }
             // --batch: BSTOP <slot> ends that slot at its next batch window; BGEN <slot> <max_new> ... reads the
             // request's prompt and first token as a GEN 1, then continues it in that slot
+            if (line.rfind("BRELEASE ", 0) == 0) {
+                int b = -1; unsigned long long tag = 0;
+                if (std::sscanf(line.c_str(), "BRELEASE %d %llu", &b, &tag) != 2 || b < 0 || b >= (int) bs.size()) {
+                    std::printf("ERR BRELEASE: invalid slot or tag\n"); std::fflush(stdout); continue;
+                }
+                // The command loop drained every in-flight group above. This is an ownerless slot, so no consumer
+                // needs its completion. The tagged fence follows all old BT/BDONE on stdout, including an already
+                // idle slot; only this fence permits the server to assign a new owner.
+                BSlot& sl = bs[(size_t) b];
+                sl.active = false; sl.partial = false; sl.cached = false; sl.stop = false; sl.draft_ready = false;
+                if (!batch_on()) dacan::core::progress().busy.store(false);
+                std::printf("BRELEASED %d %llu\n", b, tag); std::fflush(stdout);
+                continue;
+            }
             if (line.rfind("BSTOP ", 0) == 0) {
                 const int b = std::atoi(line.c_str() + 6);
                 if (b >= 0 && b < (int) bs.size()) bs[(size_t) b].stop = true;
