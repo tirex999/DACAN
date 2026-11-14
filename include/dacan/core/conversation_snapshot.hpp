@@ -25,11 +25,6 @@ bool conversation_kv_validate(const ConversationKv& image, const QsaState& state
                               int64_t upto, bool include_index, std::string& error);
 bool conversation_kv_restore(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
                              int64_t upto, bool include_index, std::string& error);
-// Session-to-session transfer without allocating a host snapshot. Both layouts are validated before writes;
-// authoritative pools are copied directly and the destination's streamed/ring residency is refreshed.
-// Caller synchronizes the device before this call and after all layers, as for save/restore.
-bool conversation_kv_copy(const QsaState& source, const QsaState& destination, const ModelGeometry& g,
-                          int64_t upto, bool include_index, std::string& error);
 // Diagnostic read-back after a synchronized restore. Uses 64 KiB of stack
 // workspace, compares authoritative bytes and resident draft-ring pages, and
 // fingerprints the authoritative payload only. Never changes model state.
@@ -65,9 +60,6 @@ bool conversation_checkpoint_save(ConversationCheckpoint& checkpoint, const Sess
                                   const ModelGeometry& g, std::string& error);
 bool conversation_checkpoint_restore(const ConversationCheckpoint& checkpoint, SessionState& session,
                                      const ModelGeometry& g, std::string& error);
-// The current running state copied directly between matching layer carves (no checkpoint/host round trip).
-bool conversation_running_copy(const SessionState& source, SessionState& destination, const ModelGeometry& g,
-                               const std::vector<int32_t>& ids, std::string& error);
 
 struct ConversationView {
     const std::vector<int32_t>& ids;

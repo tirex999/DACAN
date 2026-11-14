@@ -14,15 +14,14 @@ namespace dacan::program {
 ///   beside_slots: some slot is decoding (its windows run between the pieces)
 ///   layer_split / piped: the read goes through a layer split's stages / the pipelined groups
 ///   chunks_per_piece: for a layer split with no slot decoding, the pieces' length in chunks (0: one run)
-///   pipe_interleave: opt in to pieces for pipelined groups; the caller must service and drain their windows
 /// A layer split reads its stages as a pipeline over one run's chunks, so a piece costs a pipeline fill; with slots
 /// decoding the pieces are single chunks anyway.  With no slot decoding a piece is `chunks_per_piece` chunks: long
 /// enough to keep the pipeline full, short enough that a BYIELD is taken within a few chunks (it used to wait for the
 /// whole prompt, and the long prompt then held its slot: "ERR BGEN: no such free slot" for the request that should
 /// have taken over).
 inline int64_t batch_read_piece(bool batch, bool piped, bool layer_split, bool beside_slots, int64_t chunk,
-                                int64_t chunks_per_piece, bool pipe_interleave = false) {
-    if (!batch || (piped && !pipe_interleave)) return 0;
+                                int64_t chunks_per_piece) {
+    if (!batch || piped) return 0;
     chunk = std::max<int64_t>(chunk, 1);
     if (!layer_split || beside_slots) return chunk;
     return chunks_per_piece > 0 ? chunk * chunks_per_piece : 0;

@@ -2781,7 +2781,7 @@ bool Verifier::commit_slots(std::string& err) {
     return commit_slot_prefixes(keep.data(), err);
 }
 
-bool Verifier::commit_slot_prefixes(const int* keep, std::string& err, bool asynchronous) {
+bool Verifier::commit_slot_prefixes(const int* keep, std::string& err) {
     const OnDevice on_device(device_);
     if (!last_batch_ || last_t_ < 1) { err = "verify: commit_slots without a batch window"; return false; }
     const int S = last_t_;
@@ -2805,9 +2805,8 @@ bool Verifier::commit_slot_prefixes(const int* keep, std::string& err, bool asyn
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const cudaError_t le = cudaGraphLaunch(commit_bm_[bkey(last_rows_, S, row_base_)], cs_);
     if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
-    const cudaError_t se = asynchronous ? cudaEventRecord(commit_done_, cs_) : cudaStreamSynchronize(cs_);
+    const cudaError_t se = cudaStreamSynchronize(cs_);
     if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }
-    commit_pending_ = asynchronous;
     if (ple_stage())
         for (int t = 0; t < S;) {
             const int first = t;
@@ -2819,18 +2818,7 @@ bool Verifier::commit_slot_prefixes(const int* keep, std::string& err, bool asyn
             }
         }
     ms_commit += ms_since(t0);
-    return next_ == nullptr || next_->commit_slot_prefixes(keep, err, asynchronous);
-}
-
-int Verifier::poll_slot_commit(std::string& err) {
-    const OnDevice on_device(device_);
-    if (commit_pending_) {
-        const cudaError_t q = cudaEventQuery(commit_done_);
-        if (q == cudaErrorNotReady) return 0;
-        if (q != cudaSuccess) { err = std::string("verify: pending slot commit: ") + cudaGetErrorString(q); return -1; }
-        commit_pending_ = false;
-    }
-    return next_ ? next_->poll_slot_commit(err) : 1;
+    return next_ == nullptr || next_->commit_slot_prefixes(keep, err);
 }
 
 bool Verifier::sample_rows(int S, std::string& err) {
@@ -2849,21 +2837,16 @@ bool Verifier::sample_rows(int S, std::string& err) {
 }
 
 bool Verifier::batch_launch(int base, int S, const int32_t* tokens, const int64_t* pos, std::string& err) {
+    const OnDevice on_device(device_);
+    if (b_running_) { err = "verify: batch_launch while this stage is busy"; return false; }
     int rows[8] = {};
     for (int t = 0; t < S && t < 8; ++t) rows[t] = base + t;
-    return batch_launch_rows(rows, S, base, tokens, pos, false, err);
-}
-
-bool Verifier::batch_launch_rows(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
-                                 bool defer_commit, std::string& err) {
-    const OnDevice on_device(device_);
-    if (b_running_ || (defer_commit && commit_pending_)) { err = "verify: batch_launch while this verifier is busy"; return false; }
-    if (!stage_batch(rows, S, hbase, tokens, pos, err)) return false;
-    cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(rows, S, hbase)], cs_);
-    if (le == cudaSuccess && !defer_commit) le = cudaGraphLaunch(commit_bm_[bkey(rows, S, hbase)], cs_);
+    if (!stage_batch(rows, S, base, tokens, pos, err)) return false;
+    cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(rows, S, base)], cs_);
+    if (le == cudaSuccess) le = cudaGraphLaunch(commit_bm_[bkey(rows, S, base)], cs_);   // right behind it: every row is kept
     if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
     (void) cudaStreamQuery(cs_);
-    if (!defer_commit && ple_stage())   // the host's side of an unconditional commit
+    if (ple_stage())   // the host's side of the commit (the hash's last two tokens)
         for (int t = 0; t < S; ++t) {
             SessionState& sx = *slots_[(size_t) rows[t]];
             sx.ple_prev[0] = sx.ple_prev[1];

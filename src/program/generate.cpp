@@ -3151,8 +3151,6 @@ int main(int argc, char** argv) {
     // is a mapping of the ORIGINAL second GGUF shard, the six weights are already loaded in the arena, and the
     // three buffers are the only allocation.
     dacan::kernels::PleTable ple_table;
-    bool ple_lock_deferred = false;
-    dacan::kernels::PleIoOptions deferred_ple_io;
     std::vector<float> ple_emb_host((size_t) dacan::kernels::NG_N_EMBD);
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
@@ -3160,13 +3158,6 @@ int main(int argc, char** argv) {
         dacan::kernels::PleIoOptions pio;
         pio.mode = o.ple_io == "mmap" || o.ple_io == "ram" ? dacan::kernels::PleIo::Mmap : dacan::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
-        // On a two-socket host the PLE table can consume the local pages needed by the expert-row split. Leave
-        // its file pages reclaimable until the arena has placed/pinned its rows; then keep the same RAM contract.
-        if (const char* v = std::getenv("DACAN_NUMA_ARENA_FIRST"); o.numa && !o.mmap_experts && pio.lock && v && std::atoi(v) != 0) {
-            ple_lock_deferred = true;
-            pio.lock = false;
-            std::fprintf(stderr, "dacan generate: deferring PLE RAM lock until after NUMA expert placement\n");
-        }
         const auto tpl = Clock::now();
         pio.max_inflight = (uint32_t) o.ple_inflight;
         pio.cache_rows = (uint64_t) o.ple_row_cache;
@@ -3181,10 +3172,6 @@ int main(int argc, char** argv) {
             pio.keepalive_ms = ka != nullptr && *ka ? std::clamp(std::atof(ka), 0.0, 10000.0) : 100.0;
             pio.keepalive_window_s = kw != nullptr && *kw ? std::clamp(std::atof(kw), 1.0, 86400.0) : 60.0;
             if (pio.mode != dacan::kernels::PleIo::Direct || !pio.io_thread) pio.keepalive_ms = 0;
-        }
-        if (ple_lock_deferred) {
-            deferred_ple_io = pio;
-            deferred_ple_io.lock = true;
         }
         if (!ple_table.open(o.ple_gguf, err, pio)) {
             std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
@@ -4307,10 +4294,6 @@ int main(int argc, char** argv) {
     // pipelined slot groups run neither --batch-mtp's drafts nor the batch adaptive tier (--adapt-async 1), so when one of
     // them is asked for and the groups were not given, the default is one group (batch_groups.hpp).  Evaluated again
     // once the slots that fit are known, and BEFORE the --batch-mtp gate below, which must see the resolved number.
-    const bool allow_batch_pipe_mtp = [] {
-        const char* v = std::getenv("DACAN_BATCH_PIPE_MTP");
-        return v && std::atoi(v) != 0;
-    }();
     auto batch_groups_for = [&](bool mtp_on) {
         dacan::program::batch_groups::Input bin;
         bin.set = o.batch_groups_set;
@@ -4318,7 +4301,7 @@ int main(int argc, char** argv) {
         bin.given = o.batch_groups;
         bin.batch = o.batch;
         bin.later_stages = (int) stages.size();
-        bin.batch_mtp = mtp_on && !allow_batch_pipe_mtp;
+        bin.batch_mtp = mtp_on;
         bin.adapt_async = o.adapt_async != 0;
         return dacan::program::batch_groups::resolve(bin);
     };
@@ -4331,10 +4314,8 @@ int main(int argc, char** argv) {
                         ? "it needs each stage of a layer split on its own GPU"
                         : !o.serve ? "it needs --serve" : nullptr;
         // the groups it would run with (the default gives way to it: one group; a number or auto given pipelines)
-        if (why == nullptr && !stages.empty() && batch_groups_for(true).groups > 1 && !allow_batch_pipe_mtp)
+        if (why == nullptr && !stages.empty() && batch_groups_for(true).groups > 1)
             why = "it does not combine with --batch-groups (pipelined slot groups) yet";
-        if (why == nullptr && batch_groups_for(true).groups > 2)
-            why = "pipelined MTP currently supports at most two slot groups";
         // (a layer split with helper-GPU expert caches or --remote-expert-opt has not been run with slot drafters)
         if (why == nullptr && !stages.empty() && (remote_caches || o.remote_expert_opt))
             why = "it is not run with helper expert caches on a layer split";
@@ -4343,67 +4324,6 @@ int main(int argc, char** argv) {
             batch_mtp = false;
         }
     }
-    dacan::core::ArenaExpertSource arena_src;
-    bool expert_arena_ready = false;
-    auto load_expert_arena = [&]() -> bool {
-        arena_src.set_gguf(o.native_preset);   // plan v0.3 P6: a native pack may take its experts from shard 1
-        if (o.numa) {   // DACAN --numa: each group's rows of every expert in its node's memory (the pool's static schedule)
-            const dacan::kernels::cpu::PoolNuma pn = pool_numa_groups(o);
-            if (pn.cores.size() >= 2) arena_src.set_numa(pn.cores);
-            else std::fprintf(stderr, "dacan generate: --numa: fewer than two NUMA nodes with allowed cores - "
-                                      "the default layout\n");
-        }
-        // Under WDDM (Windows, WSL2), a multi-GPU run (a layer split, or remote experts) starts with at most 8 GiB of
-        // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
-        // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
-        // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
-        // such limit, so there the whole arena is pinned (#253).  DACAN_ARENA_PIN_GIB overrides both ways.
-        const int pin_env = dacan::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
-        const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
-        const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
-        if (pin_env >= 0)
-            std::fprintf(stderr, "dacan generate: DACAN_ARENA_PIN_GIB=%d: %s\n", pin_env,
-                         pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
-        else if (pin_wddm_cap)
-            std::fprintf(stderr, "dacan generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
-                                 "(DACAN_ARENA_PIN_GIB changes it)\n");
-        if (!arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
-                            o.shared_expert_arena)) {
-            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
-            return false;
-        }
-        if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
-            std::fprintf(stderr, "dacan generate: WARNING: %s\n", arena_src.ram_warning().c_str());
-        std::fprintf(stderr, "dacan generate: expert arena: %s\n", arena_src.note().c_str());
-        std::fprintf(stderr, "dacan generate: loaded %.2f GiB at %.2f GiB/s\n",
-                     (double) dacan::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
-                     arena_src.load_gib_per_second());
-        // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
-        // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
-        // scheduler's defaults - Below normal priority and a least-privilege token - were the only
-        // difference between the runs).  Say so instead of letting the user blame the disk; see
-        // docs/DETAILS.md, "Running it at startup (Task Scheduler)".
-#ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
-        if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
-            std::fprintf(stderr,
-                         "dacan generate: hint: ~24x below what this hardware streams from a normal "
-                         "launch. If DACAN is started by Task Scheduler or a service, register the task "
-                         "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
-                         "defaults (Below normal + a least-privilege token) throttle the load. See "
-                         "docs/DETAILS.md ('Running it at startup').\n");
-        }
-#endif
-        expert_arena_ready = true;
-        return true;
-    };
-#if defined(__linux__)
-    // Both GPU contexts exist here. Place the CPU rows before per-slot pinned host pools can consume a socket.
-    // WDDM keeps its original allocation order; this order is opt-in on Linux only.
-    if (ple_lock_deferred && !under_wddm()) {
-        std::fprintf(stderr,"dacan generate: placing NUMA expert arena before batch slot host pools\n");
-        if (!load_expert_arena()) return 1;
-    }
-#endif
     std::vector<std::vector<std::unique_ptr<dacan::core::SessionState>>> bslot_ss;
     if (o.batch != 0) {
         const int cap = dacan::kernels::kVerifyMaxT;
@@ -4527,7 +4447,6 @@ int main(int argc, char** argv) {
             // runs on the first stage, as for the solo drafter (`mtp.set_ple_session(&ss)` above).
             for (int b = 0; b < o.batch; ++b) {
                 auto d = std::make_unique<dacan::core::MtpDrafter>();
-                if (allow_batch_pipe_mtp && o.batch_groups == 2 && !stages.empty()) d->set_force_capture(true);
                 if (!d->load(o.mtp, draft_geometry, *bslot_ss.back()[(size_t) b], o.spec, err, o.mtp_window, &mtp)) {
                     std::fprintf(stderr, "dacan generate: batch MTP slot %d: %s%s\n", b, err.c_str(),
                                  vram_free_note().c_str());
@@ -4685,6 +4604,7 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    dacan::core::ArenaExpertSource arena_src;
     dacan::core::ExpertSource* srcp = nullptr;
     if (o.mmap_experts) {
         // FileExpertSource maps the pack's experts.bin: a canonical pack has it; a native (IQ) pack has it when
@@ -4765,20 +4685,54 @@ int main(int argc, char** argv) {
         }
         srcp = &src;
     } else {
-        if (!expert_arena_ready && !load_expert_arena()) return 1;
-        srcp = &arena_src;
-    }
-    if (ple_lock_deferred) {
-        // PleTable's object address (ss.ple.table) stays fixed. No prompt/token has used the table yet.
-        const auto tp = Clock::now();
-        if (!ple_table.open(o.ple_gguf, err, deferred_ple_io)) {
-            std::fprintf(stderr, "dacan generate: deferred PLE RAM lock: %s\n", err.c_str());
+        arena_src.set_gguf(o.native_preset);   // plan v0.3 P6: a native pack may take its experts from shard 1
+        if (o.numa) {   // DACAN --numa: each group's rows of every expert in its node's memory (the pool's static schedule)
+            const dacan::kernels::cpu::PoolNuma pn = pool_numa_groups(o);
+            if (pn.cores.size() >= 2) arena_src.set_numa(pn.cores);
+            else std::fprintf(stderr, "dacan generate: --numa: fewer than two NUMA nodes with allowed cores - "
+                                      "the default layout\n");
+        }
+        // Under WDDM (Windows, WSL2), a multi-GPU run (a layer split, or remote experts) starts with at most 8 GiB of
+        // mapped host pages: pinning all of it into two contexts leaves WDDM refusing every later allocation -
+        // measured on the 5080 + 3090 rig: cudaMemGetInfo and the next cudaMalloc fail.  Unregistered layers remain
+        // in the resident arena; their streamed experts go through the pinned staging ring.  A Linux driver has no
+        // such limit, so there the whole arena is pinned (#253).  DACAN_ARENA_PIN_GIB overrides both ways.
+        const int pin_env = dacan::core::arena_pin_cap_gib();   // -1 unset, -2 "auto" (#243, Windows sliced pin)
+        const bool pin_wddm_cap = pin_env < 0 && (o.expert_cache_remote[0] > 0 || multi_gpu) && under_wddm();
+        const uint64_t pin_limit = pin_env >= 0 ? (uint64_t) pin_env << 30 : pin_wddm_cap ? (8ull << 30) : 0;
+        if (pin_env >= 0)
+            std::fprintf(stderr, "dacan generate: DACAN_ARENA_PIN_GIB=%d: %s\n", pin_env,
+                         pin_env == 0 ? "the whole expert arena is pinned" : "the expert arena's pinning is capped");
+        else if (pin_wddm_cap)
+            std::fprintf(stderr, "dacan generate: multi-GPU under WDDM: at most 8 GiB of the expert arena is pinned "
+                                 "(DACAN_ARENA_PIN_GIB changes it)\n");
+        if (!arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, pin_limit,
+                            o.shared_expert_arena)) {
+            std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
         }
-        if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
-        std::fprintf(stderr, "dacan generate: deferred PLE table %s in %.1f s\n",
-                     ple_table.locked() ? "locked in RAM" : "loaded (not locked)",
-                     std::chrono::duration<double>(Clock::now() - tp).count());
+        if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
+            std::fprintf(stderr, "dacan generate: WARNING: %s\n", arena_src.ram_warning().c_str());
+        std::fprintf(stderr, "dacan generate: expert arena: %s\n", arena_src.note().c_str());
+        std::fprintf(stderr, "dacan generate: loaded %.2f GiB at %.2f GiB/s\n",
+                     (double) dacan::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
+                     arena_src.load_gib_per_second());
+        // A rate under ~0.2 GiB/s is not the hardware.  Task Scheduler / service contexts throttle this
+        // read+fill about 24x (measured 0.05 vs 1.42 GiB/s for the same binary, args and cache state; the
+        // scheduler's defaults - Below normal priority and a least-privilege token - were the only
+        // difference between the runs).  Say so instead of letting the user blame the disk; see
+        // docs/DETAILS.md, "Running it at startup (Task Scheduler)".
+#ifdef _WIN32   // a Windows launch context; elsewhere a load this slow is the disk
+        if (arena_src.load_gib_per_second() > 0.0 && arena_src.load_gib_per_second() < 0.2) {
+            std::fprintf(stderr,
+                         "dacan generate: hint: ~24x below what this hardware streams from a normal "
+                         "launch. If DACAN is started by Task Scheduler or a service, register the task "
+                         "with Priority 4 (Normal) and 'Run with highest privileges' - the scheduler's "
+                         "defaults (Below normal + a least-privilege token) throttle the load. See "
+                         "docs/DETAILS.md ('Running it at startup').\n");
+        }
+#endif
+        srcp = &arena_src;
     }
     // DACAN --threads / --threads-smt from the environment when not on the command line (a service sets them there);
     // one group (no --numa): the existing worker count, the draining host counted
@@ -7461,8 +7415,6 @@ int main(int argc, char** argv) {
         // K+1 while stage 1 still reads window K's hand-off.  With more stages every stage but the last is a "front"
         // stage: window K+1 follows window K through them one card behind, and only the last stage waits for K's verdict
         const bool pipe = o.pipeline_windows > 0 && n_stages >= 2 && !split_same && (int) stages.size() == n_stages - 1;
-        const bool batch_pipe_mtp = batch_mtp && allow_batch_pipe_mtp && o.batch_groups == 2 && n_stages >= 2;
-        const bool pipe_verifiers = pipe || batch_pipe_mtp;
         dacan::core::Verifier ver_b;
         SplitDrive split_drive_b;
         std::vector<cudaStream_t> pl_stream(pipe ? (size_t) n_stages : 0, nullptr);
@@ -7589,31 +7541,11 @@ int main(int argc, char** argv) {
         // --pipeline-windows: the odd windows' verifiers and their hand-off (initialized before `ver`, which stays the
         // watchdog's verifier), and the drafter's own row buffer, which either parity's rows are copied into
         float* pl_mtp_R = nullptr;
-        if (pipe_verifiers) {
+        if (pipe) {
             const size_t hb = (size_t) dacan::kernels::kVerifyMaxT *
                               (size_t) dacan::core::Verifier::handoff_floats(g) * sizeof(float);
             std::vector<float*> hand_b((size_t) n_stages - 1, nullptr);   // the odd windows' hand-off per boundary
-            for (size_t boundary = 0; boundary < hand_b.size(); ++boundary) {
-                float*& h = hand_b[boundary];
-                if (batch_pipe_mtp) {
-                    const int writer = boundary == 0 ? 0 : stages[boundary - 1]->dev;
-                    const int reader = stages[boundary]->dev;
-                    int can = 0;
-                    if (cudaDeviceCanAccessPeer(&can, reader, writer) == cudaSuccess && can) {
-                        cudaError_t peer;
-                        { const dacan::core::OnDevice on(reader); peer = cudaDeviceEnablePeerAccess(writer, 0); }
-                        if (peer == cudaErrorPeerAccessAlreadyEnabled) (void) cudaGetLastError();
-                        if (peer == cudaSuccess || peer == cudaErrorPeerAccessAlreadyEnabled) {
-                            const dacan::core::OnDevice on(writer);
-                            if (cudaMalloc((void**) &h, hb) == cudaSuccess) {
-                                cudaMemset(h, 0, hb);
-                                std::fprintf(stderr,"dacan serve: batch MTP group 1 hand-off uses peer link CUDA%d -> CUDA%d\n",writer,reader);
-                                continue;
-                            }
-                            (void) cudaGetLastError();
-                        }
-                    }
-                }
+            for (float*& h : hand_b) {
                 float* hh = nullptr;
                 if (cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
                     cudaHostGetDevicePointer((void**) &h, hh, 0) != cudaSuccess) {
@@ -7636,23 +7568,19 @@ int main(int argc, char** argv) {
                 vs.blob = thits.blob;
                 vs.slot_off = gs.cache.slot_offsets();
                 vs.n_slots = gs.cache.slots();
-                if (batch_pipe_mtp) gs.ver_b.set_batch_graph_limit(64);
-                if (!gs.ver_b.init(gs.wt, g, gs.ss, vs, gs.head.loaded() ? &gs.head : nullptr,
-                                    batch_pipe_mtp ? dacan::kernels::kVerifyMaxT : o.spec, err)) {
+                if (!gs.ver_b.init(gs.wt, g, gs.ss, vs, gs.head.loaded() ? &gs.head : nullptr, o.spec, err)) {
                     std::fprintf(stderr, "dacan serve: --pipeline-windows: the second verifier on CUDA%d (stage %d): %s "
                                          "(raise --vram-reserve-mib by ~200, or --pipeline-windows 0)\n",
                                  gs.dev, st + 1, err.c_str());
                     return 1;
                 }
-                if (pipe && last && cudaMalloc((void**) &pl_mtp_R, (size_t) dacan::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
+                if (last && cudaMalloc((void**) &pl_mtp_R, (size_t) dacan::kernels::kVerifyMaxT * (size_t) (g.hc * g.n_embd) *
                                                                sizeof(float)) != cudaSuccess) {
                     std::fprintf(stderr, "dacan serve: --pipeline-windows: the drafter's row buffer does not fit\n");
                     return 1;
                 }
             }
-            if (batch_pipe_mtp) ver_b.set_batch_graph_limit(64);
-            if (!ver_b.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr,
-                             batch_pipe_mtp ? dacan::kernels::kVerifyMaxT : o.spec, err)) {
+            if (!ver_b.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
                 std::fprintf(stderr, "dacan serve: --pipeline-windows: the second verifier on CUDA0 (the first card): "
                                      "%s (raise --vram-reserve-mib by ~200, or --pipeline-windows 0)\n", err.c_str());
                 return 1;
@@ -7691,9 +7619,6 @@ int main(int argc, char** argv) {
                                  vram_free_note().c_str());
                     return 1;
                 }
-                if (batch_pipe_mtp && !slot_mtp[(size_t) b]->prepare_chain(err)) {
-                    std::fprintf(stderr,"dacan serve: batch MTP chain %d: %s\n",b,err.c_str()); return 1;
-                }
             }
         }
         // each stage's verifier gets its stage's slot sessions
@@ -7707,10 +7632,6 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "dacan serve: --batch, stage %zu: %s\n", k + 1, err.c_str());
                     return 1;
                 }
-                if (batch_pipe_mtp && !stage_ver_p((int) k, 1).init_slots(ptrs, err)) {
-                    std::fprintf(stderr, "dacan serve: batch MTP group 1 slots, stage %zu: %s\n", k + 1, err.c_str());
-                    return 1;
-                }
             }
         }
         for (int st = 0; st < n_stages && n_stages > 1; ++st) {
@@ -7720,7 +7641,7 @@ int main(int argc, char** argv) {
                 stage_ver(st).set_pcie_mode(o.pcie_mode == "dma" ? 0 : o.pcie_mode == "direct" ? 1 : 2);
             }
         }
-        if (pipe_verifiers) {   // private pool plans for the second in-flight window/group
+        if (pipe) {   // the odd windows' pool routing: the same as the even ones', with their plans
             split_drive_b = split_drive;
             for (int st = 0; st < n_stages; ++st) {
                 split_drive_b.plan[st] = stage_ver_p(st, 1).plan_sink();
@@ -9067,7 +8988,7 @@ int main(int argc, char** argv) {
                         (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
                         o.batch > 0 ? (" batch_slots=" + std::to_string(o.batch) +
                                        " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
-                                       " batch_groups=" + std::to_string(o.batch_groups) + " batch_release_ack=1").c_str() : "");
+                                       " batch_groups=" + std::to_string(o.batch_groups)).c_str() : "");
         }
         // issue #29: a request whose heartbeat (tokens, prompt chunks, verify windows) stops for this long is stuck on
         // a flag nobody will raise - end the engine with where it was, so the server starts it again instead of the
@@ -9320,10 +9241,6 @@ int main(int argc, char** argv) {
             return true;
         };
         // the session a request just left behind (its prompt) -> slot b's sessions, on every stage
-        const bool direct_slot_copy = [] {
-            const char* v = std::getenv("DACAN_BATCH_DIRECT_COPY");
-            return v && std::atoi(v) != 0;
-        }();
         auto copy_to_slot = [&](int b, const std::vector<int32_t>& ids, std::string& e) -> bool {
             const int64_t upto = (int64_t) ids.size();
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
@@ -9331,20 +9248,12 @@ int main(int argc, char** argv) {
                 dacan::core::SessionState& to = *bslot_ss[k][(size_t) b];
                 const dacan::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
                 if (cudaDeviceSynchronize() != cudaSuccess) { e = "batch admission: device sync failed"; return false; }
-                if (direct_slot_copy) {
-                    if (!dacan::core::conversation_running_copy(from, to, g, ids, e)) return false;
-                } else {
-                    dacan::core::ConversationCheckpoint ck;
-                    ck.ids = ids;
-                    if (!dacan::core::conversation_checkpoint_save(ck, from, g, e) ||
-                        !dacan::core::conversation_checkpoint_restore(ck, to, g, e)) return false;
-                }
+                dacan::core::ConversationCheckpoint ck;
+                ck.ids = ids;
+                if (!dacan::core::conversation_checkpoint_save(ck, from, g, e) ||
+                    !dacan::core::conversation_checkpoint_restore(ck, to, g, e))
+                    return false;
                 for (int64_t j = 0; j < from.qsa_alloc; ++j) {
-                    if (direct_slot_copy) {
-                        if (!dacan::core::conversation_kv_copy(from.qsa_states[from.qsa_ord0 + j],
-                                                              to.qsa_states[to.qsa_ord0 + j], g, upto, true, e)) return false;
-                        continue;
-                    }
                     dacan::core::ConversationKv img;
                     if (!dacan::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
                         return false;
@@ -9384,8 +9293,6 @@ int main(int argc, char** argv) {
                 if (at != nullptr) {
                     if (!dacan::core::conversation_checkpoint_restore(k == 0 ? *at : at->stage_parts[k - 1], to, g, e))
                         return false;
-                } else if (direct_slot_copy) {
-                    if (!dacan::core::conversation_running_copy(from, to, g, bs[(size_t) b].ids, e)) return false;
                 } else {
                     dacan::core::ConversationCheckpoint ck;
                     ck.ids = bs[(size_t) b].ids;
@@ -9394,11 +9301,6 @@ int main(int argc, char** argv) {
                         return false;
                 }
                 for (int64_t j = 0; j < from.qsa_alloc; ++j) {
-                    if (direct_slot_copy) {
-                        if (!dacan::core::conversation_kv_copy(from.qsa_states[from.qsa_ord0 + j],
-                                                              to.qsa_states[to.qsa_ord0 + j], g, upto, true, e)) return false;
-                        continue;
-                    }
                     dacan::core::ConversationKv img;
                     if (!dacan::core::conversation_kv_save(img, from.qsa_states[from.qsa_ord0 + j], g, upto, true, e))
                         return false;
@@ -9633,13 +9535,7 @@ int main(int argc, char** argv) {
         // ---- --batch-groups: the slot groups pipelined through the stages (--batch-groups G > 1 with a layer split)
         const int n_pipe = (int) stages.size() + 1;
         const bool piped = o.batch > 0 && o.batch_groups > 1 && n_pipe > 1;
-        // CT200: keep the existing path unless requested. Pipelined groups need pump/drain between prompt pieces;
-        // calling the serial batch_step there would reuse the wrong verifier layout.
-        const bool pipe_prefill_interleave = [] {
-            const char* v = std::getenv("DACAN_BATCH_PIPE_PREFILL");
-            return v != nullptr && std::atoi(v) != 0;
-        }();
-        if (piped && batch_mtp && !batch_pipe_mtp)   // #1413: said, not silent
+        if (piped && batch_mtp)   // #1413: said, not silent
             std::fprintf(stderr,
                          "dacan generate: WARNING: --batch-groups %d runs the pipelined path, which builds one row per slot: "
                          "--batch-mtp's per-slot MTP drafts do not run there (their drafters still hold VRAM, about 0.9 GB per "
@@ -9647,21 +9543,13 @@ int main(int argc, char** argv) {
         const int GS = piped ? o.batch / o.batch_groups : o.batch;
         struct PGroup {
             bool inflight = false;
-            bool committing = false;
             int stage = 0;                  ///< the stage it runs on or waits for
             int32_t tok[dacan::kernels::kVerifyMaxT] = {};
             int64_t pos[dacan::kernels::kVerifyMaxT] = {};
-            int rows[dacan::kernels::kVerifyMaxT] = {};
-            int first[dacan::kernels::kVerifyMaxT] = {};
-            int active[dacan::kernels::kVerifyMaxT] = {};
-            int A = 0;
             int64_t since = 0;              ///< tick it started waiting (fairness)
             int S = 0;                      ///< slots in its window: up to its last active one (idle ones cost rows)
         };
         std::vector<PGroup> pg((size_t) (piped ? o.batch_groups : 0));
-        auto group_verifier = [&](int k, int gi) -> dacan::core::Verifier& {
-            return batch_pipe_mtp ? stage_ver_p(k, gi) : stage_verifier(k);
-        };
         std::vector<int> stage_group((size_t) n_pipe, -1);
         int64_t pipe_tick = 0, rr = 0;
         auto pipe_inflight = [&] { for (const PGroup& x : pg) if (x.inflight) return true; return false; };
@@ -9672,22 +9560,6 @@ int main(int argc, char** argv) {
         // one turn: serve every running stage, hand finished groups on, start what can start
         auto pump = [&](bool may_start) -> bool {
             ++pipe_tick;
-            if (batch_pipe_mtp) for (int gi = 0; gi < (int) pg.size(); ++gi) {
-                PGroup& G = pg[(size_t) gi];
-                if (!G.committing) continue;
-                const int ready = group_verifier(0, gi).poll_slot_commit(err);
-                if (ready < 0) { std::printf("ERR %s\n",err.c_str()); return false; }
-                bool drafts_ready = true;
-                for (int a=0; a<G.A; ++a) {
-                    const int b=G.active[a]; BSlot& sl=bs[(size_t)b];
-                    if (!sl.active || sl.draft_ready) continue;
-                    const int d=slot_mtp[(size_t)b]->chain_poll(err);
-                    if (d<0) { std::printf("ERR %s\n",err.c_str()); return false; }
-                    if (d==0) { drafts_ready=false; continue; }
-                    sl.draft[0]=slot_mtp[(size_t)b]->chain_tok()[0]; sl.draft_ready=true;
-                }
-                if (ready > 0 && drafts_ready) { G.committing = false; G.inflight = false; }
-            }
             if (bt_windows == 0 && !pipe_inflight()) {
                 bt_start = Clock::now();
                 bt_wait0 = ver.ms_wait; bt_pool0 = ver.ms_pool;
@@ -9696,9 +9568,8 @@ int main(int argc, char** argv) {
             for (int k = 0; k < n_pipe; ++k) {
                 const int gi = stage_group[(size_t) k];
                 if (gi < 0) continue;
-                dacan::core::Verifier& vk = group_verifier(k, gi);
-                void* const group_user = batch_pipe_mtp && gi == 1 ? (void*) &split_drive_b : win_pool_user;
-                const int r = vk.batch_poll(win_pool_fn, group_user, err);
+                dacan::core::Verifier& vk = stage_verifier(k);
+                const int r = vk.batch_poll(win_pool_fn, win_pool_user, err);
                 if (r < 0) { std::printf("ERR %s\n", err.c_str()); return false; }
                 if (r == 0) continue;
                 stage_group[(size_t) k] = -1;
@@ -9706,56 +9577,6 @@ int main(int argc, char** argv) {
                 if (k + 1 < n_pipe) { G.stage = k + 1; G.since = pipe_tick; continue; }
                 // the last stage: the group's picks
                 const int32_t* outb = vk.batch_out();
-                if (batch_pipe_mtp) {
-                    std::vector<int> keep(bs.size(),0);
-                    for (int a = 0; a < G.A; ++a) {
-                        const int b = G.active[a], i = G.first[a];
-                        const BSlot& sl = bs[(size_t) b];
-                        const bool eos = std::find(o.eos_ids.begin(),o.eos_ids.end(),(int64_t)outb[i]) != o.eos_ids.end();
-                        keep[b] = outb[i] == G.tok[i+1] && !eos && !sl.stop &&
-                                  sl.produced+2 <= sl.max_new && sl.p+3 <= o.max_context ? 2 : 1;
-                    }
-                    // Every group owns its verifier snapshots. Commits must not block this host while the other
-                    // group's GPU graph waits for CPU expert service; completion is polled at the next pump turn.
-                    if (!group_verifier(0,gi).commit_slot_prefixes(keep.data(),err,true)) {
-                        std::printf("ERR %s\n",err.c_str()); return false;
-                    }
-                    for (int a = 0; a < G.A; ++a) {
-                        const int b=G.active[a], first=G.first[a];
-                        BSlot& sl=bs[(size_t)b];
-                        bt_accepted += keep[b]-1;
-                        for (int j=0; j<keep[b]; ++j) {
-                            const int32_t y=outb[first+j];
-                            sl.ids.push_back(G.tok[first+j]);
-                            std::printf("BT %d %d\n",b,(int)y); ++sl.produced; ++bt_rows;
-                            const bool eos=std::find(o.eos_ids.begin(),o.eos_ids.end(),(int64_t)y)!=o.eos_ids.end();
-                            const char* fin=eos ? "stop" : sl.stop ? "cancel" : sl.produced>=sl.max_new ? "length"
-                                            : sl.p+2>o.max_context ? "length" : nullptr;
-                            if (fin) {
-                                const double ms=std::chrono::duration<double,std::milli>(Clock::now()-sl.t0).count();
-                                std::printf("BDONE %d %lld %s %.1f\n",b,(long long)sl.produced,fin,ms);
-                                sl.active=false; sl.cached=o.prompt_cache>0 && !sl.img; break;
-                            }
-                            sl.x=y; ++sl.p;
-                        }
-                        if (sl.active) {
-                            const dacan::core::OnDevice on_slot_mtp(slot_mtp[(size_t)b]->device());
-                            const size_t stride=(size_t)g.hc*(size_t)g.n_embd;
-                            if (cudaMemcpyAsync(slot_mtp_rows[(size_t)b].get(),
-                                                group_verifier(0,gi).final_R_all()+(size_t)first*stride,
-                                                2*stride*sizeof(float),cudaMemcpyDeviceToDevice,
-                                                slot_mtp[(size_t)b]->stream())!=cudaSuccess ||
-                                !slot_mtp[(size_t)b]->chain_launch(keep[b],outb+first,G.pos[first],keep[b]-1,
-                                                                 nullptr,0,1,0,err)) {
-                                std::printf("ERR batch pipeline MTP slot %d: %s\n",b,err.c_str()); return false;
-                            }
-                            sl.draft_ready=false;
-                        }
-                    }
-                    std::fflush(stdout); ++bt_windows;
-                    G.committing=true; G.stage=n_pipe;
-                    continue;
-                }
                 for (int t = 0; t < G.S; ++t) {
                     BSlot& sl = bs[(size_t) (gi * GS + t)];
                     if (!sl.active) continue;
@@ -9804,26 +9625,12 @@ int main(int argc, char** argv) {
                     rr = pick + 1;
                     PGroup& G = pg[(size_t) pick];
                     G.S = 0;
-                    if (batch_pipe_mtp) {
-                        G.A=0;
-                        for (int t=0; t<GS; ++t) {
-                            const int b=pick*GS+t; BSlot& sl=bs[(size_t)b];
-                            if (!sl.active) continue;
-                            if (!sl.draft_ready || G.S+2>dacan::kernels::kVerifyMaxT) {
-                                err="pipelined batch MTP: missing draft or too many rows"; return false;
-                            }
-                            G.first[G.A]=G.S; G.active[G.A++]=b;
-                            G.rows[G.S]=b; G.tok[G.S]=sl.x; G.pos[G.S++]=sl.p;
-                            G.rows[G.S]=b; G.tok[G.S]=sl.draft[0]; G.pos[G.S++]=sl.p+1;
-                        }
-                    } else {
-                        for (int t = 0; t < GS; ++t) if (bs[(size_t) (pick * GS + t)].active) G.S = t + 1;
-                        for (int t = 0; t < G.S; ++t) {
-                            BSlot& sl = bs[(size_t) (pick * GS + t)];
-                            G.tok[t] = sl.active ? sl.x : 0;
-                            G.pos[t] = sl.active ? sl.p : 0;
-                            if (!sl.active) sl.cached = false;
-                        }
+                    for (int t = 0; t < GS; ++t) if (bs[(size_t) (pick * GS + t)].active) G.S = t + 1;
+                    for (int t = 0; t < G.S; ++t) {
+                        BSlot& sl = bs[(size_t) (pick * GS + t)];
+                        G.tok[t] = sl.active ? sl.x : 0;
+                        G.pos[t] = sl.active ? sl.p : 0;
+                        if (!sl.active) sl.cached = false;   // its pad row writes its state
                     }
                     G.inflight = true;
                     G.stage = 0;
@@ -9832,9 +9639,7 @@ int main(int argc, char** argv) {
                 }
                 PGroup& G = pg[(size_t) pick];
                 dacan::core::progress().busy.store(true);
-                dacan::core::Verifier& target=group_verifier(k,pick);
-                if (!(batch_pipe_mtp ? target.batch_launch_rows(G.rows,G.S,0,G.tok,G.pos,true,err)
-                                    : target.batch_launch(pick*GS,G.S,G.tok,G.pos,err))) {
+                if (!stage_verifier(k).batch_launch(pick * GS, G.S, G.tok, G.pos, err)) {
                     std::printf("ERR %s\n", err.c_str());
                     return false;
                 }
@@ -9850,10 +9655,7 @@ int main(int argc, char** argv) {
                     const std::string pr = stage_verifier(k).profile_report();
                     if (!pr.empty()) std::fprintf(stderr, "dacan batch GPU stages, stage %d (ms/window):%s\n", k + 1, pr.c_str());
                 }
-                if (batch_pipe_mtp)
-                    std::fprintf(stderr,"dacan batch pipeline MTP: accepted %lld of %lld proposals\n",
-                                 (long long)bt_accepted,(long long)(bt_rows-bt_accepted));
-                bt_windows = bt_rows = bt_accepted = 0;
+                bt_windows = bt_rows = 0;
                 dacan::core::progress().busy.store(false);
             }
             return true;
@@ -9876,20 +9678,6 @@ int main(int argc, char** argv) {
             }
             // --batch: BSTOP <slot> ends that slot at its next batch window; BGEN <slot> <max_new> ... reads the
             // request's prompt and first token as a GEN 1, then continues it in that slot
-            if (line.rfind("BRELEASE ", 0) == 0) {
-                int b = -1; unsigned long long tag = 0;
-                if (std::sscanf(line.c_str(), "BRELEASE %d %llu", &b, &tag) != 2 || b < 0 || b >= (int) bs.size()) {
-                    std::printf("ERR BRELEASE: invalid slot or tag\n"); std::fflush(stdout); continue;
-                }
-                // The command loop drained every in-flight group above. This is an ownerless slot, so no consumer
-                // needs its completion. The tagged fence follows all old BT/BDONE on stdout, including an already
-                // idle slot; only this fence permits the server to assign a new owner.
-                BSlot& sl = bs[(size_t) b];
-                sl.active = false; sl.partial = false; sl.cached = false; sl.stop = false; sl.draft_ready = false;
-                if (!batch_on()) dacan::core::progress().busy.store(false);
-                std::printf("BRELEASED %d %llu\n", b, tag); std::fflush(stdout);
-                continue;
-            }
             if (line.rfind("BSTOP ", 0) == 0) {
                 const int b = std::atoi(line.c_str() + 6);
                 if (b >= 0 && b < (int) bs.size()) bs[(size_t) b].stop = true;
@@ -10997,13 +10785,7 @@ int main(int argc, char** argv) {
                     return v != nullptr ? (int64_t) std::max(0, std::atoi(v)) : (int64_t) 8;
                 }();
                 const int64_t C = std::max<int64_t>(sp.chunk(), 1);
-                int64_t piece = dacan::program::batch_read_piece(o.batch > 0, piped, !stages.empty(), batch_on(), C,
-                                                                yield_chunks, pipe_prefill_interleave);
-                if (piped && pipe_prefill_interleave && batch_on()) {
-                    const char* v = std::getenv("DACAN_BATCH_PIPE_PREFILL_CHUNKS");
-                    const int64_t chunks = v ? std::clamp(std::atoi(v), 1, 8) : 2;
-                    piece *= chunks;   // keep more than one chunk in the two-stage prompt pipeline
-                }
+                const int64_t piece = dacan::program::batch_read_piece(o.batch > 0, piped, !stages.empty(), batch_on(), C, yield_chunks);
                 if (piece <= 0) return sp.run(ids.data() + a0, b0 - a0, a0, e);
                 for (int64_t q = a0; q < b0;) {
                     const int64_t r = std::min(b0, q + piece);
@@ -11062,32 +10844,12 @@ int main(int argc, char** argv) {
                     }
                     if (decode_share <= 0.0 || !batch_on()) continue;
                     const double budget = decode_share * std::chrono::duration<double, std::milli>(Clock::now() - tq).count();
-                    const char* refill_env = std::getenv("DACAN_BATCH_PIPE_REFILL");
-                    const bool decode_full_cache = piped && refill_env && std::atoi(refill_env) != 0;
-                    if (decode_full_cache && !refill(e)) return false;
                     const auto td = Clock::now();
                     in_prompt_read = true;
                     do {
-                        if (!(piped ? pump(true) : batch_step())) {
-                            in_prompt_read = false; batch_fatal = true; e = "a batch window failed"; return false;
-                        }
+                        if (!batch_step()) { in_prompt_read = false; batch_fatal = true; e = "a batch window failed"; return false; }
                     } while (batch_on() && std::chrono::duration<double, std::milli>(Clock::now() - td).count() < budget);
-                    // The next prompt piece reuses shared staging/cache-loan buffers. No pipeline window may still
-                    // read them; finish groups without starting another step before returning to the prompt path.
-                    if (piped && !pipe_drain()) {
-                        in_prompt_read = false; batch_fatal = true; e = "a pipelined batch drain failed"; return false;
-                    }
                     in_prompt_read = false;
-                    if (decode_full_cache) {
-                        if (!lend(b0 - q, e)) return false;
-                        // The restored experts overwrote prompt scratch. Recarve the same borrowed region before
-                        // its next run (including its ring's host bookkeeping); no session K/V lives in this loan.
-                        for (PfPart& p : pf_parts) if (!p.lent.empty()) {
-                            const dacan::core::OnDevice on(p.dev);
-                            if (!p.sp->relayout(p.lent_chunk, p.cache->device_slot(p.first_now),
-                                               part_bytes(p, p.first_now), e)) return false;
-                        }
-                    }
                     ++il_parts;
                     il_ms += std::chrono::duration<double, std::milli>(Clock::now() - td).count();
                     if (trace) {
@@ -11117,12 +10879,12 @@ int main(int argc, char** argv) {
             req_sp.penalty_freq = req_penalty_freq;
             req_sp.penalty_present = req_penalty_present;
             req_sp.counter = 0;
-            if (!ver.set_logit_bias(req_bias, err) || (pipe_verifiers && !ver_b.set_logit_bias(req_bias, err))) {
+            if (!ver.set_logit_bias(req_bias, err) || (pipe && !ver_b.set_logit_bias(req_bias, err))) {
                 std::printf("ERR %s\n", err.c_str());
                 return 1;
             }
             ver.set_sampling(req_sp);
-            if (pipe_verifiers) ver_b.set_sampling(req_sp);
+            if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
             if (use_mtp) mtp.set_draft_sampling(req_sp);   // DACAN_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
             {   // aux_cpus=0|1: where the non-pool, non-host threads run for this request (-1 = the start-up --aux-cpus); moves
                 // threads only.  An enabled placement is swept at every request: it catches threads created since.
@@ -11139,7 +10901,7 @@ int main(int argc, char** argv) {
             for (int st = 0; st < split_drive.n; ++st)
                 split_drive.pcie_num[st] = (st == 0 || split_same || req_pcie_frac != o.pcie_frac)
                                                ? drive.d.pcie_num : pcie_num_of(stages[(size_t) st - 1]->pcie_frac);
-            if (pipe_verifiers) for (int st = 0; st < split_drive.n; ++st) split_drive_b.pcie_num[st] = split_drive.pcie_num[st];
+            if (pipe) for (int st = 0; st < split_drive.n; ++st) split_drive_b.pcie_num[st] = split_drive.pcie_num[st];
             const int hist_n = std::min(req_sp.penalty_last_n, kPenaltyWindowCap);
             ver.set_history(hist_n > 0 ? d_hist : nullptr, hist_n);
             if (pipe) ver_b.set_history(hist_n > 0 ? d_hist : nullptr, hist_n);
@@ -12366,7 +12128,6 @@ int main(int argc, char** argv) {
                 }
                 if (cont) {
                     ver.set_slot_sampling(admit_slot, req_sp);   // the request's own sampling, row by row
-                    if (batch_pipe_mtp) ver_b.set_slot_sampling(admit_slot, req_sp);
                     BSlot& sl = bs[(size_t) admit_slot];
                     sl = BSlot{};
                     sl.active = true;
