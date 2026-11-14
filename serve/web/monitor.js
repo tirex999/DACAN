@@ -5,6 +5,11 @@ let apiKey = sessionStorage.getItem("dacan.monitor.key") || "";
 document.documentElement.dataset.theme = localStorage.getItem("dacan.theme") || "dark";
 const seconds = n => typeof n === "number" ? `${n.toFixed(2)} s` : "—";
 const speed = n => typeof n === "number" ? n.toFixed(1) : "—";
+const requestMean = r => {
+  const tokens = r?.usage?.completion_tokens ?? r?.usage?.output_tokens;
+  const wall = r?.wallclock_s ?? (r?.started_at ? Date.now() / 1000 - r.started_at : 0);
+  return tokens != null && wall > 0 ? tokens / wall : null;
+};
 const active = r => !["completed", "error", "disconnected"].includes(r.state);
 function text(id, value) { const el = $(id); if (el.textContent !== String(value)) el.textContent = value; }
 async function api(path, body) {
@@ -67,7 +72,7 @@ async function showDetail() {
   text("detail-load", seconds(value.load_s)); text("detail-queue", seconds(value.queue_s)); text("detail-first", seconds(value.first_token_s));
   text("detail-prompt", value.usage?.prompt_tokens ?? value.usage?.input_tokens ?? "—");
   text("detail-tokens", value.usage?.completion_tokens ?? value.usage?.output_tokens ?? "—");
-  text("detail-speed", speed(value.timings?.predicted_per_second)); text("detail-format", value.response_format || "text");
+  text("detail-speed", speed(requestMean(value))); text("detail-format", value.response_format || "text");
   $("detail-error").hidden = !value.error; text("detail-error", value.error?.message || ""); content();
 }
 async function refresh() {
@@ -85,7 +90,7 @@ async function refresh() {
     text("model", status.model); text("count", records.length);
     text("active", inflight ? `${inflight} active / queued` : status.auto_load ? "Loads automatically on the next request" : "No active requests");
     const last = records.find(r => !active(r));
-    text("wall", last ? seconds(last.wallclock_s) : "—"); text("speed", speed(last?.timings?.predicted_per_second));
+    text("wall", last ? seconds(last.wallclock_s) : "—"); text("speed", speed(requestMean(last)));
     $("load").disabled = operating || Boolean(inflight) || status.loaded; $("unload").disabled = operating || Boolean(inflight) || !status.loaded;
     list(); if (selected) await showDetail();
     text("updated", `Live · updated ${new Date().toLocaleTimeString()}`);

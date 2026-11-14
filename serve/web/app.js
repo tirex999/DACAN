@@ -12,6 +12,20 @@ const kfmt = (n) => (n == null ? "–" : n >= 1000 ? `${fmt(n / 1000, n >= 10000
 // a context size: 32768 -> "32K" (powers of two), else like kfmt
 const ctxfmt = (n) => (n && n % 1024 === 0 ? `${fmt(n / 1024)}K` : kfmt(n));
 const gb = (b, d = 1) => (b == null ? "–" : fmt(b / 1073741824, d));   // memory: binary GB, as Windows shows it
+const requestWallRate = (r) => r?.output_tok_s ?? ((r?.request_wall_s ?? r?.duration_s) > 0
+  ? (r.output_tokens || 0) / (r.request_wall_s ?? r.duration_s) : null);
+const requestRate = (r) => r?.generation_tok_s_mean ?? null;
+const requestPrefillRate = (r) => {
+  const fresh = r.prompt_tokens == null ? 0 : Math.max(0, r.prompt_tokens - (r.reused || 0));
+  const elapsed = r.first_token_s > 0 ? r.first_token_s : !r.native_counters_partial && r.prompt_ms > 0 ? r.prompt_ms / 1000 : 0;
+  return fresh >= 512 && elapsed > 0 ? fresh / elapsed : null;
+};
+const liveRate = (live) => live.generation_tok_s_mean ?? null;
+const liveWallRate = (live) => live.output_tok_s_mean ?? ((live.slots || []).some((s) => s.state !== "idle")
+  ? live.slots.reduce((sum, s) => sum + (s.state !== "idle" && s.elapsed_s > 0 ? (s.generated || 0) / s.elapsed_s : 0), 0)
+  : live.tok_s_mean ?? null);
+const generatedTotal = (live) => live.generated_total ?? ((live.slots || []).some((s) => s.state !== "idle")
+  ? live.slots.reduce((sum, s) => sum + (s.state !== "idle" ? s.generated || 0 : 0), 0) : live.generated);
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem("dacan." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -100,6 +114,8 @@ $("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); 
 // ------------------------------------------------------------------ simultaneous users (the config's "slots", 06.11.2026)
 // Same key as About -> Model settings, but in the header: the owner asked for the switch where he looks.  The
 // value is the engine's --batch N; a change restarts the model, so the switch asks first.
+let slotDisplayLimit = 0;
+const slotMeanHistory = new Map();
 async function loadSlotsQuick() {
   try {
     const r = await fetch("config", {headers: headers()});
@@ -107,10 +123,12 @@ async function loadSlotsQuick() {
     const c = await r.json();
     const k = (c.keys || []).find((x) => x.key === "slots");
     if (!k) return;
+    slotDisplayLimit = Number.isInteger(k.deployment_limit) ? k.deployment_limit : 0;
     const sel = $("slots-quick");
     sel.innerHTML = (k.choices || [1, 2, 3, 4]).map((n) => `<option value="${n}">${n}</option>`).join("");
     if (k.value != null) sel.value = String(k.value);
     $("slots-box").hidden = false;
+    if (lastMetrics?.live) renderSlots(lastMetrics.live);
   } catch (e) { /* no switch, the card in Settings stays */ }
 }
 $("slots-quick").onchange = async () => {
@@ -148,7 +166,7 @@ async function loadHealth() {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "generation_tok_s_mean"},
   {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100},
   {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
   {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
@@ -266,7 +284,7 @@ function render(m) {
     setPill("reading", pct != null ? t("Reading prompt · {pct}%", {pct}) + rate
                                    : t("Reading prompt") + (live.elapsed_s != null ? ` · ${fmt(live.elapsed_s)} ${t("s")}` : ""));
   } else if (live.state === "generating") {
-    setPill("generating", t("Generating · {x} tok/s", {x: fmt(live.tok_s, 1)}));
+    setPill("generating", t("Average · {x} tok/s", {x: fmt(liveRate(live), 1)}));
   } else {
     setPill("idle", t("Idle"));
   }
@@ -299,11 +317,17 @@ function renderConvCache(c) {
   const share = c.prompt_tokens ? t(" ({x}% of all prompt tokens)", {x: fmt((100 * c.reused_tokens) / c.prompt_tokens)}) : "";
   const event = c.last_event ? t(c.last_event === "parked" ? "Parked {n} tokens, {since}" : "Restored {n} tokens, {since}",
                                  {n: c.last_tokens || 0, since: since(c.last_at)}) : null;
+  const missReasons = {empty: "No cached state", prefix_changed: "Prompt prefix changed", session: "Conversation identity changed",
+    steering: "Model settings changed", images: "Images changed", checkpoint_gap: "No checkpoint at the matching prefix"};
+  const miss = c.last_miss;
   facts($("cc-facts"), [
+    [t("Parked cache lifetime"), c.enabled && c.expire_min != null ? (c.expire_min > 0 ? t("{n} minutes", {n: c.expire_min}) : t("No expiry")) : null],
     [t("Last request"), c.last_prompt != null ? t("{a} of {b} prompt tokens reused", {a: c.last_reused || 0, b: c.last_prompt}) : null],
     [t("Reused since start"), c.requests ? t("{n} tokens", {n: c.reused_tokens || 0}) + share : null],
     [t("Parked / restored"), c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? t(" · {n} evicted", {n: c.evictions}) : ""}` : null],
     [t("Last switch"), c.enabled ? event : null],
+    [t("Expired"), c.enabled && c.expired != null ? fmt(c.expired) : null],
+    [t("Last cache miss"), miss ? `${t(missReasons[miss.reason] || "Unknown reason")} · ${t("{n} prompt tokens", {n: miss.prompt_tokens})} · ${since(miss.observed_at)}` : null],
   ]);
   $("cc-note").textContent = c.enabled
     ? t("A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
@@ -315,7 +339,7 @@ function renderTotals(t) {
   const since = new Date(t.since * 1000).toLocaleString(locale(), {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = t.prompt_tokens - t.reused;
   const pSpeed = t.prompt_ms > 0 && read > 0 ? tr(" at {x} tok/s", {x: fmt(read / (t.prompt_ms / 1000))}) : "";
-  const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? tr(" at {x} tok/s", {x: fmt(t.output_tokens / (t.decode_ms / 1000), 1)}) : "";
+  const oSpeed = t.request_wall_s > 0 && t.output_tokens > 0 ? tr(" at {x} tok/s", {x: fmt(t.output_tokens / t.request_wall_s, 1)}) : "";
   return tr("Since {since}: {n} requests · {read} prompt tokens read{pSpeed} ({reused} reused) · {out} written{oSpeed}",
             {since, n: t.requests, read, pSpeed, reused: t.reused, out: t.output_tokens, oSpeed});
 }
@@ -330,6 +354,7 @@ function phaseLabel(p) {
   return p[0].toUpperCase() + p.slice(1);
 }
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
+  renderSlots(live);
   // model state
   const on = live.queued > 0 ? "queued" : live.state;
   for (const b of document.querySelectorAll("#state-badges .st-badge")) b.classList.toggle("on", b.dataset.s === on || b.dataset.s === live.state);
@@ -349,11 +374,15 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   } else if (live.state === "generating") {
     label = phaseLabel(live.phase);
     delete prog.dataset.tone;
-    pct = live.max_tokens ? Math.min(100, (100 * live.generated) / live.max_tokens) : 0;
-    detail = t("{n} tokens · {x} tok/s", {n: live.generated, x: fmt(live.tok_s, 1)});
+    const generated = generatedTotal(live), maximum = live.max_tokens_total ?? live.max_tokens;
+    pct = maximum ? Math.min(100, (100 * generated) / maximum) : 0;
+    detail = t("{n} tokens · average {x} tok/s", {n: generated, x: fmt(liveRate(live), 1)});
   } else if (last) {
     delete prog.dataset.tone;
-    detail = t("last: {n} tokens", {n: last.output_tokens}) + (last.decode_tok_s ? t(" at {x} tok/s", {x: fmt(last.decode_tok_s, 1)}) : "");
+    detail = t("last: {n} tokens", {n: last.output_tokens}) + (requestRate(last) != null ? t(" · average {x} tok/s", {x: fmt(requestRate(last), 1)}) : "");
+  }
+  if (live.state === "reading" && live.decoding_count > 0) {
+    detail += " · " + t("{n} tokens · average {x} tok/s", {n: live.generated_total, x: fmt(liveRate(live), 1)});
   }
   $("state-label").textContent = label;
   if (live.parallel > 1) {
@@ -365,26 +394,30 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("state-bar").style.width = `${pct}%`;
 
   // the eight cards
-  // the decode speed of the last answer long enough to measure it (MIN_DECODE_TOKENS in server.py): a reply of
-  // a few tokens is mostly its first step and has none
-  const lastDec = (requests || []).find((r) => r.decode_tok_s != null);
-  const speed = live.state === "generating" ? live.tok_s : lastDec ? lastDec.decode_tok_s : null;
+  // Stable generation clocks are primary; the full API wall mean stays separately labelled.
+  const lastDec = (requests || []).find((r) => requestRate(r) != null || requestWallRate(r) != null);
+  const active = (live.running || 0) > 0 || live.state === "generating";
+  const speed = active ? liveRate(live) : lastDec ? requestRate(lastDec) : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), t("t/s"),
-            live.state === "generating" ? t(live.parallel > 1 ? "Decode now · total" : "Decode now")
-            : lastDec ? t("Decode last answer · {n} tokens", {n: lastDec.output_tokens}) : t("Decode"));
+            active ? t("Active requests: {n} · sum of request averages", {n: live.running || 1})
+            : lastDec ? t("Last completed request · {n} tokens", {n: lastDec.output_tokens}) : t("Generation average"));
+  const apiMean = active ? liveWallRate(live) : lastDec ? requestWallRate(lastDec) : null;
+  $("ms-speed").textContent = t("Generation average") + " | " + $("ms-speed").textContent +
+    " | " + t("Whole request incl. wait/prefill") + ": " + fmt(apiMean, 1) + " " + t("tok/s");
+  $("mv-speed").title = t("Generation tokens divided by time since the first real token");
   // the prompt read of the last request that read enough fresh tokens to measure it: a few tokens take the engine's
   // fixed start-up time, not reading time
   // 13.10.2026 (DACAN): 512 -> 4096 — a follow-up that reads ~1300 new tokens spends ~5 s mostly on that start-up time
   const MIN_PREFILL_TOKENS = 4096;
   const freshOf = (r) => Math.max(0, (r.prompt_tokens || 0) - (r.reused || 0));
-  const lastRead = (requests || []).find((r) => r.prompt_ms > 0 && freshOf(r) >= MIN_PREFILL_TOKENS);
+  const lastRead = (requests || []).find((r) => requestPrefillRate(r) != null && freshOf(r) >= MIN_PREFILL_TOKENS);
   // 13.10.2026 (DACAN): the live figure only while reading; while generating it may be the previous read's
   const prefill = live.state === "reading" ? live.prefill_tok_s_mean
-                : lastRead ? freshOf(lastRead) / (lastRead.prompt_ms / 1000) : null;
+                : lastRead ? requestPrefillRate(lastRead) : null;
   setMetric("prefill", prefill == null ? null : fmt(prefill), t("t/s"),
             live.state === "reading" ? t("Prefill now")
-            : lastRead ? t("Prefill last read · {n} new tokens", {n: freshOf(lastRead)}) : t("Prefill"));
-  spark("sp-speed", h.tok_s);
+            : lastRead ? t("Average read incl. waiting · {n} new tokens", {n: freshOf(lastRead)}) : t("Prefill"));
+  spark("sp-speed", h.generation_tok_s_mean);
   spark("sp-prefill", h.prefill_tok_s_mean);
   // a model split across several cards (issue #112): the cards show their total / mean / hottest, and each card's own
   const per = (f) => (hw.gpus || []).map((g) => `GPU ${g.index} ${f(g)}`).join(" · ");
@@ -487,12 +520,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
       // #588: the VRAM share; the PCIe share (--pcie-frac) beside it when there is one
       const hit = r.hit_rate == null ? "–" : `${(r.hit_rate * 100).toFixed(1)}%` +
         (r.pcie_share ? ` <span class="muted" title="${esc(pcieTitle)}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
-      // Reused tokens are not prefetched again. Match the Monitor's existing Prefill metric.
-      const fresh = r.prompt_tokens == null ? null : Math.max(0, r.prompt_tokens - (r.reused || 0));
-      const prefillRate = fresh >= 512 && r.prompt_ms > 0 ? fresh / (r.prompt_ms / 1000) : null;   // MIN_PREFILL_TOKENS
+      // A solo-to-batch continuation can leave only its last admission's native prompt clock.
+      const prefillRate = requestPrefillRate(r);
       return `<tr><td>${esc(when)}</td><td><span class="st-badge ${cls}">${esc(text)}</span>${proj}</td><td class="num">${fmt(r.prompt_tokens)}</td>
-        <td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(prefillRate)}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td>
-        <td class="num">${hit}</td><td class="num">${fmt(r.duration_s, 1)} ${esc(t("s"))}</td></tr>`;
+        <td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num" title="${esc(t('New prompt tokens / time to first token, including waiting'))}">${fmt(prefillRate)}</td><td class="num" title="${esc(t('Generation tokens divided by time since the first real token'))}">${fmt(requestRate(r), 1)}<small class="request-api-rate">${esc(t('Whole request incl. wait/prefill'))}: ${fmt(requestWallRate(r),1)}</small></td>
+        <td class="num">${hit}</td><td class="num">${fmt(r.request_wall_s ?? r.duration_s, 1)} ${esc(t("s"))}</td></tr>`;
     }).join("");
   }
   const all = $("req-all");
@@ -501,6 +533,95 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   all.textContent = reqShowAll ? t("Show fewer") : t("Show all ({n})", {n: kept});
   $("req-wrap").classList.toggle("all", reqShowAll);
   $("req-totals").textContent = renderTotals(totals);
+}
+
+function renderSlots(live) {
+  const panel = $("slot-monitor"), cards = $("slot-cards");
+  if (!panel || !cards) return;
+  const supplied = live.slots || [];
+  const slots = slotDisplayLimit ? Array.from({length: slotDisplayLimit}, (_, slot) =>
+    supplied.find((s) => s.slot === slot) || {slot, state: "idle"}) : supplied;
+  cards.dataset.count = String(slots.length);
+  panel.hidden = !slots.length;
+  if (!slots.length) return;
+  const cpuNote = $("cpu-prefill-note");
+  if (cpuNote) cpuNote.hidden = !live.cpu_prefill_enabled;
+  $("slot-outside").textContent = live.outside_slots > 0 ? t("Outside slots: {n}", {n: live.outside_slots}) : "";
+  const solo = $("slot-solo");
+  if (solo) {
+    const fallback = live.outside_slots > 0 && slots.every((s) => s.state === "idle") && ["reading", "generating"].includes(live.state);
+    const readers = live.outside_reads?.length ? live.outside_reads : fallback ? [live] : [];
+    solo.hidden = !readers.length;
+    solo.innerHTML = readers.map((reader) => {
+      if (reader.backend === "cpu") {
+        const phase = {probing: "Checking prompt cache", queued: "Waiting for CPU", reading_cpu: "CPU prefill",
+          waiting_slot: "CPU prefix ready · waiting for GPU slot", cancelling: "Cancelling CPU work"};
+        const read = reader.prompt_read || 0, total = reader.prompt_total || 0;
+        const progress = total ? Math.min(100, 100 * read / total) : 0;
+        const rate = reader.cpu_phase === "reading_cpu" && reader.prefill_tok_s_mean > 0
+          ? `${fmt(reader.prefill_tok_s_mean)} ${t("tok/s")}` : "";
+        return `<article class="slot-panel" data-backend="cpu" data-phase="${esc(reader.cpu_phase)}">
+          <div class="slot-heading"><strong>${esc(t("CPU prompt · job {n}", {n: reader.cpu_job}))}</strong><span>${esc(t(phase[reader.cpu_phase] || reader.cpu_phase))}</span></div>
+          <div class="slot-phase"><span>${esc(t("Prefill"))}</span><b>${esc(`${fmt(read)} / ${fmt(total)}`)}</b></div>
+          <div class="st-progress"><div class="st-progress__bar" style="width:${progress}%"></div></div>
+          <div class="slot-note">${esc(rate || t("No GPU slot used"))}</div>
+          <div class="slot-cpu">${esc(t("CPU work: {n} expert rows · {p} projection rows · {x} ms", {n:fmt(reader.cpu_rows || 0),p:fmt(reader.cpu_projection_rows || 0),x:fmt(reader.cpu_ms || 0)}))}</div>
+          </article>`;
+      }
+      const reading = reader.state === "reading", read = reader.prompt_read, total = reader.prompt_total ?? reader.prompt_tokens;
+      const progress = reading ? total && read != null ? Math.min(100, 100 * read / total) : 0
+        : reader.max_tokens ? Math.min(100, 100 * (reader.generated || 0) / reader.max_tokens) : 0;
+      const detail = reading ? `${fmt(read)} / ${fmt(total)}` : `${fmt(reader.generated)} / ${fmt(reader.max_tokens)}`;
+      const title = live.running > 1 ? "Request admission · outside batch slots" : "Solo request · outside batch slots";
+      const queued = reader.waiting ?? live.waiting, waiting = queued > 0 ? ` · ${t("Waiting for control: {n}", {n: queued})}` : "";
+      const rate = reading ? reader.prefill_tok_s_mean > 0 ? `${fmt(reader.prefill_tok_s_mean)} ${t("tok/s")}` : "" : t("Average · {x} tok/s", {x: fmt(liveRate(live),1)});
+      return `<div class="slot-heading"><strong>${esc(t(title))}</strong><span>${esc(t(reading ? "Reading" : "Generating"))} · ${esc(detail + waiting)}</span></div>
+        <div class="st-progress"><div class="st-progress__bar" style="width:${progress}%"></div></div>
+        <div class="slot-note">${esc(rate)}</div>
+        ${reader.cpu_rows != null ? `<div class="slot-cpu">${esc(t("CPU prefill: {n} expert rows · {x} ms", {n:fmt(reader.cpu_rows),x:fmt(reader.cpu_ms)}))}</div>` : ""}`;
+    }).join("");
+  }
+  const state = {idle: "Idle", reading: "Reading", waiting_read: "Prefill paused", decoding: "Generating", adopting: "Transferring CPU state", admitting: "Waiting for admission", releasing: "Releasing"};
+  cards.innerHTML = slots.map((s) => {
+    const active = s.state === "reading" || s.state === "waiting_read" || s.state === "decoding" || s.state === "adopting", decoding = s.state === "decoding";
+    const quiet = s.since_last_token_s, stalled = decoding && quiet != null && quiet >= 3;
+    const total = s.prompt_total ?? s.prompt_tokens, read = s.prompt_read;
+    const prefill = decoding ? 100 : total && read != null ? Math.min(100, 100 * read / total) : 0;
+    const count = active ? s.generated || 0 : null;
+    const rate = active ? s.generation_tok_s_mean ?? null : null;
+    const apiRate = active ? s.output_tok_s_mean ?? (s.elapsed_s > 0 ? count / s.elapsed_s : 0) : null;
+    let history = slotMeanHistory.get(s.slot);
+    if (!active || !history || (s.elapsed_s || 0) < history.elapsed || (count || 0) < history.count)
+      history = {values: [], elapsed: 0, count: 0, at: 0};
+    if (active && performance.now() - history.at >= 750) {
+      history.values.push(Number.isFinite(rate) ? rate : 0);
+      if (history.values.length > 60) history.values.shift();
+      history.at = performance.now();
+    }
+    history.elapsed = s.elapsed_s || 0; history.count = count || 0;
+    slotMeanHistory.set(s.slot, history);
+    const pct = s.max_tokens ? Math.min(100, 100 * (count || 0) / s.max_tokens) : 0;
+    const readText = !active ? "–" : decoding ? t("Ready") : s.state === "adopting" ? t("CPU prefix ready") : `${fmt(read)} / ${fmt(total)}`;
+    const decodeText = active ? `${fmt(count)}${s.max_tokens ? ` / ${fmt(s.max_tokens)}` : ""}` : "–";
+    const silence = !decoding || quiet == null ? "" : t("Last token {x} s ago", {x: fmt(quiet, 1)});
+    const cache = s.reused ?? s.held_tokens;
+    const notes = [cache != null ? t("Cached: {n} tokens", {n: fmt(cache)}) : "", active ? t("Request: {x} s", {x: fmt(s.elapsed_s,1)}) : ""].filter(Boolean).join(" · ");
+    return `<article class="st-card slot-panel" data-phase="${esc(s.state)}" data-stalled="${stalled}">
+      <div class="slot-heading"><strong>${esc(t("Slot {n}", {n: s.slot + 1}))}</strong><span class="st-badge">${esc(t(state[s.state] || s.state))}</span></div>
+      <div class="slot-phase"><span>${esc(t("Prefill"))}</span><b>${esc(readText)}</b></div>
+      <div class="st-progress slot-prefill"><div class="st-progress__bar" style="width:${prefill}%"></div></div>
+      <div class="slot-note">${esc(s.state === "waiting_read" ? t("Prefill paused") : s.prefill_tok_s_mean > 0 ? `${fmt(s.prefill_tok_s_mean)} ${t("tok/s")}` : active ? t("Prompt: {n} tokens", {n: fmt(total)}) : t("No request"))}</div>
+      <div class="slot-phase"><span>${esc(t("Decode"))}</span><b>${esc(decodeText)}</b></div>
+      <div class="st-progress slot-decode"><div class="st-progress__bar" style="width:${pct}%"></div></div>
+      <div class="slot-rate">${esc(rate == null ? "–" : `${fmt(rate,1)} ${t("tok/s")}`)}<small>${esc(t("Generation average"))}</small></div>
+      <div class="slot-note">${esc(t("Whole request incl. wait/prefill"))}: ${esc(fmt(apiRate,1))} ${esc(t("tok/s"))}</div>
+      <div class="slot-activity" aria-label="${esc(t("Generation average"))}">${sparkSvg(`sp-slot-${s.slot}`)}</div>
+      <div class="slot-note slot-silence">${esc(silence || (active && !decoding ? t("Waiting for first token") : ""))}</div>
+      <div class="slot-note">${esc(notes)}</div>
+      ${s.cpu_rows != null ? `<div class="slot-cpu">${esc(t("CPU prefill: {n} expert rows · {x} ms", {n:fmt(s.cpu_rows),x:fmt(s.cpu_ms)}))}</div>` : ""}
+    </article>`;
+  }).join("");
+  for (const s of slots) spark(`sp-slot-${s.slot}`, slotMeanHistory.get(s.slot)?.values || []);
 }
 
 function facts(el, rows) {

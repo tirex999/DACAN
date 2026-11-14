@@ -1,34 +1,41 @@
-# CT200: CPU miss path и пакетный MTP приняты 08.11.2026
+# CT200: актуальный профиль08.11.2026 — CPU miss path и MTP
 
-Рабочий профиль: pcie-frac0, batch4/groups2, MTP1/PIPE_MTP1,1M/TTL120,
-NUMA-first/directcopy, GPU1,0/NV2,threads64,пулы32+32.
-Четыре клиента:90.86/96.18суммарныхAPIт/с на русских512-token проверках.
-Это суммарно, не каждому клиенту. Между .36 и0 на одном engine:45→82→45→82.
-Причина: PcieAuto не калибрует CPU долю приbatch!=0. Промахи теперь наCPU.
-Отчёт: deployment/ct200/THROUGHPUT-20261108.md; конфигaccepted-throughput-20261108.json.
-Приватная веткаcodex/ct200-throughput-20261108; engine source53e9941/binary37f6aec0,
-server27a36f03 сохранены. Исторические блоки ниже не заменяют этот профиль.
+По уточнённой задаче Вадима приняты --pcie-frac0, BATCH_MTP=1 и BATCH_PIPE_MTP=1.
+Четыре русских клиента x512токенов:90.86/96.18суммарныхAPIт/с,около23–25каждому.
+Причина старого регресса: CPU-rate refinement PcieAuto выключен приbatch!=0,
+поэтому оставаласьневыгоднаядоляPCIe0.36. На одномengine .36/0/.36/0=45/82/45/82.
+Контекст1M,TTL120,cache40960MiB/16,KVint8/resident20480,prefill8192,
+GPU1,0/NV2,NUMA-first/directcopy,threads64,пулы32+32 сохранены.
+Binary37f6aec0/server27a36f03;config6c986f69.
+Рабочая privateветкаcodex/ct200-throughput-20261108,коммитe336cb106d1fcc891dc2570d2335d9d788933129.
+Исходники/audit: /root/codex_dacan_mtp_20261108/src и соседниефайлы.
+Отчёт: http://192.168.1.188:3000/Tirex/DACAN-polnaya-istoriya/src/commit/e336cb106d1fcc891dc2570d2335d9d788933129/deployment/ct200/THROUGHPUT-20261108.md
+Возврат толькоCPUнастройки:baseline/config.before-pcie.json;MTPотключаетсяотдельно.
+Не возвращатьисторическиеserial/512Kпрофили ниже. После рестартаRAMcacheпрогреваетсязаново.
 
 ---
 
-# CT200: актуальное состояние 08.11.2026
+# CT200: рабочее состояние 08.11.2026
 
-По задаче Вадима о кеше, многопотоке и BGEN400 применена сборка37f6aec0,
-server27a36f03. Полный отчёт: [deployment/ct200/MULTIUSER-20261107.md](deployment/ct200/MULTIUSER-20261107.md).
-Приватная ветка: `codex/ct200-multiuser-20261107`; исходники и бэкапы:
-`/root/codex_dacan_multi_20261107/`. `minimax-m3` сохранена отдельно, это исходная линия.
+По задаче Вадима о кеше, многопотоке и BGEN400 установлены бинарь37f6aec0
+и server27a36f03. Исходники: /root/codex_dacan_multi_20261107/src,
+приватная ветка codex/ct200-multiuser-20261107, коммит 53e99417422d4f628316881065809471c0b6fc71.
+Отчёт: http://192.168.1.188:3000/Tirex/DACAN-polnaya-istoriya/src/commit/53e99417422d4f628316881065809471c0b6fc71/deployment/ct200/MULTIUSER-20261107.md
 
-Служба/путь сервера/бинаря прежние. Рабочий профиль теперь batch4/groups2,
-prefill8192,threads64,split22,GPU[1,0],KVint8/resident20480,контекст1M,
-cache40960MiB/16,TTL120минут. CPU32+32,NUMA6144/6144,PLElocked,
-PLEфайл `/q/ours/Qwen3.8-Flash-Next-PLE-FP8-Q8_0.gguf`.
-В собственном drop-in включены NUMA-first и directcopy; пакетный MTP и
-prefill/decode interleave выключены по результатам проверок. Одиночный MTP сохранён.
-Слоты освобождаются с native acknowledgement; полагаться только на снятие Python busy флага нельзя.
+Служба dacan.service, API8000, пути сервера и бинаря прежние.
+Профиль: batch4/groups2,prefill8192,threads64,split22,GPU[1,0],KVint8/resident20480,
+контекст1048576,conversation-cache40960MiB/16,TTL120минут. NUMA6144/6144,CPU32+32,
+PLElocked; файлPLE /q/ours/Qwen3.8-Flash-Next-PLE-FP8-Q8_0.gguf.
+Свой drop-in zz-codex-multiuser-20261107.conf включает NUMA-first и directcopy;
+пакетныйMTP и prefill/decode interleave выключены по результатам проверок.
+ОдиночныйMTP/spec4 сохранён. Слоты имеют native release acknowledgement:
+одного снятия Python busy флага недостаточно для безопасного повторного BGEN.
 
-Ниже сохранена историческая инструкция03.11. Её serial-профиль не заменяет
-этот новый многопользовательский профиль. Не откатывать1M/TTL120 или VM affinity
-по старым таблицам. Проверять health.loaded и действительные хеши.
+Новая модель прошла health.loaded=true/1M и контроль7341; GPU в интерфейсе две.
+Бэкапы/протоколы: /root/codex_dacan_multi_20261107/baseline и соседние файлы.
+Возврат только своего бинаря,server.py и drop-in; текущий конфиг1M/TTL120 сохранять.
+Ниже историческая инструкция03.11: её serial-профиль не заменяет новый профиль.
+После перезапуска RAM cache прогревается заново.
 
 ---
 

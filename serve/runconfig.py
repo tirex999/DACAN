@@ -72,6 +72,33 @@ SLOT_MIN, SLOT_MAX = 1, 4
 _KNOWS: dict = {}
 
 
+def slots_limit(cfg: dict) -> int:
+    """An optional deployment ceiling; absent keeps the existing public choices unchanged."""
+    value = cfg.get("slots_limit")
+    if value is None:
+        return SLOT_MAX
+    if type(value) is not int or not SLOT_MIN <= value <= SLOT_MAX:
+        raise ValueError(f"slots_limit: expected an integer {SLOT_MIN}..{SLOT_MAX}")
+    return value
+
+
+def validate_slots_limit(cfg: dict, args: list[str]) -> None:
+    """Validate the effective native command only for a deployment with an explicit ceiling."""
+    if cfg.get("slots_limit") is None:
+        return
+    limit = slots_limit(cfg)
+    for i, item in enumerate(args):
+        if item in ("--batch", "--slots"):
+            if i + 1 >= len(args) or not str(args[i + 1]).isdigit():
+                raise ValueError(f"{item}: expected a slot count")
+            if int(args[i + 1]) > limit:
+                raise ValueError(f"{item}: this deployment permits at most {limit} slots")
+        elif item.startswith(("--batch=", "--slots=")):
+            value = item.split("=", 1)[1]
+            if not value.isdigit() or int(value) > limit:
+                raise ValueError(f"{item}: this deployment permits at most {limit} slots")
+
+
 def engine_knows(exe, option: bytes) -> bool:
     """Whether the engine file names `option` (its usage text holds every option it takes); read once per file."""
     key = (str(exe), option)
@@ -208,7 +235,10 @@ def view(cfg: dict, path: str | Path) -> dict:
         elif k == "kv":
             extra = {"choices": kv_choices(cfg), "restart": True}
         elif k == "slots":
-            extra = {"choices": SLOT_CHOICES, "min": SLOT_MIN, "max": SLOT_MAX, "restart": True}
+            limit = slots_limit(cfg)
+            extra = {"choices": [n for n in SLOT_CHOICES if n <= limit], "min": SLOT_MIN, "max": limit, "restart": True}
+            if cfg.get("slots_limit") is not None:
+                extra["deployment_limit"] = limit
         out.append({"key": key, "value": value_of(cfg, key), "help": help_,
                     "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0", "threads", "ctx") else
                             "enum" if k in ("kv", "slots") else k, **extra})
@@ -265,7 +295,7 @@ def check(key: str, v, cfg: dict):
     if k == "slots":
         n = v.strip() if isinstance(v, str) else v
         return int(_number(key, int(n) if isinstance(n, str) and n.lstrip("+-").isdigit() else n,
-                           whole=True, lo=SLOT_MIN, hi=SLOT_MAX))
+                           whole=True, lo=SLOT_MIN, hi=slots_limit(cfg)))
     if k == "threads":
         return _number(key, v, whole=True, lo=2, hi=cpu_threads_machine())
     rule = kind[1]                                     # a sampling key: the server's own rules

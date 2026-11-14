@@ -63,20 +63,44 @@ from serve import logit_bias as bias_api  # noqa: E402
 from serve.winjob import contain  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json  # noqa: E402
 from serve import responses as responses_api  # noqa: E402
+from serve.batch_timings import complete_observed, request_means, partial_native_counters  # noqa: E402
+from serve.generation_metrics import generation_summary, generation_means, project_generation_rates  # noqa: E402
+from serve.live_metrics import project_live_request  # noqa: E402
 
 
 def _conversation_sid(req) -> int:
-    """The Codex conversation this request belongs to, as a stable int64 (0 = none / not Codex).  The engine's
-    conversation cache keys on this instead of the token prefix, so two chats that share a long system prompt are
-    no longer conflated."""
+    """Stable client conversation identity; native reuse still checks the actual token prefix.
+
+    Keep the existing Codex mapping. Claude Code 2.1.300 sends a JSON string in
+    metadata.user_id containing its session UUID alongside device/account details.
+    Account and parent-session IDs must never merge independent conversations.
+    """
     if not isinstance(req, dict):
         return 0
     _, conversation = responses_api._codex_turn(req)
-    if conversation is None:
+    if conversation is not None:
+        session_id, thread_id = conversation
+        h = hashlib.sha256(f"{session_id}\x00{thread_id}".encode("utf-8")).digest()
+        return int.from_bytes(h[:8], "big", signed=True)
+    if os.environ.get("DACAN_CLAUDE_CODE_SESSION_ID") != "1":
         return 0
-    session_id, thread_id = conversation
-    h = hashlib.sha256(f"{session_id}\x00{thread_id}".encode("utf-8")).digest()
-    return int.from_bytes(h[:8], "big", signed=True)
+    metadata = req.get("metadata")
+    raw = metadata.get("user_id") if isinstance(metadata, dict) else None
+    if not isinstance(raw, str) or len(raw) > 4096:
+        return 0
+    try:
+        details = json.loads(raw)
+    except (ValueError, RecursionError):
+        return 0
+    session = details.get("session_id") if isinstance(details, dict) else None
+    if not isinstance(session, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", session):
+        return 0
+    session = uuid.UUID(session)
+    if session.int == 0:
+        return 0
+    h = hashlib.sha256(b"dacan:claude-code:session\x00" + session.bytes).digest()
+    return int.from_bytes(h[:8], "big", signed=True) or 1
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 
 # A reply shorter than this is mostly its first step (the prompt's last chunk, the first draft window): its
@@ -520,6 +544,10 @@ class ConvCacheLog:
                        r"(?: evictions=(\d+))?")
     DROPPED = re.compile(r"conversation cache: dropped \d+ superseded .*?parked=(\d+)")
     SKIPPED = re.compile(r"conversation cache: skip parking")   # 05.11: the host was too tight to park a snapshot
+    EXPIRED = re.compile(r"conversation cache: expired (\d+) parked conversations .*?parked=(\d+) bytes=(\d+)")
+    MISS = re.compile(r"conversation cache: miss reason=(\w+) prompt=(\d+) common_prefix=(\d+) "
+                      r"checked=(\d+) compatible=(\d+) session_blocked=(\d+) steering_blocked=(\d+) "
+                      r"images_blocked=(\d+) ttl_min=(\d+)")
     READ_MAX = 1 << 20                                  # at most the last MiB of new lines per read
 
     def __init__(self):
@@ -528,7 +556,8 @@ class ConvCacheLog:
 
     def reset(self):
         self.state = {"parked": 0, "bytes": 0, "evictions": 0, "parks": 0, "restores": 0, "last_event": None,
-                      "last_tokens": None, "last_at": None, "skipped_parks": 0, "last_skip_at": None}
+                      "last_tokens": None, "last_at": None, "skipped_parks": 0, "last_skip_at": None,
+                      "expired": 0, "last_miss": None}
 
     def poll(self, path, start) -> dict:
         """The state after the log's new lines; `start` is where the engine's current run began in it."""
@@ -553,6 +582,18 @@ class ConvCacheLog:
         now = time.time()
         for line in data[:end].decode("utf-8", "replace").splitlines():
             if "conversation cache:" not in line:
+                continue
+            m = self.EXPIRED.search(line)
+            if m:
+                self.state["expired"] += int(m.group(1))
+                self.state["parked"], self.state["bytes"] = int(m.group(2)), int(m.group(3))
+                continue
+            m = self.MISS.search(line)
+            if m:
+                fields = ("prompt_tokens", "common_prefix_tokens", "checked", "compatible", "session_blocked",
+                          "steering_blocked", "images_blocked", "ttl_min")
+                self.state["last_miss"] = {"reason": m.group(1), "observed_at": now,
+                                          **dict(zip(fields, map(int, m.groups()[1:])))}
                 continue
             m = self.EVENT.search(line)
             if m:
@@ -580,7 +621,7 @@ def conversation_cache_view(info: dict, hist: list, totals: dict, parked: dict) 
     mib = info.get("conversation_cache_mib")
     last = hist[-1] if hist else None
     return {"enabled": isinstance(mib, int) and mib > 0, "budget_mib": mib if isinstance(mib, int) else None,
-            "slots": info.get("conversation_cache_slots"), **parked,
+            "slots": info.get("conversation_cache_slots"), "expire_min": info.get("conversation_cache_expire_min"), **parked,
             "requests": len(hist), "requests_reused": sum(1 for r in hist if (r.get("reused") or 0) > 0),
             "reused_tokens": totals.get("reused", 0), "prompt_tokens": totals.get("prompt_tokens", 0),
             "last_reused": last.get("reused") if last else None,
@@ -636,9 +677,25 @@ class DacanEngine:
             tl = self.__dict__.setdefault("_tl", threading.local())
             tl.last = value
 
+    def request_clock(self, started):
+        self.__dict__.setdefault("_tl", threading.local()).request_started = started
+
     def __init__(self, exe: str, args: list[str], cwd: str | None = None, log: str | None = None,
                  env: dict | None = None, lazy: bool = False, cpus: list[int] | None = None):
         self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
+        self._cache_hints = None
+        if (env or os.environ).get("DACAN_CACHE_ADMISSION_HINTS") == "1":
+            from serve.admission import AdmissionHints
+            ttl = float(args[args.index("--conversation-cache-expire-min") + 1]) if "--conversation-cache-expire-min" in args else 30.0
+            self._cache_hints = AdmissionHints(ttl * 60)
+        self._cache_admission_grace_s = min(20.0, max(0.0, float(
+            (env or os.environ).get("DACAN_CACHE_ADMISSION_GRACE_S", "0")))) if self._cache_hints else 0.0
+        self._fair_prompt_yield = (env or os.environ).get("DACAN_CACHE_ADMISSION_FAIR_YIELD") == "1"
+        self._slot_quantum_tokens = min(8192, max(0, int((env or os.environ).get("DACAN_SLOT_QUANTUM_TOKENS", "0"))))
+        self._slot_quantum_s = min(120.0, max(1.0, float((env or os.environ).get("DACAN_SLOT_QUANTUM_S", "15"))))
+        if self._slot_quantum_tokens:
+            from serve.admission import SlotAdmissionTurns
+            self._slot_turns = self.__dict__.get("_slot_turns") or SlotAdmissionTurns()
         self.session_save_reclaim = '--session-save-reclaim' in args
         paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack")}
         self.model_path = paths.get("--native") or paths.get("--pack", "pack/full")
@@ -739,7 +796,6 @@ class DacanEngine:
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
         if self.info.get("engine"):
             self.info["version"] = str(self.info["engine"])
-        self.ended = False                              # READY: alive from here (restart() set it True, #344)
         # the engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks)
         self.lines: queue.Queue = queue.Queue()
         # --batch: concurrent requests in the engine's batch slots (see generate_batched).  The engine says how many
@@ -791,18 +847,33 @@ class DacanEngine:
             self.ctl_epoch = 0                          # how often the control lines were taken
             self.ctl = threading.Lock()                 # one admission or solo request on the control lines at a time
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is (a request notes its own)
+        self._cpu_router = None
+        if int(self.info.get("cpu_full_prefill", 0)) and int(self.info.get("cpu_prefill_protocol", 0)) == 1:
+            from serve.cpu_prefill import CpuJobRouter
+            self._cpu_router = CpuJobRouter(self.gen)
         self._ctl_erred = False                         # #1059: the control lines ended on an ERR
         self._yielded = None                            # (slot, tokens read): the last request on them gave way
+        self._progress_slot = None
+        self._reading_progress = False
+        if getattr(self, "_slot_quantum_tokens", 0):
+            self._slot_rotation = None
+        self._cpu_solo = {}
         self.wlock = threading.Lock()                   # stdin writes from several request threads
+        # Publish readiness only after every queue, lease array and generation fence belongs to this process.
+        self.ended = False
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
 
     def _pump(self):
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
         slot_q = self.slot_q
+        slot_live = self.slot_live
+        cpu_router = getattr(self, "_cpu_router", None)
         release_q = getattr(self, "slot_release_q", [])
         line = None
         for line in proc.stdout:
+            if self.proc is proc and line.startswith(("T ", "DONE", "ERR")):
+                self._reading_progress = False
             # checked before batch routing: a fatal line is never a slot's own
             if line.startswith(FATAL_PREFIXES):
                 # release_gpu_waits invalidates the verifier, even if the native
@@ -815,6 +886,8 @@ class DacanEngine:
                 except OSError:
                     pass
                 break                           # publish EOF, never the trailing DONE
+            if cpu_router is not None and cpu_router.route(line):
+                continue
             if line.startswith("BRELEASED "):
                 try:
                     release_q[int(line.split()[1])].put(line)
@@ -823,6 +896,10 @@ class DacanEngine:
                 continue
             if line.startswith(("BT ", "BDONE ")) and slot_q:   # --batch: a batch slot's own lines
                 try:
+                    if line.startswith("BT "):
+                        r = slot_live[int(line.split()[1])]
+                        if r is not None:
+                            r["native_last_token"] = time.time()
                     slot_q[int(line.split()[1])].put(line)
                     continue
                 except (IndexError, ValueError):
@@ -837,6 +914,8 @@ class DacanEngine:
             q.put(None)
         for q in release_q:
             q.put(None)
+        if cpu_router is not None:
+            cpu_router.end()
 
     def death_note(self) -> str:
         """Why the engine most likely ended, from the end of its log: its own watchdog (issue #29), else RAM."""
@@ -940,6 +1019,7 @@ class DacanEngine:
         self.info = {**info, **self.info}
 
     def _parse_done(self, line):
+        self._reading_progress = False
         f = line.split()
         self.last = {"generated": int(f[1]), "prompt_tokens": int(f[2]), "prompt_ms": float(f[3]),
                      "decode_ms": float(f[4]), "finish": f[5]}
@@ -1082,6 +1162,8 @@ class DacanEngine:
 
     def _send(self, text: str):
         btrace("send>", text[:60])
+        if text.startswith(("GEN ", "BGEN ")):
+            self._reading_progress = True
         try:
             with self.wlock:
                 self.proc.stdin.write(text + "\n")
@@ -1093,6 +1175,7 @@ class DacanEngine:
         """Reads the control lines of the request on them (GEN / BGEN), yielding None heartbeats.  Calls on_token(id)
         for each `T`; returns ("done", None) at DONE, or ("badm", continues) at BADM (after DONE).  `stop_when()`
         true sends STOP once (the request is then read to its DONE)."""
+        self._reading_progress = True
         stopped = False
         beat = time.monotonic()
         while True:
@@ -1104,7 +1187,8 @@ class DacanEngine:
                 if cancel.is_set() and not stopped:
                     self._send("STOP")
                     stopped = True
-                if time.monotonic() - beat >= 10.0:
+                pending_admission = getattr(self, "_cache_hints", None) is not None and self.waiting > 0
+                if pending_admission or time.monotonic() - beat >= 10.0:
                     beat = time.monotonic()
                     yield None
                 continue
@@ -1114,6 +1198,7 @@ class DacanEngine:
             if not line.startswith(("PP ", "INFO")):
                 btrace("ctl<", self._ctl_mode, line.strip()[:60])
             if line.startswith("T "):
+                self._reading_progress = False
                 on_token(int(line[2:]))
                 if not stopped and (cancel.is_set() or (stop_when is not None and stop_when())):
                     self._send("STOP")
@@ -1125,6 +1210,7 @@ class DacanEngine:
                     self.progress = (int(f[1]), int(f[2]))
                     self.progress_ms = float(f[3]) if len(f) >= 4 else 0.0
                     self.prefill_tok_s_mean = float(f[4]) if len(f) >= 5 else None
+                    self._slot_progress()
                 if not stopped and cancel.is_set():
                     # #879: a Stop during the prompt read went out only after the first token (or after 10 s of
                     # silence, which a stream of PP lines never allows): the engine read the whole prompt first
@@ -1134,7 +1220,10 @@ class DacanEngine:
             elif line.startswith("INFO busy"):
                 self._busy_progress(line)
                 yield None
+            elif line.startswith("PCPU "):
+                self._slot_cpu(line)
             elif line.startswith("DONE"):
+                self._reading_progress = False
                 self._parse_done(line)
                 self._last_done = line
             elif line.startswith("BADM "):
@@ -1146,6 +1235,7 @@ class DacanEngine:
                 if len(f) >= 3 and f[1].lstrip("-").isdigit() and f[2].isdigit():
                     self._yielded = (int(f[1]), int(f[2]))
             elif line.startswith("ERR"):
+                self._reading_progress = False
                 self._ctl_erred = True                   # #1059: the engine refused it and is idle: no DONE follows
                 raise ValueError(line[4:].strip())
             if line.startswith("DONE") and self._ctl_mode == "solo":
@@ -1165,6 +1255,40 @@ class DacanEngine:
             return
         if total > 0 and pos < total:
             self.progress = (min(total, pos + chunk * layer // layers), total)
+            self._slot_progress()
+
+    def _slot_progress(self):
+        slot = getattr(self, "_progress_slot", None)
+        if slot is None or not self.progress:
+            return
+        r = self.slot_live[slot]
+        if r is not None:
+            r.update(prompt_read=self.progress[0], prompt_total=self.progress[1],
+                     prefill_tok_s_mean=self.prefill_tok_s_mean, progress_at=time.time())
+
+    def _slot_cpu(self, line):
+        values = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
+        try:
+            row = {"cpu_rows": int(values["rows"]), "cpu_jobs": int(values["jobs"]), "cpu_ms": float(values["ms"])}
+        except (KeyError, ValueError):
+            return
+        slot = getattr(self, "_progress_slot", None)
+        target = self.slot_live[slot] if slot is not None else self._cpu_solo
+        if target is not None:
+            for key, value in row.items():
+                target[key] = (target.get(key) or 0) + value
+
+    def admission_views(self):
+        """The actual control-stream reader, including a read not yet assigned to a native batch slot."""
+        router = getattr(self, "_cpu_router", None)
+        cpu = router.views() if router is not None else []
+        if not getattr(self, "_reading_progress", False) or getattr(self, "_progress_slot", None) is not None:
+            return cpu
+        progress = self.progress
+        return cpu + [{"state": "reading", "prompt_read": progress[0] if progress else None,
+                 "prompt_total": progress[1] if progress else getattr(self, "_control_prompt_tokens", None),
+                 "prefill_tok_s_mean": self.prefill_tok_s_mean,
+                 "waiting": getattr(self, "waiting", 0), **getattr(self, "_cpu_solo", {})}]
 
     def _drain_control(self, until: str, timeout: float = 300.0, born: int | None = None):
         """After a consumer left early: read the control lines up to the next `until` line (DONE or BADM) so the next
@@ -1312,10 +1436,32 @@ class DacanEngine:
 
     YIELDS_MAX = 2   # #656: how often one request's prompt read gives way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None):
+    def _pending_read_tokens(self, prompt) -> int:
+        """Estimate admission work from a known held prefix; keep the complete prompt sent to the native engine."""
+        if not (getattr(self, "info", None) or {}).get("slot_cache"):
+            return len(prompt)
+        with self.slot_cv:
+            holders = tuple(ids for b, ids in enumerate(self.slot_held) if ids and not self.slot_busy[b])
+        best = 0
+        for ids in holders:
+            prefix = 0
+            for a, b in zip(prompt, ids):
+                if a != b:
+                    break
+                prefix += 1
+            best = max(best, prefix)
+        hints = getattr(self, "_cache_hints", None)
+        if hints is not None:
+            best = max(best, hints.matched(prompt))
+        return max(1, len(prompt) - best)
+
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, queue_started: float | None = None,
+                      slot_ticket=None):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first."""
-        entry = [plen]
+        entered = time.monotonic()
+        entry = [plen, entered if queue_started is None else queue_started, after_epoch, slot_ticket]
+        grace_until = entered + getattr(self, "_cache_admission_grace_s", 0.0)
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -1327,14 +1473,31 @@ class DacanEngine:
                     # ends now (a clean 503) instead of waiting for control lines nothing will answer on.  While a
                     # restart is under way it keeps waiting and goes on with the new engine.
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
+                hints = getattr(self, "_cache_hints", None)
                 with self.slot_cv:
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
-                if turn and self.ctl.acquire(timeout=0.5):
+                    if hints is not None:
+                        eligible = [waiter for waiter in self.wait_lens if len(waiter) < 4 or waiter[3] is None or
+                                    self._slot_turns.turn(waiter[3])]
+                        turn = hints.turn(eligible, entry, self.ctl_epoch) if any(waiter is entry for waiter in eligible) else False
+                        # Give existing full-cache decoders a bounded head start before a large new or
+                        # resumed read borrows expert-cache space. Native slots keep decoding while the
+                        # controller is free. Cached/short suffixes bypass this fixed deadline.
+                        if (turn and plen >= 1024 and time.monotonic() < grace_until and
+                                any(row and row.get("state") == "decoding" for row in getattr(self, "slot_live", []))):
+                            turn = False
+                        acquired = turn and self.ctl.acquire(blocking=False)
+                        if not acquired:
+                            self.slot_cv.wait(timeout=0.05)
+                    else:
+                        turn = turn and (slot_ticket is None or self._slot_turns.turn(slot_ticket))
+                        acquired = False
+                if acquired or (hints is None and turn and self.ctl.acquire(timeout=0.5)):
                     if self.alive():
                         break
                     self.ctl.release()                  # it died (or is being restarted) while this one was getting
                     turn = False                        # the lines: not the engine this request was meant for
-                if not turn:
+                if not turn and hints is None:
                     with self.slot_cv:
                         self.slot_cv.wait(timeout=0.5)
                 if cancel.is_set():
@@ -1345,25 +1508,71 @@ class DacanEngine:
         finally:
             with self.slot_cv:
                 self.waiting = max(0, self.waiting - 1)
-                if entry in self.wait_lens:
-                    self.wait_lens.remove(entry)
+                for i, waiter in enumerate(self.wait_lens):
+                    if waiter is entry:
+                        del self.wait_lens[i]
+                        break
         with self.slot_cv:
             self.ctl_epoch += 1
+            self.progress, self.progress_ms, self.reused = None, 0, 0
             self.slot_cv.notify_all()
         return True
 
     SOLO_AGAIN_MAX = 2      # how often a request left alone in a slot goes back to the solo path
     SOLO_AGAIN_MIN_LEFT = 32  # ... only with at least this many tokens still allowed (max_tokens)
 
+    def _slot_for_turn(self, prompt, ticket):
+        if ticket is not None and not self._slot_turns.turn(ticket):
+            return None
+        return self.pick_slot(prompt)
+
+    def _rotate_decode(self, slot, produced, since, born, embeddings):
+        """Reserve one cooperative stop; native BDONE must acknowledge it before the slot can be reassigned."""
+        quantum = getattr(self, "_slot_quantum_tokens", 0)
+        if (not quantum or embeddings is not None or not (self.info or {}).get("slot_cache") or
+                produced < min(32, quantum) or (produced < quantum and time.monotonic() - since < self._slot_quantum_s)):
+            return False
+        with self.slot_cv:
+            if (getattr(self, "_slot_rotation", None) is not None or self.slot_releasing or
+                    not (self.waiting or self.admitting) or not all(self.slot_busy)):
+                return False
+            candidates = [(row.get("admitted_at", float("inf")), b) for b, row in enumerate(self.slot_live)
+                          if row and row.get("state") == "decoding" and self.slot_busy[b]]
+            if not candidates or min(candidates)[1] != slot:
+                return False
+            self._slot_rotation = (slot, born)
+            return True
+
     def _may_go_solo(self, left: int, times: int, embeddings) -> bool:
         """A request decoding in a slot that is alone now (no other slot busy, nobody waiting) goes back to the solo
         path with its MTP drafts: the engine continues it from the slot's sessions (its slot cache; INFO
         slot_cache=1).  DACAN_PARALLEL_SOLO=0 keeps it in the slot."""
-        if (embeddings or times >= self.SOLO_AGAIN_MAX or left < self.SOLO_AGAIN_MIN_LEFT or
+        if (self._whole_cpu_prefill() or embeddings or times >= self.SOLO_AGAIN_MAX or left < self.SOLO_AGAIN_MIN_LEFT or
                 not (self.info or {}).get("slot_cache") or os.environ.get("DACAN_PARALLEL_SOLO") == "0"):
             return False
         with self.slot_cv:
             return sum(1 for b in self.slot_busy if b) == 1 and self.waiting == 0
+
+    def _should_yield_prompt(self, plen: int, yields: int, last_yield_prefix: int) -> bool:
+        """Keep the old budget by default; opt in to later turns after measurable forward progress.
+
+        A successful native BYIELD parks the exact prefix. Beyond the old two turns, require a new
+        PP position for this prompt and compare pending work with the unread tail. Each extra turn
+        therefore follows real read progress; stale/rewound progress cannot create a yield loop.
+        The native chunk boundary and the existing after_epoch fence still decide the handoff.
+        """
+        if yields < self.YIELDS_MAX:
+            return self._shorter_waiting(plen)
+        if not getattr(self, "_fair_prompt_yield", False) or getattr(self, "_cache_hints", None) is None:
+            return False
+        progress = self.progress
+        if not progress or len(progress) != 2:
+            return False
+        pos, total = progress
+        if type(pos) is not int or type(total) is not int or total != plen or not last_yield_prefix < pos < plen:
+            return False
+        return self._shorter_waiting(plen - pos)
+
 
     def _shorter_waiting(self, plen: int) -> bool:
         """#656: someone waits for the control lines with a prompt under half this one's: worth giving way to."""
@@ -1371,6 +1580,49 @@ class DacanEngine:
             return any(e[0] * 2 <= plen for e in self.wait_lens)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None):
+        before = self.last
+        born = getattr(self, "gen", None)
+        emitted, first_at, last_at = 0, None, None
+        gen = self._generate_batched_impl(ids, max_new, sampling, cancel, embeddings)
+        try:
+            for token in gen:
+                if token is not None:
+                    last_at = time.perf_counter()
+                    if first_at is None:
+                        first_at = last_at
+                    emitted += 1
+                    hints = getattr(self, "_cache_hints", None)
+                    if (emitted == 1 and hints is not None and self.gen == born and embeddings is None and
+                            (sampling or {}).get("dacan_checkpoint") is not False and
+                            (self.info or {}).get("conversation_cache_mib", 0) > 0):
+                        # A native token proves the input was read. This is an advisory scheduling hint,
+                        # including EOS/stop consumers that close before BDONE; reuse is still native-verified.
+                        hints.note(ids)
+                yield token
+        finally:
+            gen.close()  # Preserve the existing nonblocking native-release ownership protocol.
+            current = self.last
+            if current is not before:
+                self.last = complete_observed(current, emitted, first_at, last_at)
+
+    def _whole_cpu_prefill(self):
+        info = getattr(self, "info", None) or {}
+        return bool(self.batch and int(info.get("cpu_full_prefill", 0)) and
+                    int(info.get("cpu_prefill_protocol", 0)) == 1 and getattr(self, "_cpu_router", None) is not None)
+
+    def _cpu_cache_import(self):
+        # INFO is parsed into integer capabilities at READY. Only this process's
+        # explicitly ready F4 importer may replace the temporary hot BGEN route.
+        return self._whole_cpu_prefill() and (self.info or {}).get("cpu_cache_import") == 1
+
+    def _generate_batched_impl(self, ids, max_new, sampling, cancel, embeddings=None):
+        if self._whole_cpu_prefill() and embeddings is None:
+            from serve.cpu_prefill import CpuPrefillClient
+            yield from CpuPrefillClient(self).generate(ids, max_new, sampling, cancel)
+        else:
+            yield from self._generate_legacy_batched_impl(ids, max_new, sampling, cancel, embeddings)
+
+    def _generate_legacy_batched_impl(self, ids, max_new, sampling, cancel, embeddings=None):
         """--batch.  Alone (no slot busy, nobody waiting): the solo path (GEN, with drafts: the fastest stream)
         - and when another request arrives meanwhile, this one is STOPped and continues in a batch slot (BGEN with
         its prompt + what it generated: the engine reuses that prefix).  Otherwise: BGEN into a free slot, then the
@@ -1381,15 +1633,35 @@ class DacanEngine:
         admission to its BADM, a slot is BSTOPped and freed at its BDONE."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
-        self.progress, self.progress_ms, self.reused = None, 0, 0
         born = self.gen                                 # the engine process this request is sent to
         keys = self.sampling_keys(sampling or {})
         out: list[int] = []
         pending: list[int] = []
         prompt, left = list(ids), int(max_new)
+        request_started = getattr(getattr(self, "_tl", None), "request_started", None) or time.time()
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
-        ok = yield from self._take_control(cancel, len(prompt))
+        yielded_stats, yielded_last = [], None
+        fair = bool(getattr(self, "_slot_quantum_tokens", 0) and embeddings is None and
+                    (self.info or {}).get("slot_cache"))
+        turn_started = time.monotonic() if fair else None
+        ticket, rotation_claim, rotations = None, None, 0
+        if fair:
+            with self.slot_cv:
+                ticket = self._slot_turns.enter(self._pending_read_tokens(prompt), turn_started)
+        try:
+            ok = yield from self._take_control(cancel, self._pending_read_tokens(prompt),
+                                               queue_started=turn_started, slot_ticket=ticket)
+        except BaseException:
+            if ticket is not None:
+                with self.slot_cv:
+                    self._slot_turns.leave(ticket)
+                    self.slot_cv.notify_all()
+            raise
         if not ok:
+            if ticket is not None:
+                with self.slot_cv:
+                    self._slot_turns.leave(ticket)
+                    self.slot_cv.notify_all()
             return
         holding, born = True, self.gen                  # (the engine it now has the control lines of)
         btrace("ctl acquired")
@@ -1397,18 +1669,27 @@ class DacanEngine:
         phase = "none"            # solo -> (admit -> slot) ; "done" once the engine has finished with this request
         stop_sent = False
         yields, solo_again = 0, 0
+        last_yield_prefix = 0
         admit_wait, admit_since, admit_said = False, 0.0, False   # #1603: waiting for a slot, since when, said
         try:
             while True:   # a request in a slot that is left alone goes back to the solo path
                 if not holding:
-                    ok = yield from self._take_control(cancel, len(prompt))
+                    ok = yield from self._take_control(cancel, self._pending_read_tokens(prompt),
+                                                       queue_started=turn_started, slot_ticket=ticket)
                     if not ok:
                         return
                     holding, born = True, self.gen                  # (the engine it now has the control lines of)
                 with self.slot_cv:
                     alone = not any(self.slot_busy) and self.waiting == 0
-                if alone and left > 1:
+                if alone and left > 1 and not self._whole_cpu_prefill():
+                    if ticket is not None:
+                        with self.slot_cv:
+                            self._slot_turns.leave(ticket)
+                            self.slot_cv.notify_all()
+                        ticket = None
+                    self._progress_slot, self._cpu_solo = None, {}
                     head = f"GENI {left}{keys} {embeddings}" if embeddings else f"GEN {left}{keys}"
+                    self._control_prompt_tokens = len(prompt)
                     self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
@@ -1422,8 +1703,8 @@ class DacanEngine:
                             out.append(t)
                             yield t
                         if x is None:                       # a heartbeat (False: a token, flushed above)
-                            if (reserved is None and not out and not embeddings and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(len(prompt))):
+                            if (reserved is None and not out and not embeddings and
+                                    self._should_yield_prompt(len(prompt), yields, last_yield_prefix)):
                                 with self.slot_cv:          # the slot the part read will wait in
                                     reserved = self.pick_slot(prompt)
                                     if reserved is not None:
@@ -1438,6 +1719,11 @@ class DacanEngine:
                         out.append(t)
                         yield t
                     if self._yielded is not None and reserved is not None and self._yielded[0] == reserved:
+                        if isinstance(self.last, dict):
+                            yielded_last = self.last
+                            yielded_stats.append(dict(self.last))
+                        if reused0 is None:
+                            reused0 = (self.last or {}).get("reused")
                         slot, reserved = reserved, None     # gave way: the read goes on in that slot (below)
                     elif reserved is not None:              # it did not give way: the slot is free again
                         with self.slot_cv:
@@ -1446,6 +1732,9 @@ class DacanEngine:
                             self.slot_cv.notify_all()
                         reserved = None
                     if slot is None:
+                        if fair and ticket is None:
+                            with self.slot_cv:
+                                ticket = self._slot_turns.enter(self._pending_read_tokens(prompt), turn_started)
                         finish = (self.last or {}).get("finish") if isinstance(self.last, dict) else None
                         left = int(max_new) - len(out)
                         if cancel.is_set() or left <= 0 or finish in ("stop", "length") or (out and out[-1] in EOS_IDS):
@@ -1462,10 +1751,14 @@ class DacanEngine:
                         # long, short at 0.25 s steps under parallel: 2 (ENGINE_REVIEW finding 1, reproduced in 0.1.41).
                         while True:
                             with self.slot_cv:
-                                slot = self.pick_slot(prompt)
+                                slot = self._slot_for_turn(prompt, ticket)
                                 if slot is not None:
                                     self.slot_busy[slot] = True
                                     self.slot_claims.add(slot)
+                                    if ticket is not None:
+                                        self._slot_turns.leave(ticket)
+                                        ticket = None
+                                        self.slot_cv.notify_all()
                                     if admit_wait:
                                         admit_wait = False
                                         self.admitting = max(0, self.admitting - 1)
@@ -1477,7 +1770,7 @@ class DacanEngine:
                                 self.ctl.release()
                                 holding = False
                             with self.slot_cv:
-                                if self.pick_slot(prompt) is None:
+                                if self._slot_for_turn(prompt, ticket) is None:
                                     if (ENGINE_STALL_S or 0) > 0 and time.monotonic() - admit_since >= ENGINE_STALL_S:
                                         # the stall check of #1317 only watches a request on the control lines; one
                                         # waiting here is covered by looking for a slot nobody owns, and by saying so
@@ -1488,33 +1781,43 @@ class DacanEngine:
                                                   f"for a free slot (busy: {busy}, in use: {sorted(self.slot_claims)}, "
                                                   f"ending: {sorted(self.slot_releasing)}) (issue #1603)", flush=True)
                                     self._reap_orphan_slots()
-                                if self.pick_slot(prompt) is None:
+                                if self._slot_for_turn(prompt, ticket) is None:
                                     self.slot_cv.wait(timeout=1.0)
                             if cancel.is_set():
                                 return
                             if not holding:
-                                ok = yield from self._take_control(cancel, len(prompt))
+                                ok = yield from self._take_control(cancel, self._pending_read_tokens(prompt),
+                                                                   queue_started=turn_started, slot_ticket=ticket)
                                 if not ok:
                                     return
                                 holding, born = True, self.gen
                     if self._yielded is not None:           # it gave way: the others waiting then go first
-                        self.slot_held[slot] = list(prompt[:self._yielded[1]])
+                        last_yield_prefix = self._yielded[1]
+                        self.slot_held[slot] = list(prompt[:last_yield_prefix])
                         self._yielded = None
                         yields += 1
+                        if self.slot_live[slot] is not None:
+                            self.slot_live[slot]["state"] = "waiting_read"
+                        self._progress_slot = None
                         self.ctl.release()
                         holding = False
                         with self.slot_cv:
                             epoch = self.ctl_epoch
-                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch)
+                        ok = yield from self._take_control(cancel, self._pending_read_tokens(prompt), after_epoch=epoch,
+                                                           queue_started=turn_started, slot_ticket=ticket)
                         if not ok:
                             return
                         holding, born = True, self.gen                  # (the engine it now has the control lines of)
                     while not self.slot_q[slot].empty():
                         self.slot_q[slot].get_nowait()
                     head = f"BGENI {slot} {left}{keys} {embeddings}" if embeddings else f"BGEN {slot} {left}{keys}"
-                    live = {"slot": slot, "state": "reading", "prompt_tokens": len(prompt), "generated": 0,
-                            "started": time.time(), "first_token": None}
+                    prior = self.slot_live[slot] or {}
+                    live = {"slot": slot, "state": "reading", "prompt_tokens": len(prompt), "generated": len(out),
+                            "started": request_started, "admitted_at": time.time(), "first_token": None,
+                            "max_tokens": int(max_new), **{k:prior[k] for k in ("cpu_rows","cpu_jobs","cpu_ms","prompt_read","prompt_total","prefill_tok_s_mean","progress_at") if k in prior}}
                     self.slot_live[slot] = live
+                    self._progress_slot = slot
+                    self._control_prompt_tokens = len(prompt)
                     self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
                     self.slot_held[slot] = []               # the admission overwrites what the slot held
                     phase = "admit"
@@ -1527,8 +1830,8 @@ class DacanEngine:
                             out.append(t)
                             yield t
                         if x is None:
-                            if (not asked and not embeddings and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(len(prompt))):
+                            if (not asked and not embeddings and
+                                    self._should_yield_prompt(len(prompt), yields, last_yield_prefix)):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
                             yield None
@@ -1539,15 +1842,23 @@ class DacanEngine:
                         out.append(t)
                         yield t
                     if not cont and self._yielded is not None and self._yielded[0] == slot and not cancel.is_set():
+                        if isinstance(self.last, dict):
+                            yielded_last = self.last
+                            yielded_stats.append(dict(self.last))
+                        if reused0 is None:
+                            reused0 = (self.last or {}).get("reused")
                         continue                            # gave way: again once the shorter request is in
                     break
+                self._progress_slot = None
                 self.ctl.release()
                 holding = False
                 if not cont:
                     return
-                live.update(state="decoding", first_token=time.time(), generated=len(out))
+                live.update(state="decoding", first_token=time.time(), generated=len(out), slot_rotations=rotations)
+                live.update(prompt_read=len(prompt), prompt_total=len(prompt), reused=reused0 if reused0 is not None else (self.last or {}).get("reused"))
                 gen0 = len(out) - 1                         # the admission's own token: the slot feeds it first
                 going_solo = False
+                going_fair, decode_since = False, time.monotonic()
                 while True:
                     try:
                         line = self.slot_q[slot].get(timeout=10.0)
@@ -1570,7 +1881,13 @@ class DacanEngine:
                                 stop_sent = True
                             continue
                         yield t
-                        if not going_solo and not stop_sent and self._may_go_solo(int(max_new) - len(out), solo_again,
+                        if (not going_fair and not going_solo and not stop_sent and
+                                int(max_new) - len(out) > 1 and t not in EOS_IDS and
+                                self._rotate_decode(slot, len(out) - gen0, decode_since, born, embeddings)):
+                            rotation_claim = (slot, born)
+                            self._send(f"BSTOP {slot}")
+                            going_fair = True
+                        elif not going_fair and not going_solo and not stop_sent and self._may_go_solo(int(max_new) - len(out), solo_again,
                                                                                   embeddings):
                             self._send(f"BSTOP {slot}")         # alone now: on with the drafts (below)
                             going_solo = True
@@ -1578,29 +1895,51 @@ class DacanEngine:
                         phase = "none"
                         f = line.split()
                         if len(f) >= 5 and isinstance(self.last, dict):
-                            self.last = {**self.last, "finish": f[3], "decode_ms": float(f[4]),
-                                         "generated": int(f[2]) if f[2].isdigit() else self.last.get("generated")}
+                            self.last = partial_native_counters({**self.last, "finish": f[3], "decode_ms": float(f[4]),
+                                         "generated": int(f[2]) if f[2].isdigit() else self.last.get("generated"),
+                                         "timing_source": "native"})
                         # what the slot's sessions hold now: the prompt and every token fed (all but the last one)
                         self.slot_held[slot] = list(prompt) + out[gen0:-1] if len(out) > gen0 else []
-                        if (going_solo and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < int(max_new)
+                        if fair and isinstance(self.last, dict):
+                            self.last = {**self.last, "generated": len(out) - gen0}
+                        if ((going_solo or going_fair) and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < int(max_new)
                                 and not (out and out[-1] in EOS_IDS)):
                             # the solo path continues it: the engine copies the slot's sessions back (all but the
                             # last token are in them) and decodes with MTP drafts again
                             self.slot_live[slot] = None
                             self.slot_used[slot] = time.time()
                             with self.slot_cv:
+                                if going_fair:
+                                    turn_started = time.monotonic()
+                                    ticket = self._slot_turns.enter(self._pending_read_tokens(list(ids) + out),
+                                                                   turn_started, after=self._slot_turns.serial)
+                                    if getattr(self, "_slot_rotation", None) == rotation_claim:
+                                        self._slot_rotation = None
+                                    rotation_claim = None
                                 self.slot_busy[slot] = False
                                 self.slot_claims.discard(slot)
                                 self.slot_cv.notify_all()
                             slot, gen0 = None, None
                             if reused0 is None:
                                 reused0 = (self.last or {}).get("reused")
+                            if going_fair:
+                                yielded_last = self.last
+                                yielded_stats.append(dict(self.last))
+                                rotations += 1
+                                hints = getattr(self, "_cache_hints", None)
+                                if hints is not None:
+                                    hints.note(list(ids) + out[:-1])
                             prompt, left = list(ids) + out, int(max_new) - len(out)
-                            solo_again += 1
-                            btrace("back to the solo path")
+                            if going_solo:
+                                solo_again += 1
+                            btrace("yielding a decode turn" if going_fair else "back to the solo path")
                             break
                         return
         finally:
+            if ticket is not None:
+                with self.slot_cv:
+                    self._slot_turns.leave(ticket)
+                    self.slot_cv.notify_all()
             # a consumer that left early (or an error): keep the engine and this server in step
             btrace("finally phase", phase, "slot", slot, "holding", holding)
             try:
@@ -1617,9 +1956,18 @@ class DacanEngine:
                         phase = "slot"
             except EngineDied:
                 pass
+            if yielded_stats and isinstance(self.last, dict) and self.last is not yielded_last:
+                parts = [*yielded_stats, self.last]
+                combined = request_stats(parts)
+                if all(p.get("prompt_read") is not None for p in parts):
+                    combined["prompt_read"] = sum(p["prompt_read"] for p in parts)
+                self.last = combined
             if reused0 is not None and isinstance(self.last, dict):
                 self.last = {**self.last, "reused": reused0}
+            if rotations and isinstance(self.last, dict):
+                self.last = {**self.last, "slot_rotations": rotations}
             if holding:
+                self._progress_slot = None
                 self.ctl.release()
             if admit_wait:
                 with self.slot_cv:
@@ -1633,6 +1981,8 @@ class DacanEngine:
                 self.slot_live[slot] = None
                 self.slot_used[slot] = time.time()
                 if phase == "slot":
+                    if isinstance(self.last, dict):
+                        self.last = {**self.last, "batch_completion_pending": True}
                     self.slot_held[slot] = []
                     stream = list(prompt) + out[gen0:] if gen0 is not None and len(out) > gen0 else None
                     self._release_slot_when_done(slot, stream)    # freed at its BDONE
@@ -1641,6 +1991,11 @@ class DacanEngine:
                         self.slot_busy[slot] = False
                         self.slot_claims.discard(slot)
                         self.slot_cv.notify_all()
+            if rotation_claim is not None:
+                with self.slot_cv:
+                    if getattr(self, "_slot_rotation", None) == rotation_claim:
+                        self._slot_rotation = None
+                    self.slot_cv.notify_all()
 
     slot_groups = 1         # --batch-groups (set when the engine starts)
     SLOT_PREFIX_MIN = 512   # a held prefix shorter than this is not worth unbalancing the pipeline's groups
@@ -1684,12 +2039,20 @@ class DacanEngine:
         for b in range(self.batch):
             r = self.slot_live[b]
             if r is None:
-                view.append({"slot": b, "state": "idle", "held_tokens": len(self.slot_held[b])})
+                state = "releasing" if b in getattr(self,"slot_releasing",set()) else "admitting" if self.slot_busy[b] else "idle"
+                view.append({"slot": b, "state": state, "held_tokens": len(self.slot_held[b])})
                 continue
             ft = r.get("first_token")
             view.append({"slot": b, "state": r["state"], "prompt_tokens": r["prompt_tokens"],
                          "generated": r["generated"], "elapsed_s": round(now - r["started"], 1),
-                         "tok_s": round(r["generated"] / max(1e-6, now - ft), 1) if ft else None})
+                         "request_started": r["started"],
+                         "tok_s": round(r["generated"] / max(1e-6, now - ft), 1) if ft else None,
+                         "output_tok_s_mean": round(r["generated"] / max(.001, now-r["started"]),2),
+                         "max_tokens": r.get("max_tokens"), "prompt_read": r.get("prompt_read"),
+                         "prompt_total": r.get("prompt_total",r["prompt_tokens"]),
+                         "prefill_tok_s_mean":r.get("prefill_tok_s_mean"), "reused":r.get("reused"),
+                         "since_last_token_s":round(now-(r.get("native_last_token") or ft),1) if (r.get("native_last_token") or ft) else None,
+                         **{k:r[k] for k in ("backend","cpu_phase","cpu_rows","cpu_jobs","cpu_ms","cpu_projection_rows") if k in r}})
         return view
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
@@ -2446,7 +2809,9 @@ def engine_args(cfg: dict) -> list[str]:
         if isinstance(seg, int) and not isinstance(seg, bool) and seg > 0 and "--vram-segment-mib" not in args:
             args += ["--vram-segment-mib", str(seg)]
     args += parallel_args(cfg, args)
-    return learned_profile_args(cfg, args)
+    args = learned_profile_args(cfg, args)
+    runconfig.validate_slots_limit(cfg, args)
+    return args
 
 
 SLOT_WAITS_MAX = 40   # how many times a request may be refused a batch slot before it gives up
@@ -3353,6 +3718,8 @@ class Service:
         if getattr(self, "telemetry", None) is None:
             from serve.telemetry import Telemetry
             self.telemetry = Telemetry(extra=lambda: {"tok_s": self._tok_s(), "tok_s_mean": self._tok_s_mean(),
+                                                    "output_tok_s_mean": self._request_means()["output_tok_s_mean"],
+                                                    "generation_tok_s_mean": self._request_means()["generation_tok_s_mean"],
                                                     "prefill_tok_s_mean": self._prefill_tok_s_mean()},
                                        gpu_index=int(getattr(self, "gpu_index", 0) or 0),
                                        gpu_indices=getattr(self, "gpu_indices", None),
@@ -3392,8 +3759,19 @@ class Service:
         return sum(s["generated"] / max(1e-6, time.time() - s["first_token"]) for s in many
                    if s.get("busy") and s.get("first_token"))
 
+    def _request_means(self):
+        with self.status_lock:
+            states = [dict(st) for st, _ in self.live_reqs.values()] or [dict(self.status)]
+        now = time.time()
+        return {**request_means(states, now), **generation_means(states, now)}
+
     def _prefill_tok_s_mean(self):
         """Engine-reported mean over newly read tokens, excluding the cached prefix."""
+        router = getattr(self.engine, "_cpu_router", None)
+        if router is not None:
+            active = [row for row in router.views() if row.get("cpu_phase") == "reading_cpu"]
+            if active:
+                return sum(row.get("prefill_tok_s_mean") or 0.0 for row in active)
         with self.status_lock:
             reading = self.status.get("busy") and self.status.get("first_token") is None
         return getattr(self.engine, "prefill_tok_s_mean", None) if reading else 0.0
@@ -3432,14 +3810,18 @@ class Service:
     def metrics(self, all_requests=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series)."""
+        engine = self.engine
+        generation = getattr(engine, "gen", None)
         with self.status_lock:
+            request_count = len(self.live_reqs)
+            generation_states = [dict(row) for row, _ in self.live_reqs.values()] or [dict(self.status)]
             s = dict(self.status)
             if self.live_reqs:                          # parallel requests: the newest one's status
                 s = {**s, **dict(list(self.live_reqs.values())[-1][0]), "queued": s.get("queued", 0)}
             hist = list(self.history)
             totals = dict(self.totals)
         now = time.time()
-        progress = getattr(self.engine, "progress", None)
+        progress = getattr(engine, "progress", None)
         if s.get("busy") and s.get("first_token") is None:
             state = "reading"
         elif s.get("busy"):
@@ -3455,30 +3837,56 @@ class Service:
                 "elapsed_s": round(now - s["started"], 1) if s.get("busy") and s.get("started") else None,
                 "tok_s": round(self._tok_s(), 1) if state == "generating" else None,
                 "tok_s_mean": round(self._tok_s_mean(), 1) if state == "generating" else None,
-                "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if s.get("busy") else None,
+                "prefill_tok_s_mean": getattr(engine, "prefill_tok_s_mean", None) if s.get("busy") else None,
                 "tok_s_window_s": RATE_WINDOW_S if state == "generating" else None}
+        live.update(self._request_means())
         if state == "reading" and progress:
             live["prompt_read"], live["prompt_total"] = progress
-        par = int(getattr(self.engine, "batch", 0) or 0)
+        par = int(getattr(engine, "batch", 0) or 0)
         if par:                                         # #465: the requests running together, slot by slot
             with self.status_lock:
                 running = len(self.live_reqs)
-            slots = self.engine.slots_view() if hasattr(self.engine, "slots_view") else []
+            slots = engine.slots_view() if hasattr(engine, "slots_view") else []
             # the requests in flight that are not in a slot: the one alone on the solo path, or waiting their turn
             in_slots = sum(1 for x in slots if x["state"] != "idle")
             live.update(parallel=par, running=running, slots=slots, outside_slots=max(0, running - in_slots),
-                        waiting=int(getattr(self.engine, "waiting", 0) or 0),
-                        admitting=int(getattr(self.engine, "admitting", 0) or 0))
+                        waiting=int(getattr(engine, "waiting", 0) or 0),
+                        admitting=int(getattr(engine, "admitting", 0) or 0))
+            if hasattr(engine, "admission_views"):
+                live["outside_reads"] = engine.admission_views()
+                cpu = [row for row in live["outside_reads"] if row.get("backend") == "cpu"]
+                live["cpu_prefill_enabled"] = bool(getattr(engine, "_whole_cpu_prefill", lambda: False)())
+                live["cpu_jobs"] = len(cpu)
             if running and state == "idle":
                 live["state"] = "generating"
-        if hasattr(self.engine, "replica_view"):        # opt-in replicas: each one's state and requests routed to it
-            live["replicas"] = self.engine.replica_view()
-        engine = {"model": self.model, "max_context": self.reported_ctx(), "images": self.vision is not None,
-                  **dict(getattr(self.engine, "info", {}) or {})}
+        if hasattr(engine, "replica_view"):        # opt-in replicas: each one's state and requests routed to it
+            live["replicas"] = engine.replica_view()
+        # A row is a request identity. Never join control progress to the newest
+        # HTTP status: that request may still be waiting for admission.
+        outside_reads = list(live.get("outside_reads") or ())
+        if not par and hasattr(engine, "admission_views"):
+            outside_reads = engine.admission_views()
+            live["outside_reads"] = outside_reads
+        solo = None
+        if not par and request_count <= 1 and s.get("busy") and not outside_reads:
+            if s.get("first_token") or s.get("phase") == "reading the prompt":
+                solo = {**live, "state": "decoding" if s.get("first_token") else "reading",
+                        "request_started": s.get("started")}
+        live = project_generation_rates(live, generation_states, now)
+        live = project_live_request(live, generation=generation,
+                                    snapshot_generation=getattr(engine, "gen", None),
+                                    same_engine=self.engine is engine,
+                                    progress_slot=getattr(engine, "_progress_slot", None), solo=solo)
+        # Pending first token includes queued HTTP requests. Only actual native
+        # readers count as prefill; waiting/running and whole-request means stay.
+        live["pending_first_token_count"] = live.get("reading_count", 0)
+        live["reading_count"] = live["reader_count"]
+        engine_info = {"model": self.model, "max_context": self.reported_ctx(), "images": self.vision is not None,
+                  **dict(getattr(engine, "info", {}) or {})}
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
-        parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
-        return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
-                "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
+        parked = self.conv_log.poll(getattr(engine, "log_path", None), getattr(engine, "log_start", None))
+        return {"engine": engine_info, "live": live, "requests": hist[::-1][:None if all_requests else 12],
+                "conversation_cache": conversation_cache_view(engine_info, hist, totals, parked),
                 "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                 "hardware_static":
                 tel["static"], "history": tel["history"], "time": now}
@@ -3782,6 +4190,8 @@ class Service:
             s["generated"] = n
             if s.get("first_token") is None:
                 s["first_token"] = time.time()
+                s["generation_first_count"] = n
+            s["generation_last_token_at"] = time.time()
             (self.rate if rate is None else rate).append((time.time(), n))   # the live rate's window (RATE_WINDOW_S)
             for ev in evs:
                 if ev.kind == "reasoning":
@@ -3890,6 +4300,7 @@ class Service:
         segments = []
         trace = getattr(self.request_trace, "record", None)
         waiting = time.perf_counter()
+        received_at = trace.get("started_at", time.time()) if trace else time.time()
         # #465: with "parallel" (the engine's batch slots) requests run at once: each keeps its own status and rate
         # window (self.status says busy while any runs); one at a time they are self.status / self.rate, as before
         par = bool(getattr(self.engine, "batch", 0))
@@ -3953,12 +4364,15 @@ class Service:
                             self.status["queued"] -= 1
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                                   generated=0, started=time.time(), first_token=None, tool=None, tail="",
-                                  max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget)
+                                  max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget,
+                                  request_started=received_at)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
                         self.last_request_at = time.time()
                         rate.clear()                    # the previous request's samples must not leak into this one
+                    if hasattr(self.engine, "request_clock"):
+                        self.engine.request_clock(received_at)
                     before = getattr(self.engine, "last", None)
                     last_print = time.time()
                     prompt, thought = ids, 0            # thought: the reasoning tokens so far (the budget's count)
@@ -4202,6 +4616,13 @@ class Service:
                                 "reasoning_recoveries": recovery_count,
                                 "reasoning_repeat_coverage": round(repeat_coverage, 3),
                                 "engine_generated": last.get("generated"),
+                                "timing_source": last.get("timing_source", "native"),
+                                "slot_rotations": last.get("slot_rotations", 0),
+                                "native_counters_partial": last.get("native_counters_partial", False),
+                                "request_wall_s": round(time.time() - received_at, 3),
+                                "output_tok_s": round(n / max(0.001, time.time() - received_at), 2),
+                                **generation_summary(st, final=True),
+                                "first_token_s": round(st["first_token"] - started, 3) if st.get("first_token") else None,
                                 "prompt_ms": last.get("prompt_ms"), "decode_ms": last.get("decode_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
                                 if n >= MIN_DECODE_TOKENS and last.get("generated") and last.get("decode_ms") else None,
@@ -4215,6 +4636,7 @@ class Service:
                             t["prompt_tokens"] += seen
                             t["reused"] += last.get("reused") or 0
                             t["output_tokens"] += n
+                            t["request_wall_s"] = t.get("request_wall_s", 0.0) + max(0.0, time.time() - received_at)
                             t["prompt_ms"] += last.get("prompt_ms") or 0.0
                             t["decode_ms"] += last.get("decode_ms") or 0.0
                             t["drafts_offered"] += last.get("drafts_offered") or 0
@@ -4225,12 +4647,15 @@ class Service:
                             fresh = getattr(self.engine, "last", None)
                             if fresh is not None and fresh is not before:      # the engine's clock for THIS request
                                 timings = request_timings(seen, n, last)
+                                if timings is not None:
+                                    timings["request_ms"] = round((time.time() - received_at) * 1000, 1)
+                                    timings["output_per_second"] = round(n / max(0.001, time.time() - received_at), 2)
                                 self.last_timings = dict(timings, at=int(time.time())) if timings else None
                             self.last_request_at = time.time()
                             now = time.time()
-                            el = now - st.get("started", now)
+                            el = now - received_at
                             ft = st.get("first_token")
-                            rate = n / max(1e-6, now - ft) if ft else 0.0
+                            rate = n / max(0.001, el)
                             hit_msg = f", expert cache {hit_rate*100:.1f}% hit" if hit_rate is not None else ""
                             if hit_msg and pcie_share:
                                 hit_msg += f" (+{pcie_share*100:.1f}% of the routed experts over PCIe)"
@@ -4243,6 +4668,8 @@ class Service:
                             if os.environ.get("DACAN_DEBUG") and raw_ids:
                                 print(f"[dacan] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                         st["busy"] = False
+                        if hasattr(self.engine, "request_clock"):
+                            self.engine.request_clock(None)
                         st.pop("tail", None)                     # #212: the answer's end is not kept once it is done
                         st.pop("tool", None)
                         if par:
@@ -4296,6 +4723,7 @@ def request_timings(prompt_tokens: int, generated: int, last: dict) -> dict | No
             "prompt_per_token_ms": round(prompt_ms / prompt_n, 3) if prompt_n else None,
             "prompt_per_second": round(prompt_n / (prompt_ms / 1000), 1) if prompt_n and prompt_ms > 0 else None,
             "predicted_n": generated, "predicted_ms": round(decode_ms, 1),
+            "timing_source": last.get("timing_source", "native"),
             "predicted_per_token_ms": round(decode_ms / decoded, 3) if decoded else None,
             "predicted_per_second": round(decoded / (decode_ms / 1000), 1) if decoded and decode_ms > 0 else None,
             # the speculative drafts, as llama.cpp names them (from PR #83, @mikicvi): only when the engine reported them
@@ -4308,6 +4736,10 @@ def request_stats(segments: list[dict]) -> dict:
     if not segments:
         return {}
     result = dict(segments[-1])
+    if any(s.get("native_counters_partial") for s in segments):
+        result["native_counters_partial"] = True
+    if any(s.get("timing_source") == "observed_batch" for s in segments):
+        result["timing_source"] = "observed_batch"
     for key in ("reused", "prompt_read"):
         if key in segments[0]:
             result[key] = segments[0][key]
@@ -4317,6 +4749,10 @@ def request_stats(segments: list[dict]) -> dict:
                 "hits", "lookups", "offloaded", "ram_blobs", "file_blobs", "file_mb"):
         if any(segment.get(key) is not None for segment in segments):
             result[key] = sum(segment.get(key) or 0 for segment in segments)
+    if result.get("native_counters_partial"):
+        for key in ("hits", "lookups", "offloaded", "drafts_offered", "drafts_accepted",
+                    "ram_blobs", "file_blobs", "file_mb"):
+            result.pop(key, None)
     return result
 
 

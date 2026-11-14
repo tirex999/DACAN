@@ -193,6 +193,13 @@ class ReplicaEngine:
         d["gen_seen"] = [getattr(e, "gen", 0) for e in engines]
 
     # ---- attribute plumbing
+    def request_clock(self, started):
+        # Service sets this before routing chooses a replica. Each engine keeps the value thread-local.
+        for engine in self.engines:
+            clock = getattr(engine, "request_clock", None)
+            if clock is not None:
+                clock(started)
+
     @property
     def current(self):
         return getattr(self.tl, "cur", None) or self.engines[0]
@@ -269,14 +276,14 @@ class ReplicaEngine:
         c = getattr(self.tl, "cur", None)
         if c is not None:
             return c.progress
-        return next((e.progress for e in self.engines if getattr(e, "progress", None)), None)
+        return next((e.progress for e in self.engines if getattr(e, "_reading_progress", False)), None)
 
     @property
     def prefill_tok_s_mean(self):
         c = getattr(self.tl, "cur", None)
         if c is not None:
             return c.prefill_tok_s_mean
-        return next((e.prefill_tok_s_mean for e in self.engines if getattr(e, "prefill_tok_s_mean", None)), None)
+        return next((e.prefill_tok_s_mean for e in self.engines if getattr(e, "_reading_progress", False)), None)
 
     def alive(self) -> bool:
         return any(e.alive() for e in self.engines)
@@ -297,6 +304,10 @@ class ReplicaEngine:
                 out.append({**s, "slot": base + s["slot"], "replica": k})
             base += max(1, n)
         return out
+
+    def admission_views(self) -> list[dict]:
+        return [{**view, "replica": k} for k, engine in enumerate(self.engines)
+                for view in (engine.admission_views() if hasattr(engine, "admission_views") else [])]
 
     def replica_view(self) -> list[dict]:
         """For /metrics: each replica's state, requests running, and requests routed to it so far."""
