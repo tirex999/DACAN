@@ -248,21 +248,42 @@ function setMetric(key, value, unit, sub) {
 
 let lastMetrics = null, metricsFailures = 0, keyWarned = false, mcpTick = 0;
 let reqShowAll = false;   // the Monitor's request table: the last 12, or every one the server keeps (issue #35)
+function markSlotPoll(stale) {
+  const notice = $("slot-stale");
+  if (!notice) return;
+  notice.hidden = !stale;
+  if (stale) {
+    $("slot-monitor").hidden = false;
+    notice.textContent = lastMetrics?.time ? t("Slot data has not refreshed since {time}", {
+      time: new Date(lastMetrics.time * 1000).toLocaleTimeString(locale())}) : t("Waiting for slot data");
+  }
+}
+
 async function poll() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const r = await fetch(reqShowAll ? "metrics?requests=all" : "metrics", {headers: headers()});
+    const r = await fetch(reqShowAll ? "metrics?requests=all" : "metrics", {headers: headers(), signal: controller.signal});
     if (r.status === 401) {
+      ++metricsFailures;
+      markSlotPoll(true);
       setPill("error", t("API key needed"));
       if (!keyWarned) { keyWarned = true; toast("warn", t("API key needed"), t("This server needs a key: add it under About > Settings."), 6000); }
     } else if (r.ok) {
-      lastMetrics = await r.json();
+      const metrics = await r.json();
+      if (!metrics.live) throw new Error("Missing live metrics");
       metricsFailures = 0;
-      render(lastMetrics);
+      render(metrics);
+      lastMetrics = metrics;
+      markSlotPoll(false);
     } else {
       throw new Error(`HTTP ${r.status}`);
     }
   } catch (e) {
-    if (++metricsFailures === 3) setPill("error", t("Server not reachable"));
+    if (++metricsFailures >= 3) setPill("error", t("Server not reachable"));
+    markSlotPoll(true);
+  } finally {
+    clearTimeout(timeout);
   }
   if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
   setTimeout(poll, 1000);
@@ -276,20 +297,25 @@ function setPill(state, text) {
 function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   const last = (m.requests || [])[0];
+  const soloGenerating = live.state === "queued" && outsideSlotActivity(live, live.slots || [])
+    .some((row) => ["generating", "decoding"].includes(row.state));
+  const state = soloGenerating ? "generating" : live.state;
   // the header pill
-  if (live.state === "reading") {
+  if (state === "reading") {
     const pct = live.prompt_total ? Math.round((100 * live.prompt_read) / live.prompt_total) : null;
     // 13.10.2026 (DACAN): the read speed in the pill too; before the first chunk is read, how long it has been reading
     const rate = live.prefill_tok_s_mean ? ` · ${fmt(live.prefill_tok_s_mean)} ${t("tok/s")}` : "";
     setPill("reading", pct != null ? t("Reading prompt · {pct}%", {pct}) + rate
                                    : t("Reading prompt") + (live.elapsed_s != null ? ` · ${fmt(live.elapsed_s)} ${t("s")}` : ""));
-  } else if (live.state === "generating") {
+  } else if (state === "generating") {
     setPill("generating", t("Average · {x} tok/s", {x: fmt(liveRate(live), 1)}));
+  } else if (state === "queued") {
+    setPill("queued", t("Waiting for admission"));
   } else {
     setPill("idle", t("Idle"));
   }
   if (live.queued > 0) setPill("queued", t("{n} queued", {n: live.queued}));
-  if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
+  if (tab === "monitor") renderMonitor(soloGenerating ? {...live, state, phase: null} : live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
 }
@@ -377,6 +403,9 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     const generated = generatedTotal(live), maximum = live.max_tokens_total ?? live.max_tokens;
     pct = maximum ? Math.min(100, (100 * generated) / maximum) : 0;
     detail = t("{n} tokens · average {x} tok/s", {n: generated, x: fmt(liveRate(live), 1)});
+  } else if (live.state === "queued") {
+    label = t("Waiting for admission");
+    delete prog.dataset.tone;
   } else if (last) {
     delete prog.dataset.tone;
     detail = t("last: {n} tokens", {n: last.output_tokens}) + (requestRate(last) != null ? t(" · average {x} tok/s", {x: fmt(requestRate(last), 1)}) : "");
@@ -535,23 +564,42 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("req-totals").textContent = renderTotals(totals);
 }
 
+function outsideSlotActivity(live, slots) {
+  const rows = [...(live.outside_reads || []), ...(live.outside_decoders || [])];
+  const current = live.current_request;
+  if (!rows.length && current && ["request", "control", "cpu"].includes(current.source)) rows.push(current);
+  // Older engines expose solo GEN through HTTP token clocks. Only one decoder can own
+  // the aggregate here. The total token budget also includes requests still waiting.
+  if (!Array.isArray(live.outside_decoders) && !rows.length && live.outside_slots > 0 && live.decoding_count === 1 &&
+      slots.length && slots.every((s) => s.state === "idle") && live.generated_total > 0) {
+    rows.push({state: "generating", generated: live.generated_total, generation_tok_s_mean: live.generation_tok_s_mean,
+      max_tokens: live.running === 1 ? live.max_tokens_total : null});
+  }
+  return rows;
+}
+
 function renderSlots(live) {
   const panel = $("slot-monitor"), cards = $("slot-cards");
   if (!panel || !cards) return;
   const supplied = live.slots || [];
-  const slots = slotDisplayLimit ? Array.from({length: slotDisplayLimit}, (_, slot) =>
-    supplied.find((s) => s.slot === slot) || {slot, state: "idle"}) : supplied;
+  const count = live.parallel || supplied.length || slotDisplayLimit;
+  const slots = Array.from({length: count}, (_, slot) =>
+    supplied.find((s) => s.slot === slot) || {slot, state: "unknown"});
+  const readers = outsideSlotActivity(live, slots);
+  const waiting = [];
+  if (live.queued > 0) waiting.push(t("HTTP queue: {n}", {n: live.queued}));
+  if (live.waiting > 0) waiting.push(t("Waiting for control: {n}", {n: live.waiting}));
+  if (live.admitting > 0) waiting.push(t("Waiting for a batch slot: {n}", {n: live.admitting}));
+  if (!waiting.length && live.outside_slots > readers.length)
+    waiting.push(t("Requests awaiting slot or phase details: {n}", {n: live.outside_slots - readers.length}));
   cards.dataset.count = String(slots.length);
-  panel.hidden = !slots.length;
-  if (!slots.length) return;
+  panel.hidden = !slots.length && !readers.length && !waiting.length && !metricsFailures;
   const cpuNote = $("cpu-prefill-note");
   if (cpuNote) cpuNote.hidden = !live.cpu_prefill_enabled;
   $("slot-outside").textContent = live.outside_slots > 0 ? t("Outside slots: {n}", {n: live.outside_slots}) : "";
   const solo = $("slot-solo");
   if (solo) {
-    const fallback = live.outside_slots > 0 && slots.every((s) => s.state === "idle") && ["reading", "generating"].includes(live.state);
-    const readers = live.outside_reads?.length ? live.outside_reads : fallback ? [live] : [];
-    solo.hidden = !readers.length;
+    solo.hidden = !readers.length && !waiting.length;
     solo.innerHTML = readers.map((reader) => {
       if (reader.backend === "cpu") {
         const phase = {probing: "Checking prompt cache", queued: "Waiting for CPU", reading_cpu: "CPU prefill",
@@ -571,17 +619,18 @@ function renderSlots(live) {
       const reading = reader.state === "reading", read = reader.prompt_read, total = reader.prompt_total ?? reader.prompt_tokens;
       const progress = reading ? total && read != null ? Math.min(100, 100 * read / total) : 0
         : reader.max_tokens ? Math.min(100, 100 * (reader.generated || 0) / reader.max_tokens) : 0;
-      const detail = reading ? `${fmt(read)} / ${fmt(total)}` : `${fmt(reader.generated)} / ${fmt(reader.max_tokens)}`;
-      const title = live.running > 1 ? "Request admission · outside batch slots" : "Solo request · outside batch slots";
-      const queued = reader.waiting ?? live.waiting, waiting = queued > 0 ? ` · ${t("Waiting for control: {n}", {n: queued})}` : "";
-      const rate = reading ? reader.prefill_tok_s_mean > 0 ? `${fmt(reader.prefill_tok_s_mean)} ${t("tok/s")}` : "" : t("Average · {x} tok/s", {x: fmt(liveRate(live),1)});
-      return `<div class="slot-heading"><strong>${esc(t(title))}</strong><span>${esc(t(reading ? "Reading" : "Generating"))} · ${esc(detail + waiting)}</span></div>
+      const detail = reading ? `${fmt(read)} / ${fmt(total)}` : reader.max_tokens != null
+        ? `${fmt(reader.generated)} / ${fmt(reader.max_tokens)}` : t("{n} tokens", {n: reader.generated});
+      const title = reading ? "Request admission · outside batch slots" : "Generating outside batch slots";
+      const speed = reading ? reader.prefill_tok_s_mean : reader.generation_tok_s_mean;
+      const rate = speed == null ? "" : `${fmt(speed,1)} ${t("tok/s")}`;
+      return `<div class="slot-heading" data-phase="${reading ? "reading" : "decoding"}"><strong>${esc(t(title))}</strong><span>${esc(t(reading ? "Reading" : "Generating"))} · ${esc(detail)}</span></div>
         <div class="st-progress"><div class="st-progress__bar" style="width:${progress}%"></div></div>
         <div class="slot-note">${esc(rate)}</div>
         ${reader.cpu_rows != null ? `<div class="slot-cpu">${esc(t("CPU prefill: {n} expert rows · {x} ms", {n:fmt(reader.cpu_rows),x:fmt(reader.cpu_ms)}))}</div>` : ""}`;
-    }).join("");
+    }).join("") + waiting.map((label) => `<div class="slot-note" data-phase="queued">${esc(label)}</div>`).join("");
   }
-  const state = {idle: "Idle", reading: "Reading", waiting_read: "Prefill paused", decoding: "Generating", adopting: "Transferring CPU state", admitting: "Waiting for admission", releasing: "Releasing"};
+  const state = {unknown: "Slot status unavailable", idle: "Idle", reading: "Reading", waiting_read: "Prefill paused", decoding: "Generating", adopting: "Transferring CPU state", admitting: "Waiting for admission", releasing: "Releasing"};
   cards.innerHTML = slots.map((s) => {
     const active = s.state === "reading" || s.state === "waiting_read" || s.state === "decoding" || s.state === "adopting", decoding = s.state === "decoding";
     const quiet = s.since_last_token_s, stalled = decoding && quiet != null && quiet >= 3;
@@ -591,8 +640,8 @@ function renderSlots(live) {
     const rate = active ? s.generation_tok_s_mean ?? null : null;
     const apiRate = active ? s.output_tok_s_mean ?? (s.elapsed_s > 0 ? count / s.elapsed_s : 0) : null;
     let history = slotMeanHistory.get(s.slot);
-    if (!active || !history || (s.elapsed_s || 0) < history.elapsed || (count || 0) < history.count)
-      history = {values: [], elapsed: 0, count: 0, at: 0};
+    if (!active || !history || s.request_started !== history.started || (s.elapsed_s || 0) < history.elapsed || (count || 0) < history.count)
+      history = {values: [], elapsed: 0, count: 0, at: 0, started: s.request_started};
     if (active && performance.now() - history.at >= 750) {
       history.values.push(Number.isFinite(rate) ? rate : 0);
       if (history.values.length > 60) history.values.shift();
@@ -610,7 +659,7 @@ function renderSlots(live) {
       <div class="slot-heading"><strong>${esc(t("Slot {n}", {n: s.slot + 1}))}</strong><span class="st-badge">${esc(t(state[s.state] || s.state))}</span></div>
       <div class="slot-phase"><span>${esc(t("Prefill"))}</span><b>${esc(readText)}</b></div>
       <div class="st-progress slot-prefill"><div class="st-progress__bar" style="width:${prefill}%"></div></div>
-      <div class="slot-note">${esc(s.state === "waiting_read" ? t("Prefill paused") : s.prefill_tok_s_mean > 0 ? `${fmt(s.prefill_tok_s_mean)} ${t("tok/s")}` : active ? t("Prompt: {n} tokens", {n: fmt(total)}) : t("No request"))}</div>
+      <div class="slot-note">${esc(s.state === "waiting_read" ? t("Prefill paused") : s.prefill_tok_s_mean > 0 ? `${fmt(s.prefill_tok_s_mean)} ${t("tok/s")}` : active ? t("Prompt: {n} tokens", {n: fmt(total)}) : s.state === "idle" ? t("No request") : t(state[s.state] || s.state))}</div>
       <div class="slot-phase"><span>${esc(t("Decode"))}</span><b>${esc(decodeText)}</b></div>
       <div class="st-progress slot-decode"><div class="st-progress__bar" style="width:${pct}%"></div></div>
       <div class="slot-rate">${esc(rate == null ? "–" : `${fmt(rate,1)} ${t("tok/s")}`)}<small>${esc(t("Generation average"))}</small></div>

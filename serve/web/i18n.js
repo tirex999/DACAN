@@ -15,6 +15,13 @@ const locale = () => (LANG === "ru" ? "ru-RU" : "en-US");
 
 // the dictionary stays plain JSON between its two marker lines (tools/check of the keys reads it)
 const RU = {
+"Slot data has not refreshed since {time}": "Состояние слотов не обновлялось с {time}",
+"Waiting for slot data": "Ожидаем данные о слотах",
+"Slot status unavailable": "Нет данных о слоте",
+"Generating outside batch slots": "Генерация вне пакетных слотов",
+"HTTP queue: {n}": "В очереди HTTP: {n}",
+"Waiting for a batch slot: {n}": "Ожидают пакетного слота: {n}",
+"Requests awaiting slot or phase details: {n}": "Запросов без данных о слоте и этапе: {n}",
 "Prefill paused": "Префилл приостановлен",
 "Generation average": "Средняя генерации",
 "Whole request incl. wait/prefill": "Весь запрос с ожиданием и промптом",
