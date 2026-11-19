@@ -297,9 +297,10 @@ function setPill(state, text) {
 function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   const last = (m.requests || [])[0];
-  const soloGenerating = live.state === "queued" && outsideSlotActivity(live, live.slots || [])
-    .some((row) => ["generating", "decoding"].includes(row.state));
-  const state = soloGenerating ? "generating" : live.state;
+  const outside = outsideSlotActivity(live, live.slots || []);
+  const solo = outside.find((r) => r.state === "generating" || r.state === "decoding");
+  const decoding = !!solo || (live.running > 0 && live.decoding_count > 0 && live.generated_total > 0);
+  const state = decoding && ["idle", "queued"].includes(live.state) ? "generating" : live.state;
   // the header pill
   if (state === "reading") {
     const pct = live.prompt_total ? Math.round((100 * live.prompt_read) / live.prompt_total) : null;
@@ -314,8 +315,8 @@ function render(m) {
   } else {
     setPill("idle", t("Idle"));
   }
-  if (live.queued > 0) setPill("queued", t("{n} queued", {n: live.queued}));
-  if (tab === "monitor") renderMonitor(soloGenerating ? {...live, state, phase: null} : live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
+  if (live.queued > 0 && !["reading", "generating"].includes(state)) setPill("queued", t("{n} queued", {n: live.queued}));
+  if (tab === "monitor") renderMonitor({...live, state}, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept, solo);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
 }
@@ -379,13 +380,21 @@ function phaseLabel(p) {
   if (PHASES[p]) return PHASES[p][LANG === "ru" ? 1 : 0];
   return p[0].toUpperCase() + p.slice(1);
 }
-function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
+function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo) {
   renderSlots(live);
   // model state
   const on = live.queued > 0 ? "queued" : live.state;
   for (const b of document.querySelectorAll("#state-badges .st-badge")) b.classList.toggle("on", b.dataset.s === on || b.dataset.s === live.state);
   const prog = $("state-progress");
   let label = t("Waiting for a request"), detail = "", pct = 0;
+  const generated = solo?.generated ?? live.generated_total ?? live.generated;
+  const maximum = solo ? solo.max_tokens : live.running === 1 ? live.max_tokens_total ?? live.max_tokens : null;
+  const rate = solo?.generation_tok_s_mean ?? live.generation_tok_s_mean;
+  const decodeDetail = [
+    generated == null ? "" : maximum != null ? t("{a} / {b} tokens", {a: fmt(generated), b: fmt(maximum)}) : t("{n} tokens", {n: fmt(generated)}),
+    rate == null ? "" : t("Average · {x} tok/s", {x: fmt(rate, 1)})
+  ].filter(Boolean).join(" · ");
+  prog.classList.toggle("is-decoding", live.state === "generating");
   if (live.state === "reading") {
     label = t("Reading prompt");
     prog.dataset.tone = "info";
@@ -398,11 +407,9 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
       detail = t("{n} tokens", {n: live.prompt_tokens}) + (live.elapsed_s != null ? t(" · reading {x} s", {x: fmt(live.elapsed_s)}) : "");
     }
   } else if (live.state === "generating") {
-    label = phaseLabel(live.phase);
+    label = solo ? t("Generating outside batch slots") : phaseLabel(live.phase);
     delete prog.dataset.tone;
-    const generated = generatedTotal(live), maximum = live.max_tokens_total ?? live.max_tokens;
-    pct = maximum ? Math.min(100, (100 * generated) / maximum) : 0;
-    detail = t("{n} tokens · average {x} tok/s", {n: generated, x: fmt(liveRate(live), 1)});
+    detail = decodeDetail;
   } else if (live.state === "queued") {
     label = t("Waiting for admission");
     delete prog.dataset.tone;
@@ -410,8 +417,8 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     delete prog.dataset.tone;
     detail = t("last: {n} tokens", {n: last.output_tokens}) + (requestRate(last) != null ? t(" · average {x} tok/s", {x: fmt(requestRate(last), 1)}) : "");
   }
-  if (live.state === "reading" && live.decoding_count > 0) {
-    detail += " · " + t("{n} tokens · average {x} tok/s", {n: live.generated_total, x: fmt(liveRate(live), 1)});
+  if (live.state === "reading" && (solo || live.decoding_count > 0)) {
+    if (decodeDetail) detail += " · " + t("Generating") + " · " + decodeDetail;
   }
   $("state-label").textContent = label;
   if (live.parallel > 1) {

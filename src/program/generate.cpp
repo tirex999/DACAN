@@ -626,7 +626,8 @@ struct Options {
     int64_t conversation_cache_min_tokens = 0;
     /// --conversation-cache-expire-min N / DACAN_CONV_CACHE_EXPIRE_MIN: припаркованные разговоры, которыми не
     /// пользовались дольше N минут, снимаются - кэш KV не держит их вечно (0 = не снимать по возрасту)
-    int64_t conversation_cache_expire_min = 0;
+    int64_t conversation_cache_expire_min = 480;
+    bool conversation_cache_expire_set = false;
     /// --memory-limit-mib N / DACAN_MEMORY_LIMIT_MIB: the total RAM this engine's container or cgroup may use, for a
     /// container that cannot see its real limit (0 or unset = none; the flag wins over the variable)
     int64_t memory_limit_mib = -1;
@@ -781,7 +782,7 @@ void usage() {
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens, so\n"
                  "                       short side requests do not take the slots a long one needs (default 0 = park any)\n"
                  "  --conversation-cache-expire-min N  --serve: drop the parked conversations not used for N minutes,\n"
-                 "                       so the KV cache does not hold them for good (default 0 = never)\n"
+                 "                       so the KV cache does not hold them for good (default 480; 0 = never)\n"
                  "  --session-min-free-mib N  --serve: disk space a SAVE must leave free (default 4096; 0 = no check)\n"
                  "  --session-save-reclaim  --serve: reclaim unpinned host caches if SAVE needs RAM (opt-in)\n"
                  "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
@@ -2056,7 +2057,10 @@ int main(int argc, char** argv) {
             else if (a == "--conversation-cache-min-tokens") o.conversation_cache_min_tokens = number;
             else if (a == "--session-min-free-mib") o.session_min_free_mib = number;
             else if (a == "--memory-limit-mib") o.memory_limit_mib = number;
-            else if (a == "--conversation-cache-expire-min") o.conversation_cache_expire_min = number;
+            else if (a == "--conversation-cache-expire-min") {
+                o.conversation_cache_expire_min = number;
+                o.conversation_cache_expire_set = true;
+            }
             else o.conversation_cache_slots = (int) number;
         }
         else if (a == "--prompt-cache-tail") o.prompt_cache_tail = true;
@@ -2224,7 +2228,7 @@ int main(int argc, char** argv) {
         }
     }
     {   // --conversation-cache-expire-min, иначе DACAN_CONV_CACHE_EXPIRE_MIN: возраст припаркованных разговоров
-        if (o.conversation_cache_expire_min == 0) {
+        if (!o.conversation_cache_expire_set) {
             const char* env = std::getenv("DACAN_CONV_CACHE_EXPIRE_MIN");
             if (env != nullptr && env[0] != '\0') {
                 const size_t len = std::strlen(env);

@@ -95,6 +95,7 @@ const RU = {
 "Stop": "Стоп",
 "Send": "Отправить",
 "Model state": "Состояние модели",
+"{a} / {b} tokens": "{a} / {b} токенов",
 "Idle": "Ожидание",
 "Reading": "Читает",
 "Generating": "Пишет",
