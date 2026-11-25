@@ -200,8 +200,8 @@ public:
         bool live = false;
     };
 
-    ConversationCache(size_t budget, size_t slots, int64_t min_tokens = 0)
-        : budget_(budget), slots_(slots), min_tokens_(min_tokens) {}
+    ConversationCache(size_t budget, size_t slots, int64_t min_tokens = 0, size_t reserve = 0)
+        : budget_(budget), slots_(slots), min_tokens_(min_tokens), reserve_(reserve) {}
     bool enabled() const { return budget_ != 0 && slots_ != 0; }
     /// `--conversation-cache-min-tokens`: whether a conversation of this length is worth one of `slots`.  Every
     /// parked conversation costs a whole slot whatever its length, so a client that interleaves short side requests
@@ -270,9 +270,12 @@ public:
     // Reserve before allocating a snapshot. held is an incoming image removed
     // with take() but still alive during the exchange; count it against RAM too.
     bool make_room(size_t incoming, size_t held = 0) {
-        if (!enabled() || held > budget_ || incoming > budget_ - held) return false;
-        if (bytes() > budget_ - held - incoming) reuse_ = {};
-        while (!entries_.empty() && (entries_.size() >= slots_ || bytes_ > budget_ - held - incoming)) {
+        // --conversation-cache-reserve-mib: headroom kept free inside the budget, so the oldest
+        // parked conversation leaves ~20 GiB before the budget ends, not when it is already full.
+        const size_t capacity = reserve_ < budget_ ? budget_ - reserve_ : 0;
+        if (!enabled() || held > capacity || incoming > capacity - held) return false;
+        if (bytes() > capacity - held - incoming) reuse_ = {};
+        while (!entries_.empty() && (entries_.size() >= slots_ || bytes_ > capacity - held - incoming)) {
             // the oldest entry that does not hold a pinned shared prefix leaves; with only pinned ones left the new
             // image does not fit (the caller skips parking it - the pinned prefix is what the queries come back to)
             if (!evict_oldest()) return false;
@@ -373,7 +376,7 @@ public:
     }
 
 private:
-    size_t budget_ = 0, slots_ = 0, bytes_ = 0, evictions_ = 0, superseded_ = 0, expired_ = 0;
+    size_t budget_ = 0, slots_ = 0, bytes_ = 0, evictions_ = 0, superseded_ = 0, expired_ = 0, reserve_ = 0;
     int64_t min_tokens_ = 0;   // --conversation-cache-min-tokens: 0 parks every conversation, whatever its size
     std::deque<SavedConversation> entries_; // least recently active first
     ConversationKvReuse reuse_;

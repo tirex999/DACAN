@@ -620,6 +620,10 @@ struct Options {
     int64_t conversation_cache_mib = 0; // opt-in host RAM for independent conversations
     int conversation_cache_slots = 4;
     int64_t conversation_cache_min_free_mib = 2560;
+    /// --conversation-cache-reserve-mib: headroom kept free INSIDE the cache budget, so the oldest parked
+    /// conversation is evicted ~this long before the budget ends instead of when it is already full
+    /// (a full cache leaves the host no room and it starts swapping, which slows decoding down)
+    int64_t conversation_cache_reserve_mib = 20480;
     /// --serve: park only conversations of at least this many tokens.  Every parked conversation costs one of
     /// conversation_cache_slots whatever its length, so without it a client that interleaves short side requests
     /// with one long conversation evicts the long one (oldest first).  0 = park every conversation.
@@ -2054,6 +2058,7 @@ int main(int argc, char** argv) {
             }
             if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
             else if (a == "--conversation-cache-min-free-mib") o.conversation_cache_min_free_mib = number;
+            else if (a == "--conversation-cache-reserve-mib") o.conversation_cache_reserve_mib = number;
             else if (a == "--conversation-cache-min-tokens") o.conversation_cache_min_tokens = number;
             else if (a == "--session-min-free-mib") o.session_min_free_mib = number;
             else if (a == "--memory-limit-mib") o.memory_limit_mib = number;
@@ -7790,7 +7795,8 @@ int main(int argc, char** argv) {
         // (the snapshots accept a null draft)
         dacan::core::ConversationCache conversations(
             o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
-            (size_t) o.conversation_cache_slots, o.conversation_cache_min_tokens);
+            (size_t) o.conversation_cache_slots, o.conversation_cache_min_tokens,
+            (size_t) o.conversation_cache_reserve_mib * 1024 * 1024);
         // Disk sessions: what a session file is bound to.  The model fingerprint samples every model input this
         // engine loaded, by role (conversation_file.hpp), once; the config fingerprint covers the RESOLVED settings
         // that change what the saved bytes mean - the rope (K is cached post-RoPE), the loaded control vector, the
@@ -8871,6 +8877,31 @@ int main(int argc, char** argv) {
         // --conversation-cache-expire-min: свип идёт на ЭТОМ потоке (единственном, кто трогает кэш разговоров),
         // поэтому свой замок ему не нужен; ожидание несёт дедлайн, иначе в простое свип не срабатывал бы никогда.
         Clock::time_point conv_expire_at = Clock::now();
+        // Pressure guard: возрастной свип отпускает RAM только по времени, а под давлением кеш обязан
+        // отдать память и без новой парковки. Проверка идёт раз в минуту на том же потоке, что владеет
+        // кешем. Неизвестная память здесь не повод вытеснять: без замера можно снести весь парк
+        // вслепую (в admission-пути, наоборот, fail-closed — там отказ дешевле ошибки).
+        Clock::time_point conv_pressure_at = Clock::now() + std::chrono::seconds(60);
+        auto conv_pressure = [&]() {
+            conv_pressure_at = Clock::now() + std::chrono::seconds(60);
+            if (o.conversation_cache_mib <= 0) return;
+            const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
+            size_t evicted = 0;
+            std::optional<dacan::core::HostMemoryReading> mem = dacan::core::sample_host_memory();
+            while (mem && conversations.size() > 0 && evicted < conversations.slots() &&
+                   !dacan::core::conversation_memory_admit(std::optional<uint64_t>(mem->available), 0, floor) &&
+                   conversations.evict_oldest()) {
+                ++evicted;
+                mem = dacan::core::sample_host_memory();
+            }
+            if (evicted) {
+                std::fprintf(stderr,
+                             "dacan serve: conversation cache: evicted %zu parked conversation%s to keep %lld MiB free (%s); parked=%zu bytes=%zu\n",
+                             evicted, evicted == 1 ? "" : "s", (long long) o.conversation_cache_min_free_mib,
+                             ram_note(mem).c_str(), conversations.size(), conversations.bytes());
+                std::fflush(stderr);
+            }
+        };
         auto conv_sweep = [&]() {
             const size_t dropped =
                 conversations.expire_older_than(std::chrono::seconds(o.conversation_cache_expire_min * 60));
@@ -8887,17 +8918,24 @@ int main(int argc, char** argv) {
         auto next_line = [&](std::string& out) -> bool {
             std::unique_lock<std::mutex> lk(in_mu);
             for (;;) {
+                const auto now = Clock::now();
+                if (now >= conv_pressure_at) {
+                    lk.unlock();
+                    conv_pressure();
+                    lk.lock();
+                    continue;
+                }
                 if (o.conversation_cache_expire_min > 0) {
-                    const auto now = Clock::now();
                     if (now >= conv_expire_at) {
                         lk.unlock();
                         conv_sweep();
                         lk.lock();
                         continue;
                     }
-                    in_cv.wait_for(lk, conv_expire_at - now, [&] { return !in_lines.empty() || in_eof; });
+                    const auto until = conv_pressure_at < conv_expire_at ? conv_pressure_at : conv_expire_at;
+                    in_cv.wait_for(lk, until - now, [&] { return !in_lines.empty() || in_eof; });
                 } else {
-                    in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
+                    in_cv.wait_until(lk, conv_pressure_at, [&] { return !in_lines.empty() || in_eof; });
                 }
                 if (!in_lines.empty()) {
                     out = std::move(in_lines.front());
@@ -9234,6 +9272,12 @@ int main(int argc, char** argv) {
         auto try_next_line = [&](std::string& out) -> bool {
             std::unique_lock<std::mutex> lk(in_mu);
             // в batch-режиме next_line не вызывается, свип по возрасту делаем здесь
+            // (давление по памяти проверяем так же: между чанками промпта это единственный момент)
+            if (Clock::now() >= conv_pressure_at) {
+                lk.unlock();
+                conv_pressure();
+                lk.lock();
+            }
             if (o.conversation_cache_expire_min > 0 && Clock::now() >= conv_expire_at) {
                 lk.unlock();
                 conv_sweep();
