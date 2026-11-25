@@ -8871,6 +8871,31 @@ int main(int argc, char** argv) {
         // --conversation-cache-expire-min: свип идёт на ЭТОМ потоке (единственном, кто трогает кэш разговоров),
         // поэтому свой замок ему не нужен; ожидание несёт дедлайн, иначе в простое свип не срабатывал бы никогда.
         Clock::time_point conv_expire_at = Clock::now();
+        // Pressure guard: возрастной свип отпускает RAM только по времени, а под давлением кеш обязан
+        // отдать память и без новой парковки. Проверка идёт раз в минуту на том же потоке, что владеет
+        // кешем. Неизвестная память здесь не повод вытеснять: без замера можно снести весь парк
+        // вслепую (в admission-пути, наоборот, fail-closed — там отказ дешевле ошибки).
+        Clock::time_point conv_pressure_at = Clock::now() + std::chrono::seconds(60);
+        auto conv_pressure = [&]() {
+            conv_pressure_at = Clock::now() + std::chrono::seconds(60);
+            if (o.conversation_cache_mib <= 0) return;
+            const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib * 1024 * 1024;
+            size_t evicted = 0;
+            std::optional<dacan::core::HostMemoryReading> mem = dacan::core::sample_host_memory();
+            while (mem && conversations.size() > 0 && evicted < conversations.slots() &&
+                   !dacan::core::conversation_memory_admit(std::optional<uint64_t>(mem->available), 0, floor) &&
+                   conversations.evict_oldest()) {
+                ++evicted;
+                mem = dacan::core::sample_host_memory();
+            }
+            if (evicted) {
+                std::fprintf(stderr,
+                             "dacan serve: conversation cache: evicted %zu parked conversation%s to keep %lld MiB free (%s); parked=%zu bytes=%zu\n",
+                             evicted, evicted == 1 ? "" : "s", (long long) o.conversation_cache_min_free_mib,
+                             ram_note(mem).c_str(), conversations.size(), conversations.bytes());
+                std::fflush(stderr);
+            }
+        };
         auto conv_sweep = [&]() {
             const size_t dropped =
                 conversations.expire_older_than(std::chrono::seconds(o.conversation_cache_expire_min * 60));
@@ -8887,17 +8912,24 @@ int main(int argc, char** argv) {
         auto next_line = [&](std::string& out) -> bool {
             std::unique_lock<std::mutex> lk(in_mu);
             for (;;) {
+                const auto now = Clock::now();
+                if (now >= conv_pressure_at) {
+                    lk.unlock();
+                    conv_pressure();
+                    lk.lock();
+                    continue;
+                }
                 if (o.conversation_cache_expire_min > 0) {
-                    const auto now = Clock::now();
                     if (now >= conv_expire_at) {
                         lk.unlock();
                         conv_sweep();
                         lk.lock();
                         continue;
                     }
-                    in_cv.wait_for(lk, conv_expire_at - now, [&] { return !in_lines.empty() || in_eof; });
+                    const auto until = conv_pressure_at < conv_expire_at ? conv_pressure_at : conv_expire_at;
+                    in_cv.wait_for(lk, until - now, [&] { return !in_lines.empty() || in_eof; });
                 } else {
-                    in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
+                    in_cv.wait_until(lk, conv_pressure_at, [&] { return !in_lines.empty() || in_eof; });
                 }
                 if (!in_lines.empty()) {
                     out = std::move(in_lines.front());
@@ -9234,6 +9266,12 @@ int main(int argc, char** argv) {
         auto try_next_line = [&](std::string& out) -> bool {
             std::unique_lock<std::mutex> lk(in_mu);
             // в batch-режиме next_line не вызывается, свип по возрасту делаем здесь
+            // (давление по памяти проверяем так же: между чанками промпта это единственный момент)
+            if (Clock::now() >= conv_pressure_at) {
+                lk.unlock();
+                conv_pressure();
+                lk.lock();
+            }
             if (o.conversation_cache_expire_min > 0 && Clock::now() >= conv_expire_at) {
                 lk.unlock();
                 conv_sweep();
