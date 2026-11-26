@@ -69,6 +69,11 @@ if(DACAN_HIP_GFX906)
   set(DACAN_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(DACAN_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
+option(DACAN_SM75_NVFP4_PREFILL "Build the opt-in SM75 scaled NVFP4 prefill unpack kernel" OFF)
+if(DACAN_SM75_NVFP4_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND NOT DACAN_HIP_GFX906)
+  set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp
+               APPEND PROPERTY COMPILE_DEFINITIONS DACAN_SM75_NVFP4_PREFILL=1)
+endif()
 option(DACAN_PREFILL_MMQ "Build the optional GGML MMQ prefill path for HIP" OFF)
 # CUDA: MMQ prompt kernels for Q4_K / Q5_K / Q5_1 (Unsloth's UD-Q4_K_XL experts).  Off by default: the engine loads
 # every kernel when it starts (CUDA_MODULE_LOADING=EAGER), so these took ~5 MB of VRAM - 1-3 expert slots - from every
@@ -385,6 +390,13 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
     add_executable(qsa_prompt_attn_parity src/kernels/qsa_prompt_attn_parity.cpp)
     target_include_directories(qsa_prompt_attn_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     target_link_libraries(qsa_prompt_attn_parity PRIVATE dacan_kernels CUDA::cudart)
+  endif()
+  if(DACAN_BUILD_TESTS AND DACAN_SM75_NVFP4_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_HIP_GFX906)
+    add_executable(sm75_nvfp4_unpack_parity tests/prefill/sm75_nvfp4_unpack_parity.cpp)
+    target_compile_definitions(sm75_nvfp4_unpack_parity PRIVATE DACAN_SM75_NVFP4_PREFILL=1)
+    target_link_libraries(sm75_nvfp4_unpack_parity PRIVATE dacan_kernels CUDA::cudart)
+    add_test(NAME sm75_nvfp4_unpack_parity COMMAND sm75_nvfp4_unpack_parity)
+    set_tests_properties(sm75_nvfp4_unpack_parity PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   # #512: the top-k's active-block bound (Turing's dispatch, forced on any card by DACAN_TOPK_ACTIVE_ANY) against
   # the capacity rule, selected ids bitwise

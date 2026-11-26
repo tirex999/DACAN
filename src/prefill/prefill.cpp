@@ -810,6 +810,10 @@ struct Prefill::Impl {
     cudaEvent_t kv_released = nullptr, kv_ready = nullptr;
     // layer split: the device, and the hand-off to the next stage (two pinned chunk buffers, used in turn)
     int device = -1;
+#ifdef DACAN_SM75_NVFP4_PREFILL
+    bool sm75_nvfp4 = false;
+    std::atomic<bool> sm75_nvfp4_reported{false};
+#endif
     float* hand[2] = {};
     // C-4: the chunk's token ids on the device, for one batched embedding gather
     int32_t* tok_dev = nullptr;
@@ -1018,6 +1022,14 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         err = "prefill: geometry differs from the artifact's"; return false;
     }
     cudaGetDevice(&m.device);
+#ifdef DACAN_SM75_NVFP4_PREFILL
+    int sm_major = 0, sm_minor = 0;
+    const char* fused_env = std::getenv("DACAN_SM75_NVFP4_PREFILL");
+    m.sm75_nvfp4 = fused_env && std::strcmp(fused_env, "1") == 0 &&
+        cudaDeviceGetAttribute(&sm_major, cudaDevAttrComputeCapabilityMajor, m.device) == cudaSuccess &&
+        cudaDeviceGetAttribute(&sm_minor, cudaDevAttrComputeCapabilityMinor, m.device) == cudaSuccess &&
+        sm_major == 7 && sm_minor == 5;
+#endif
     if (stage_le_ < 0) stage_le_ = g.n_layers;
     if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
         err = "prefill: the stage's layer range is wrong";
@@ -3681,6 +3693,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             gg_nslots = 0;
                             gg.first = gg.n;
                         };
+#ifdef DACAN_SM75_NVFP4_PREFILL
+                        const bool fused_nvfp4 = m.sm75_nvfp4 && lay.native && lay.fmt[(size_t) l].scaled &&
+                            lay.fmt[(size_t) l].gu_type == 40 && lay.fmt[(size_t) l].d_type == 40 &&
+                            lay.fmt[(size_t) l].n_embd == 2560 && lay.fmt[(size_t) l].n_ff == 640;
+#endif
                         // one expert's products from its blob on the device; `slot` (a ring slot, or -1 for a resident
                         // expert) is released once the blob is read
                         auto compute = [&](size_t j, const uint8_t* blob_dev, int slot) -> bool {
@@ -3737,10 +3754,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 const auto& f = lay.fmt[(size_t) l];
                                 if (f.scaled) {   // DACAN: NVFP4 - the expert's global scales from its blob's tail
                                     const float* sc = (const float*) (blob_dev + f.scale_off);
-                                    dacan::kernels::iq_dequant_gu_f16_scaled(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff,
-                                                                              f.n_embd, m.dq_gu[q], sc, m.cs);
-                                    dacan::kernels::iq_dequant_f16_scaled(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff,
-                                                                           m.dq_d[q], sc + 2, m.cs);
+#ifdef DACAN_SM75_NVFP4_PREFILL
+                                    if (fused_nvfp4) {
+                                        dacan::kernels::nvfp4_expert_f16(blob_dev, blob_dev + f.up_off, blob_dev + f.down_off,
+                                            f.n_ff, f.n_embd, m.dq_gu[q], m.dq_d[q], sc, m.cs);
+                                        if (!m.sm75_nvfp4_reported.load(std::memory_order_relaxed) &&
+                                            !m.sm75_nvfp4_reported.exchange(true, std::memory_order_relaxed)) {
+                                            std::fprintf(stderr, "dacan: fused NVFP4 expert prefill active on GPU %d\n", m.device);
+                                        }
+                                    } else
+#endif
+                                    {
+                                        dacan::kernels::iq_dequant_gu_f16_scaled(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff,
+                                                                                  f.n_embd, m.dq_gu[q], sc, m.cs);
+                                        dacan::kernels::iq_dequant_f16_scaled(f.d_type, blob_dev + f.down_off, f.n_embd * f.n_ff,
+                                                                               m.dq_d[q], sc + 2, m.cs);
+                                    }
                                 } else {
                                 dacan::kernels::iq_dequant_gu_f16(f.gu_type, blob_dev, blob_dev + f.up_off, f.n_ff, f.n_embd,
                                                                    m.dq_gu[q], m.cs);

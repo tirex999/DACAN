@@ -1980,6 +1980,41 @@ __device__ void dq_nvfp4(const void* vx, int64_t ibs, dst_t* yy, int tid, float 
     }
 }
 
+#ifdef DACAN_SM75_NVFP4_PREFILL
+// NVFP4 stores eight positive magnitudes followed by the same magnitudes with
+// a negative sign. An immediate lookup avoids divergent constant-memory loads.
+__device__ __forceinline__ float nvfp4_value(unsigned nibble) {
+    const int magnitude = (0xc8643210u >> ((nibble & 7) * 4)) & 15;
+    return float((nibble & 8) ? -magnitude : magnitude);
+}
+
+__device__ __forceinline__ unsigned nvfp4_half_pair(unsigned word, int shift, float scale) {
+    const float a = scale * nvfp4_value(word >> shift);
+    const float b = scale * nvfp4_value(word >> (shift + 8));
+    return unsigned(__half_as_ushort(__float2half_rn(a))) | (unsigned(__half_as_ushort(__float2half_rn(b))) << 16);
+}
+
+// One warp reads four packed blocks. Each lane writes two aligned groups of
+// four halves. The caller checks alignment and the 2560-column gate/up layout.
+constexpr int nvfp4_prefill_warps = 4;
+__global__ void nvfp4_expert_f16_kernel(const void* gate, const void* up, const void* down,
+                                        int blocks, __half* gu, __half* d, const float* scales) {
+    const int i = blockIdx.x * nvfp4_prefill_warps + threadIdx.x / 32;
+    if (i >= blocks) return;
+    const int role = blockIdx.y;
+    const void* src = role == 0 ? gate : (role == 1 ? up : down);
+    const int lane = threadIdx.x % 32;
+    const auto& b = static_cast<const block_nvfp4*>(src)[i * 4 + lane / 8];
+    const int sub = (lane % 8) / 2, side = lane % 2;
+    const float scale = ue4m3_to_f32(b.d[sub]) * scales[role];
+    const unsigned word = *reinterpret_cast<const unsigned*>(b.qs + sub * 8 + side * 4);
+    const int out_group = role == 2 ? i : i + ((i / 10) + role) * 10;
+    __half* dest = (role == 2 ? d : gu) + size_t(out_group) * QK_K + (lane / 8) * 64 + sub * 16 + side * 4;
+    *reinterpret_cast<uint2*>(dest) = make_uint2(nvfp4_half_pair(word, 0, scale), nvfp4_half_pair(word, 16, scale));
+    *reinterpret_cast<uint2*>(dest + 8) = make_uint2(nvfp4_half_pair(word, 4, scale), nvfp4_half_pair(word, 20, scale));
+}
+#endif
+
 // Every type below must also be in is_iq() (BF16: embed_type_supported): the host entry points refuse the others,
 // so the default is unreachable.  `gs`: DACAN's NVFP4 global scale (the other types ignore it).
 template<typename dst_t>
@@ -2978,6 +3013,25 @@ void iq_dequant_f16_scaled(int t, const void* src, int64_t n, uint16_t* dst, con
     dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, (__half*) dst, scale);
     check("iq_dequant_f16_scaled");
 }
+
+#ifdef DACAN_SM75_NVFP4_PREFILL
+void nvfp4_expert_f16(const void* gate, const void* up, const void* down, int64_t n_ff, int64_t n_embd,
+                      uint16_t* gu, uint16_t* d, const float* scales, void* stream) {
+    const uintptr_t inputs = (uintptr_t) gate | (uintptr_t) up | (uintptr_t) down;
+    const uintptr_t outputs = (uintptr_t) gu | (uintptr_t) d;
+    if (n_embd != 2560 || n_ff <= 0 || n_ff > 1000000 || (inputs & 3) || (outputs & 7)) {
+        iq_dequant_gu_f16_scaled(40, gate, up, n_ff, n_embd, gu, scales, stream);
+        iq_dequant_f16_scaled(40, down, n_ff * n_embd, d, scales + 2, stream);
+        return;
+    }
+    const int blocks = (int) n_ff * 10;
+    const unsigned grid = ((unsigned) blocks + nvfp4_prefill_warps - 1) / nvfp4_prefill_warps;
+    nvfp4_expert_f16_kernel<<<dim3(grid, 3), nvfp4_prefill_warps * 32, 0, (cudaStream_t) stream>>>(
+        gate, up, down, blocks, (__half*) gu, (__half*) d, scales);
+    check("nvfp4_expert_f16");
+}
+
+#endif
 
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
     const int qg = gu_qk(gu_type), qd = d_qk(d_type);
