@@ -344,14 +344,17 @@ public:
             const auto& e = entries_[i];
             // та же беседа ход назад: полный список id записи (live.ids) — начало id уходящего
             // разговора, либо совпадает с ним; чужой разговор расходится после системного промпта.
-            const bool same_sid = sid != 0 && e.sid == sid;   // a session id names the conversation exactly
             const bool same_talk = !e.live.ids.empty() && e.live.ids.size() <= ids.size() &&
                                    std::equal(e.live.ids.begin(), e.live.ids.end(), ids.begin());
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
             const bool held_deepest = deepest && !deepest->ids.empty() && held(*deepest);
-            if (e.cvec == cvec && (same_sid || same_talk || held_deepest)) {
+            // A session id alone does not name the conversation: Claude Code's subagents share their
+            // parent's sid yet carry a different talk.  Dropping on same_sid alone evicted the parent's
+            // parked copy on every subagent request, so the long conversation re-read its whole prompt.
+            const bool same_copy = same_talk || held_deepest;
+            if (e.cvec == cvec && same_copy) {
                 bytes_ -= e.bytes();
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 ++dropped;
