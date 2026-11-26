@@ -6,6 +6,11 @@
 #include "dacan/kernels/gfx_arch.hpp"
 
 #include <cuda_runtime.h>
+#ifdef DACAN_SM75_QSA_PREFILL
+#include <cuda_fp16.h>
+#include <mma.h>
+#include <math_constants.h>
+#endif
 
 #include <cfloat>
 #include <cstdio>
@@ -25,6 +30,29 @@ __device__ __forceinline__ uint32_t order_key(float s) {
     const uint32_t b = __float_as_uint(v);
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
+
+#ifdef DACAN_SM75_QSA_PREFILL
+// Match block_scores_kernel exactly, including the XOR tree and partial-tail bias.
+__device__ __forceinline__ float reference_score(const float* pooled, const float* dead, const float* q,
+                                                  const int32_t* st, int64_t b) {
+    const int lane = threadIdx.x & 31;
+    const int n_bid = st[kStepNBid];
+    const float* key = b == n_bid ? dead : pooled + b * IDX_DIM;
+    const float4 k4 = reinterpret_cast<const float4*>(key)[lane];
+    float score = 0.0f;
+#pragma unroll
+    for (int h = 0; h < IDX_HEADS; ++h) {
+        const float4 q4 = reinterpret_cast<const float4*>(q + h * IDX_DIM)[lane];
+        float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
+        score += d > 0.0f ? d : 0.0f;
+    }
+    if (b == n_bid && st[kStepNKv] % R != 0) score += 1e9f;
+    return score;
+}
+
+#endif
 
 __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const float* __restrict__ pooled,
                                                                         const float* __restrict__ dead,
@@ -551,6 +579,149 @@ __global__ void __launch_bounds__(256) block_scores_simt_kernel(const float* __r
         }
     }
 }
+
+#ifdef DACAN_SM75_QSA_PREFILL
+// Prompt-only SM75 scorer. Tensor cores produce a conservative upper bound.
+// Only the original FP32 scorer decides membership at the top-k cutoff.
+constexpr int bound_queries = 16, bound_warps = 4, bound_keys = 16, bound_tiles = 4;
+
+struct QuantizedRow {
+    float unit;  // power of two; zero requests an exact score
+    int norm1;
+};
+
+// Round to signed integers that are represented exactly in half. A 128-term
+// dot has absolute partial sums <= 128 * 256^2, so FP32 MMA sums it exactly.
+__device__ void quantize_bound_row(const float* row, __half* quantized, QuantizedRow& descriptor) {
+    const int lane = threadIdx.x & 31;
+    const float4 raw = row ? reinterpret_cast<const float4*>(row)[lane] : make_float4(0, 0, 0, 0);
+    const float values[] = {raw.x, raw.y, raw.z, raw.w};
+    float peak = 0.0f;
+    bool finite = true;
+    for (float v : values) { peak = fmaxf(peak, fabsf(v)); finite &= isfinite(v); }
+    const bool unsafe = __any_sync(0xffffffffu, !finite || peak > 0x1p32f);
+    for (int step = 16; step; step >>= 1)
+        peak = fmaxf(peak, __shfl_xor_sync(0xffffffffu, peak, step));
+    const int exponent = unsafe ? 0 : ilogbf(fmaxf(peak, 0x1p-32f)) - 7;
+    const float factor = ldexpf(1.0f, -exponent);
+    int norm = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int v = unsafe ? 0 : __float2int_rn(values[i] * factor);
+        quantized[lane * 4 + i] = __int2half_rn(v);
+        norm += abs(v);
+    }
+    for (int step = 16; step; step >>= 1)
+        norm += __shfl_xor_sync(0xffffffffu, norm, step);
+    if (lane == 0) descriptor = {unsafe ? 0.0f : ldexpf(1.0f, exponent), norm};
+}
+
+__global__ void sm75_upper_scores(const float* pooled, const float* queries, const int32_t* steps,
+                                   int64_t nq, int64_t stride, int64_t reach, float* scores) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    namespace w = nvcuda::wmma;
+    __shared__ __align__(32) __half Q[bound_queries * IDX_HEADS][IDX_DIM];
+    __shared__ __align__(32) __half K[bound_keys][IDX_DIM];
+    __shared__ __align__(32) float products[bound_warps][16][16];
+    __shared__ QuantizedRow qscale[bound_queries * IDX_HEADS], kscale[bound_keys];
+    const int warp = threadIdx.x / 32;
+    const int64_t q0 = int64_t(blockIdx.y) * bound_queries;
+    const int64_t b0 = int64_t(blockIdx.x) * bound_keys * bound_tiles;
+    const int64_t lastq = (q0 + bound_queries < nq ? q0 + bound_queries : nq) - 1;
+    const int64_t lastb = steps[lastq * kStepCount + kStepNBid];
+    if (b0 >= lastb) return;
+    for (int row = warp; row < bound_queries * IDX_HEADS; row += bound_warps) {
+        const int64_t h = q0 * IDX_HEADS + row;
+        quantize_bound_row(h < nq * IDX_HEADS ? queries + h * IDX_DIM : nullptr, Q[row], qscale[row]);
+    }
+    for (int tile = 0; tile < bound_tiles; ++tile) {
+        const int64_t start = b0 + tile * bound_keys;
+        if (start >= lastb) break;  // uniform across the CTA
+        for (int k = warp; k < bound_keys; k += bound_warps)
+            quantize_bound_row(start + k < lastb && start + k < reach ?
+                               pooled + (start + k) * IDX_DIM : nullptr, K[k], kscale[k]);
+        __syncthreads();
+        w::fragment<w::accumulator,16,16,16,float> acc;
+        w::fill_fragment(acc, 0.0f);
+        for (int c = 0; c < IDX_DIM; c += 16) {
+            w::fragment<w::matrix_a,16,16,16,__half,w::row_major> a;
+            w::fragment<w::matrix_b,16,16,16,__half,w::col_major> b;
+            w::load_matrix_sync(a, &Q[warp * 16][c], IDX_DIM);
+            w::load_matrix_sync(b, &K[0][c], IDX_DIM);
+            w::mma_sync(acc, a, b, acc);
+        }
+        w::store_matrix_sync(&products[warp][0][0], acc, 16, w::mem_row_major);
+        __syncthreads();
+        for (int i = threadIdx.x; i < bound_queries * bound_keys; i += blockDim.x) {
+            const int q = i / bound_keys, b = i % bound_keys;
+            if (q0 + q >= nq || start + b >= steps[(q0 + q) * kStepCount + kStepNBid]) continue;
+            float upper = 0.0f;
+            for (int h = 0; h < IDX_HEADS; ++h) {
+                const int row = IDX_HEADS * q + h;
+                const auto qs = qscale[row], ks = kscale[b];
+                if (qs.unit == 0.0f || ks.unit == 0.0f) { upper = CUDART_INF_F; break; }
+                // Each input residual is <= 1/2 unit. The dot error bound in integer
+                // units is (||a||1+||b||1)/2 + 128/4. Another 32 covers FP32
+                // rounding in the reference's four lane products and five warp adds:
+                // gamma(10) * 128 * 256.5^2 < 6, including underflow at our scale.
+                const float slack = 0.5f * (qs.norm1 + ks.norm1) + 64.0f;
+                const float d = __fadd_ru(products[row / 16][row % 16][b], slack);
+                upper = __fadd_ru(upper, fmaxf(0.0f, d) * (qs.unit * ks.unit));
+            }
+            scores[(q0 + q) * stride + start + b] = upper;
+        }
+        __syncthreads();
+    }
+#endif
+}
+
+// The initial selection supplies 'width' actual cells. Its smallest exact score
+// lower-bounds the true cutoff even when the upper-bound ranking is very loose.
+__global__ void sm75_pilot_min(const float* pooled, const float* dead, const float* queries,
+                              const int32_t* steps, int64_t cap, int32_t* ids) {
+    const int64_t q = blockIdx.x;
+    const int32_t* st = steps + q * kStepCount;
+    int32_t* selected = ids + q * cap;
+    if (st[kStepNKv] <= st[kStepWidth]) return;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    __shared__ float mins[SCORE_WARPS];
+    float low = CUDART_INF_F;
+    for (int i = warp; i < st[kStepWidth]; i += SCORE_WARPS) {
+        const int b = selected[i] / R;
+        if (i && selected[i - 1] / R == b) continue;
+        const float val = reference_score(pooled, dead, queries + q * IDX_HEADS * IDX_DIM, st, b);
+        low = fminf(low, val);
+    }
+    if (!lane) mins[warp] = low;
+    __syncthreads();
+    if (!threadIdx.x) {
+        for (int i = 1; i < SCORE_WARPS; ++i) mins[0] = fminf(mins[0], mins[i]);
+        selected[0] = __float_as_int(mins[0]);   // disposable pilot IDs, replaced by final top-k
+    }
+}
+
+__global__ void sm75_exact_candidates(const float* pooled, const float* dead, const float* queries,
+                                      const int32_t* steps, int64_t stride, int64_t cap,
+                                      const int32_t* pilot, float* scores) {
+    const int64_t q = blockIdx.y;
+    const int32_t* st = steps + q * kStepCount;
+    if (st[kStepNKv] <= st[kStepWidth]) return;
+    const int64_t first = int64_t(blockIdx.x) * blockDim.x + (threadIdx.x & ~31);
+    const int64_t b = first + (threadIdx.x & 31);
+    const int last = st[kStepNBid];
+    if (first > last) return;
+    float* row = scores + q * stride;
+    const float threshold = __int_as_float(pilot[q * cap]);
+    const bool possible = b <= last && row[b] >= threshold;
+    unsigned lanes = __ballot_sync(0xffffffffu, possible);
+    if (b <= last && !possible) row[b] = -CUDART_INF_F;
+    while (lanes) {
+        const int block = int(first) + __ffs(lanes) - 1;
+        const float v = reference_score(pooled, dead, queries + q * IDX_HEADS * IDX_DIM, st, block);
+        if ((threadIdx.x & 31) == 0) row[block] = v;
+        lanes &= lanes - 1;
+    }
+}
+#endif
 
 // ---- the same top-k with each query's keys read once: 1,024 threads hold up to TK_PER consecutive blocks' keys in
 // registers (contexts up to 4 * 1024 * TK_PER cells), per-warp histograms, block-wide scans. The selection rule is
@@ -1361,5 +1532,30 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
+
+#ifdef DACAN_SM75_QSA_PREFILL
+bool qsa_select_sm75(const float* pooled, const float* dead, const float* queries, const int32_t* steps,
+                     int64_t nq, int64_t stride, int64_t cap, const QsaShapes& s, float* scores, int32_t* ids,
+                     void* stream, int64_t active) {
+    if (nq < 8 || nq > 65535 || active < 1024 || active > stride || s.idx_dim != IDX_DIM ||
+        s.idx_n_head != IDX_HEADS || s.idx_block != R || !topk_active_turing_device()) return false;
+    auto cs = static_cast<cudaStream_t>(stream);
+    const dim3 upper_grid(unsigned((active + bound_tiles * bound_keys - 1) / (bound_tiles * bound_keys)),
+                          unsigned((nq + bound_queries - 1) / bound_queries));
+    sm75_upper_scores<<<upper_grid, bound_warps * 32, 0, cs>>>(pooled, queries, steps, nq, stride, active, scores);
+    block_scores_tail_kernel<<<unsigned(nq), 32, 0, cs>>>(dead, queries, steps, stride, scores);
+    qsa_block_topk(scores, steps, nq, stride, cap, s, ids, stream, active);
+    sm75_pilot_min<<<unsigned(nq), SCORE_WARPS * 32, 0, cs>>>(pooled, dead, queries, steps, cap, ids);
+    const dim3 refine_grid(unsigned((active + 255) / 256), unsigned(nq));
+    sm75_exact_candidates<<<refine_grid, 256, 0, cs>>>(pooled, dead, queries, steps, stride, cap, ids, scores);
+    qsa_block_topk(scores, steps, nq, stride, cap, s, ids, stream, active);
+    const auto err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        std::fprintf(stderr, "qsa_select_sm75: %s\n", cudaGetErrorString(err));
+        std::exit(1);
+    }
+    return true;
+}
+#endif
 
 }  // namespace dacan::kernels

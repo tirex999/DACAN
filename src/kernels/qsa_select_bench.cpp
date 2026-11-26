@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <cstdlib>
 #include <random>
 #include <vector>
@@ -49,6 +51,19 @@ int main(int argc, char** argv) {
     for (auto& x : dead) x = nd(rng);
     for (int64_t i = 0; i < nq; ++i)
         for (int d = 0; d < 512; ++d) q[(size_t) (i * 512 + d)] = 0.2f * dir[d % 128] + 0.1f * nd(rng);
+#ifdef DACAN_SM75_QSA_PREFILL
+    const char* sm75_case = argc > 5 ? argv[5] : nullptr;
+    if (sm75_case && std::strcmp(sm75_case, "close") == 0) {
+        std::fill(q.begin(), q.end(), 0.0f);
+        std::fill(pooled.begin(), pooled.end(), 0.0f);
+        for (int64_t i = 0; i < nq * 4; ++i) q[i * 128] = 1.0f;
+        for (int64_t b = 0; b < max_blocks; ++b) pooled[b * 128] = b < max_blocks / 2 ? 1.0f : 1.0f + 0x1p-13f;
+    } else if (sm75_case && std::strcmp(sm75_case, "nonfinite") == 0) {
+        for (int64_t i = 0; i < nq; i += 7) q[i * 512] = std::numeric_limits<float>::infinity();
+        for (int64_t b = 0; b < max_blocks; b += 61) pooled[b * 128] = std::numeric_limits<float>::quiet_NaN();
+        for (int64_t b = 1; b < max_blocks; b += 83) pooled[b * 128 + 1] = 0x1p45f;
+    }
+#endif
     std::vector<int32_t> steps((size_t) (nq * k::kStepCount));
     for (int64_t i = 0; i < nq; ++i) {   // qsa_step_fill's arithmetic (kept here so the bench links only qsa_select)
         int32_t* st = steps.data() + i * k::kStepCount;
@@ -70,6 +85,34 @@ int main(int argc, char** argv) {
     ck(cudaMalloc(&ids_new, (size_t) (nq * cap) * 4), "malloc");
     const int64_t active = steps[(size_t) ((nq - 1) * k::kStepCount + k::kStepNBid)] + 1;
     auto run_old = [&] { k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, s, sc_old, nullptr, active); };
+#ifdef DACAN_SM75_QSA_PREFILL
+    if (sm75_case) {
+        cudaDeviceProp prop{};
+        int dev = 0;
+        ck(cudaGetDevice(&dev), "device");
+        ck(cudaGetDeviceProperties(&prop, dev), "device properties");
+        if (prop.major != 7 || prop.minor != 5) return 77;
+        run_old();
+        k::qsa_block_topk(sc_old, d_steps, nq, max_blocks, cap, s, ids_old, nullptr, active);
+        if (!k::qsa_select_sm75(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, cap, s, sc_new,
+                                ids_new, nullptr, active)) return 2;
+        std::vector<int32_t> reference(nq * cap), candidate(nq * cap);
+        ck(cudaMemcpy(reference.data(), ids_old, reference.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "reference ids");
+        ck(cudaMemcpy(candidate.data(), ids_new, candidate.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "SM75 ids");
+        size_t checked = 0;
+        for (int64_t i = 0; i < nq; ++i) {
+            const int width = steps[i * k::kStepCount + k::kStepWidth];
+            auto row = reference.begin() + i * cap;
+            if (!std::equal(row, row + width, candidate.begin() + i * cap)) {
+                std::fprintf(stderr, "SM75 QSA selected different cells at query %lld\n", (long long) i);
+                return 1;
+            }
+            checked += width;
+        }
+        std::printf("SM75 %s: %zu selected cell IDs match\n", sm75_case, checked);
+        return 0;
+    }
+#endif
     // a device without the tensor-core scorer (HIP other than gfx12): time the warp scorer and the top-k only
     const bool have_tc = k::qsa_block_scores_tc(d_pooled, d_dead, d_q, d_steps, 1, max_blocks, s, sc_new, nullptr, active);
     auto run_new = [&] {

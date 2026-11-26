@@ -74,6 +74,11 @@ if(DACAN_SM75_NVFP4_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND N
   set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS DACAN_SM75_NVFP4_PREFILL=1)
 endif()
+option(DACAN_SM75_QSA_PREFILL "Build the opt-in Turing tensor-core QSA prefilter with exact selection" OFF)
+if(DACAN_SM75_QSA_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND NOT DACAN_HIP_GFX906)
+  set_property(SOURCE src/kernels/cuda/qsa_select.cu src/prefill/prefill.cpp
+               APPEND PROPERTY COMPILE_DEFINITIONS DACAN_SM75_QSA_PREFILL=1)
+endif()
 option(DACAN_PREFILL_MMQ "Build the optional GGML MMQ prefill path for HIP" OFF)
 # CUDA: MMQ prompt kernels for Q4_K / Q5_K / Q5_1 (Unsloth's UD-Q4_K_XL experts).  Off by default: the engine loads
 # every kernel when it starts (CUDA_MODULE_LOADING=EAGER), so these took ~5 MB of VRAM - 1-3 expert slots - from every
@@ -423,6 +428,13 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
     target_include_directories(qsa_select_bench PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     target_link_libraries(qsa_select_bench PRIVATE dacan_kernels CUDA::cudart)
     add_test(NAME qsa_select_bench COMMAND qsa_select_bench 32768 256 3 262144)
+    if(DACAN_SM75_QSA_PREFILL AND NOT DACAN_HIP_GFX906)
+      target_compile_definitions(qsa_select_bench PRIVATE DACAN_SM75_QSA_PREFILL=1)
+      foreach(_case IN ITEMS normal close nonfinite)
+        add_test(NAME sm75_qsa_exact_${_case} COMMAND qsa_select_bench 8195 19 1 32768 ${_case})
+        set_tests_properties(sm75_qsa_exact_${_case} PROPERTIES SKIP_RETURN_CODE 77)
+      endforeach()
+    endif()
     add_test(NAME qsa_select_bench_fp32_tiled COMMAND qsa_select_bench 131072 256 3 262144)
     set_tests_properties(qsa_select_bench_fp32_tiled PROPERTIES ENVIRONMENT "DACAN_QSA_WARP=1;DACAN_SELECT_SIMT=1")
   endif()

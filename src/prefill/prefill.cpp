@@ -810,6 +810,9 @@ struct Prefill::Impl {
     cudaEvent_t kv_released = nullptr, kv_ready = nullptr;
     // layer split: the device, and the hand-off to the next stage (two pinned chunk buffers, used in turn)
     int device = -1;
+#ifdef DACAN_SM75_QSA_PREFILL
+    std::atomic<bool> sm75_qsa_reported{false};
+#endif
 #ifdef DACAN_SM75_NVFP4_PREFILL
     bool sm75_nvfp4 = false;
     std::atomic<bool> sm75_nvfp4_reported{false};
@@ -2705,6 +2708,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // the scores on tensor cores (3xTF32: FP32-level, not bitwise), below sm_80 the FP32 tiled kernel with DACAN_SELECT_SIMT=1;
                         // DACAN_SELECT_OLD=1: the warp kernel
                         static const bool old_sel = std::getenv("DACAN_SELECT_OLD") != nullptr;
+#ifdef DACAN_SM75_QSA_PREFILL
+                        static const bool exact_sm75 = [] {
+                            const char* setting = std::getenv("DACAN_SM75_QSA_PREFILL");
+                            const char* warp = std::getenv("DACAN_QSA_WARP");
+                            const bool force_warp = warp && (std::strcmp(warp, "1") == 0 || std::strcmp(warp, "select") == 0);
+                            return !force_warp && setting && std::strcmp(setting, "1") == 0;
+                        }();
+                        // The extra top-k and FP32 refinement lose on short prompts and small query tails.
+                        if (!old_sel && exact_sm75 && nb >= 128 && active >= 8192 &&
+                            dacan::kernels::qsa_select_sm75(st.idx_pooled, st.idx_dead, m.q_idx + t0 * 512, steps0,
+                                nb, m.max_blocks, m.cap, s, m.sel_scores, m.sel_ids + t0 * m.cap, m.cs, active)) {
+                            if (!m.sm75_qsa_reported.load(std::memory_order_relaxed) &&
+                                !m.sm75_qsa_reported.exchange(true, std::memory_order_relaxed))
+                                std::fprintf(stderr, "dacan: exact SM75 tensor QSA prefill active on GPU %d (%lld queries, %lld blocks)\n",
+                                             m.device, (long long) nb, (long long) active);
+                            continue;
+                        }
+#endif
                         if (old_sel || !dacan::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * 512,
                                                                              steps0, nb, m.max_blocks, s, m.sel_scores,
                                                                              m.cs, active))
