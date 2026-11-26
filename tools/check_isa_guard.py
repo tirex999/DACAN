@@ -37,7 +37,7 @@ WIDE_PUBLIC = {
     "q2_0_gguf_rows_multi_avx2_v", "q2_0_gguf_rows_multi_avx2_legacy", "q2_0_gguf_rows_multi_avx2_bitplane",
     "act_quant_q8_1_avx2", "q8k_quant_avx2", "kq256_gu_rows", "kq256_rows", "bf16_rows_dot_multi",
 }
-WIDE_OBJECTS = ("expert.cpp", "iq_avx512.cpp", "iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp")
+WIDE_OBJECTS = ("expert.cpp", "iq_avx512.cpp", "iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp", "nvfp4_avx512.cpp")
 
 # An instruction is "wide" if it is EVEX encoded (first byte 0x62 in 64-bit mode), or one of these VEX / legacy
 # extensions that an AVX2 CPU may lack.  AVX-VNNI is VEX encoded (vpdpbusd, vpdpwssd ...).
@@ -63,6 +63,11 @@ def judge(name, obj, wide_text, guarded, weak, is_elf):
         return "weak / COMDAT symbol: the linker may pick this wide copy for every caller (ODR)"
     if obj is not None and not any(obj.endswith(o + ".obj") or obj.endswith(o + ".o") or o in obj for o in WIDE_OBJECTS):
         return "wide-ISA code outside the wide-ISA translation units (object %s)" % obj
+    # native_expert.cpp checks nvfp4_avx512_ok() before entering these kernels.
+    # The probe itself is in the baseline expert_layout.cpp translation unit.
+    if obj is not None and obj.endswith(("nvfp4_avx512.cpp.o", "nvfp4_avx512.cpp.obj")):
+        if base in {"nvfp4_prepare", "nvfp4_dots", "nvfp4_dots2"}:
+            return None
     if anon or base in WIDE_PUBLIC:
         return None
     return "wide-ISA code in an unlisted public function"

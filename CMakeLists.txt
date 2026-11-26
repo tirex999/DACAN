@@ -8,7 +8,7 @@
 # below refuses anything older: silently building for a pre-Ampere arch would produce a binary that runs
 # and is wrong about its own performance, which is the worst of both outcomes.
 cmake_minimum_required(VERSION 3.24)
-project(dacan VERSION 0.43.3 LANGUAGES CXX)
+project(dacan VERSION 0.43.4 LANGUAGES CXX)
 # EXPERIMENTAL: the Intel Arc engine, the SYCL port in sycl/ (PR #423; icpx + oneMKL, docs/INTEL_ARC.md). It is its
 # own project that takes the unported sources from src/; with this on, nothing below is configured.
 option(DACAN_ENABLE_SYCL "EXPERIMENTAL: build the Intel Arc (SYCL) engine from sycl/ - docs/INTEL_ARC.md" OFF)
@@ -1228,6 +1228,12 @@ if(DACAN_NATIVE_EXPERTS)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
     foreach(_f GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
       set(${_f} ON CACHE BOOL "" FORCE)
+    endforeach()
+    # The packaged CPU backend also runs before DACAN's per-kernel ISA dispatch.
+    # Reset wider options retained by a previous configure of this build directory.
+    foreach(_f GGML_CPU_ALL_VARIANTS GGML_AVX_VNNI GGML_AVX512 GGML_AVX512_VBMI
+               GGML_AVX512_VNNI GGML_AVX512_BF16 GGML_AMX_TILE GGML_AMX_INT8 GGML_AMX_BF16)
+      set(${_f} OFF CACHE BOOL "" FORCE)
     endforeach()
   elseif(DACAN_ISA_FLOOR)
     # the experimental older-CPU build (DACAN_ISA_FLOOR above): one ggml-cpu for the floor, ggml's "sandybridge"
