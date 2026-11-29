@@ -85,6 +85,8 @@ python3 benchmark.py --base-url http://localhost:8080 --cases 500k --long-output
 
 The four measured decodes above used two GPUs and had 256–320 output tokens. A sustained 100,000-token decode, 40 tok/s on one GPU with a pre-AVX2 CPU, and minimum system RAM of 48–64 GB or 128 GB each require measurements on the relevant hardware, weights and settings. [Benchmark instructions, in Russian](benchmarks/long-context/README.ru.md) · [Benchmark client](benchmarks/long-context/benchmark.py)
 
+With all six GPUs, the updated build raised prefill from 288.3 to 941.3 tok/s and decode from 57.3 to 138.6 tok/s on 8,192 input tokens and the same 192 output tokens. The production service uses the RTX pair.
+
 [Separate benchmark on a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX cards](benchmarks/mixed-gpu/README.md)
 
 ## Independent RTX 4090 benchmark

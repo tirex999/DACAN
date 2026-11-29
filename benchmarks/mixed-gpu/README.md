@@ -2,6 +2,33 @@
 
 [Русский](README.ru.md)
 
+## Engine update on the same hardware
+
+On the 8,192-token input the original and updated six-GPU modes produced the same 192 output tokens. With a two-card limit the engine selected the RTX 4090 and RTX 5080. The pair stopped at 114 tokens on this input.
+
+| Placement | Prefill, tok/s | Decode, tok/s | Output tokens |
+|---|---:|---:|---:|
+| All six GPUs, previous placement | 288.3 | 57.3 | 192 |
+| All six GPUs, updated placement | 941.3 | 138.6 | 192 |
+| Two RTX GPUs, updated placement | 2859.1 | 183.6 | 114 |
+
+The production service uses the RTX pair. The cold chat API requests below use identical text and a 128-token output limit. The two throughput columns use the API timing fields. Wall time is measured by the client.
+
+| Service | Input tokens | Output tokens | Prefill, tok/s | Decode, tok/s | Wall time, s |
+|---|---:|---:|---:|---:|---:|
+| 4090 · 0.1.42 | 5366 | 128 | 1333.8 | 118.1 | 4.99 |
+| 2 RTX · updated | 5366 | 128 | 1920.3 | 166.0 | 3.48 |
+| 6 GPU · updated | 5366 | 128 | 847.7 | 120.8 | 7.26 |
+| 4090 · 0.1.42 | 10096 | 128 | 1480.9 | 123.4 | 7.73 |
+| 2 RTX · updated | 10096 | 128 | 2211.0 | 170.4 | 5.24 |
+| 6 GPU · updated | 10096 | 128 | 876.6 | 120.2 | 12.49 |
+
+Conversation parking has an 8 GiB budget and eight slots. The earlier 20 GiB reserve consumed this entire budget. The updated default reserves one eighth of the budget, capped at 20 GiB. This server reserves 1 GiB and has 7 GiB for snapshots. The engine log timed the 5361-token snapshot restore at 47.2 ms. For the full warm-prefix request and its 96-token answer, the client measured 1.22 s before the update and 1.68 s after.
+
+On the production profile a follow-up reused 10091 tokens. Returning to another conversation reused 5361 tokens. After restarting the service we verified the exact code retrieved from a document. The configured context was 32,768 tokens. [Run data and hashes](engine-comparison.json)
+
+## Original measurements
+
 29 November 2026. For an 8,192-token Python input and a 192-token output budget, **4090 → 5080, K=36** had the shortest estimated request time among the three placements tested on the two RTX cards.
 
 On that prompt, K=36 produced 2,853.5 tokens/s prefill and 185.0 tokens/s decode. Automatic K=33 produced 2,822.8 and 184.8 tokens/s. The estimated whole-request time differed by about 0.8% in this single comparison. With three 2,048-token prompts, placing the 5080 first gave the highest medians, 1,699.0 and 181.1 tokens/s.
