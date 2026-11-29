@@ -85,6 +85,8 @@ python3 benchmark.py --base-url http://localhost:8080 --cases 500k --long-output
 
 The four measured decodes above used two GPUs and had 256–320 output tokens. A sustained 100,000-token decode, 40 tok/s on one GPU with a pre-AVX2 CPU, and minimum system RAM of 48–64 GB or 128 GB each require measurements on the relevant hardware, weights and settings. [Benchmark instructions, in Russian](benchmarks/long-context/README.ru.md) · [Benchmark client](benchmarks/long-context/benchmark.py)
 
+[Separate benchmark on a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX cards](benchmarks/mixed-gpu/README.md)
+
 ## Independent RTX 4090 benchmark
 
 On 20 November, dshein-alt submitted a full strata-bench run on **one 24 GB RTX 4090**, a Core Ultra 9 285K and 128 GB DDR5. Swift 1.5 NVFP4 + Q8 on DACAN 0.1.42 reached median prefill and decode rates of **2,775.2 and 115.8 tok/s** at 14,619 input tokens, and **2,713.5 and 112.4 tok/s** at 28,831 input tokens. Each median covers three requests with zero prompt tokens reused and 256 tokens generated. The report identifies the engine as `DACAN 0.1.42` and omits its build number and executable hash. [Contributor’s report](https://github.com/tirex999/DACAN/issues/2) · [Accepted benchmark and per-request counters](https://github.com/brenoperucchi/strata-bench/blob/1733b4d1db20b49391501aead47ed4f1bfd8fb20/results/2026-11-20-swift-nvfp4-4090-full-213e10f2.result.json)
