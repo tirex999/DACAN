@@ -4,13 +4,16 @@
 
 DACAN runs Qwen3.8-Flash-Next and compatible fine-tunes such as Swift 1.5 on consumer NVIDIA GPUs with system RAM. The main model has 125B parameters and activates 6B per token. Its n-gram embedding table adds 51B parameters and its multi-token prediction layer adds 4B. DACAN includes a web chat, vision, a live monitor, and OpenAI- and Anthropic-compatible APIs. [Original model](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) · [Swift 1.5 by UkisAI](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next)
 
+DACAN grows out of the Strata project and distributes its engine as a compiled executable. The installer and server use the MIT license. [Project history and credits](#project-documentation-and-licenses)
+
 ## Which build to use
 
-| Package | Availability and hardware |
+| Build | Status on 29 November 2026 |
 |---|---|
-| Installer for Windows x64 and Linux x86-64 | Setup downloads the platform engine, image encoder and build metadata from **v0.1.42-build6**. The server and web UI come from the project checkout. The portable CUDA 13 engines include code for SM75, 80, 86, 89 and 120. [Build 6 and downloads](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-build6) · [Package manifest](RELEASE.json) |
-| Separate Linux SM75 engine for RTX 2080 Ti | **v0.43.3**, published 26 November 2026, fixes conversation-cache eviction by subagents. On a dual Xeon E5-2678 v3 (AVX2), a user reported that the model loaded and passed its health check, then crashed on its first inference request with an illegal AVX-512 instruction. Forcing AVX2 also crashed. The reporter confirmed build 6 worked on the same machine. [SM75 release](https://github.com/tirex999/DACAN/releases/tag/v0.43.3) · [Manifest](RELEASE.sm75.json) · [Issue #4](https://github.com/tirex999/DACAN/issues/4) |
-| Linux SM75 **v0.43.5 candidate** | Prepared and tested as of 29 November 2026. The published releases page still lists v0.43.3 as the latest SM75 download. [Published releases](https://github.com/tirex999/DACAN/releases) |
+| `v0.1.42-build6` | **Standard Windows x64 and Linux x86-64 installer.** Setup downloads the engine, image encoder and build metadata for the platform. The server and web UI come from the checkout. The portable CUDA 13 engines include SM75, 80, 86, 89 and 120. [Published build 6](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-build6) · [Package manifest](RELEASE.json) |
+| `v0.43.3` | **Latest public Linux SM75 release**, published 26 November, with a fix for subagents evicting their parent’s conversation cache. A user with dual AVX2-only Xeon E5-2678 v3 CPUs reported a successful model load and health check, followed by an illegal AVX-512 instruction (SIGILL) on the first request. The crash also occurred with forced AVX2. Build 6 worked on that machine. [Release](https://github.com/tirex999/DACAN/releases/tag/v0.43.3) · [Manifest](RELEASE.sm75.json) · [Issue #4](https://github.com/tirex999/DACAN/issues/4) |
+| `0.43.4` | **Unpublished build measured on physical X99.** The four 29 November model runs used an AVX2 Xeon E5-2698B v3 and two RTX 2080 Ti cards. [X99 measurements](#x99-performance-with-original-qwen38-flash-next) |
+| `0.43.5` | **Linux SM75 candidate awaiting publication.** One executable selected AVX-512 on physical Ice Lake, ran in forced AVX2 mode on that same CPU, and selected AVX2 automatically under QEMU Haswell. Full-model validation of this candidate on physical X99 remains pending. [Published releases](https://github.com/tirex999/DACAN/releases) |
 
 The **v0.43.5 candidate** uses one Linux x86-64 executable. It selects AVX2 on Haswell and specialized AVX-512 kernels when the CPU and operating system support them. On physical Ice Lake the same executable reported `nvfp4=avx512-vnni-vbmi` and `iq_multi=avx512` in automatic mode, then `nvfp4=ggml` and `iq_multi=avx2` with `DACAN_FORCE_ISA=avx2`. Haswell under QEMU selected the AVX2 path. In the numerical tests, 128 Q8_0 rows matched the reference byte for byte, and the emulated Haswell and forced physical AVX2 runs produced byte-identical NVFP4 expert outputs. For this candidate the runtime requirements are glibc 2.35+, CUDA Runtime 13 and cuBLAS 13. Once installed, these commands show the choice without loading weights.
 
@@ -22,9 +25,9 @@ DACAN_FORCE_ISA=avx2 ./dacan --cpu-isa
 
 ## LGA4189 and two RTX 2080 Ti GPUs
 
-On 27 November 2026, DACAN **0.43.3** ran Qwen3.8-Flash-Next NVFP4 + Q8 on two 32-core Xeon Ice Lake-SP CPUs and two RTX 2080 Ti GPUs. The engine serviced one request at a time, with 48 CPU workers and speculative decoding. The sample contains 128 requests that generated 128 to 11,509 tokens each. Eight prompts were read in full. The other 120 reused part of their prompt.
+On 27 November 2026, DACAN **0.43.3** (measured executable SHA-256 prefix `b287b2d8`) ran Qwen3.8-Flash-Next NVFP4 + Q8 on two 32-core Xeon Ice Lake-SP CPUs and two RTX 2080 Ti GPUs. The engine serviced one request at a time, with 48 CPU workers and speculative decoding. The sample contains 128 requests that generated 128 to 11,509 tokens each. Eight prompts were read in full. The other 120 reused part of their prompt. The measured executable and the public v0.43.3 download carry the same version number. The public executable’s SHA-256 starts with `f98eda5a`. [Public SM75 manifest](https://github.com/tirex999/DACAN/blob/6a15846848ab1298b648d7c8e8ad9d6c3b92d6d2/RELEASE.sm75.json)
 
-Three requests in the sample read their entire input from scratch. Prefill measures newly read input tokens per second. Decode measures generated tokens per second during the generation phase.
+The table shows three of the eight requests with zero cached prompt tokens. Prefill measures newly read input tokens per second. Decode measures generated tokens per second during the generation phase.
 
 | Input tokens | Cached | Output tokens | Prefill, tok/s | Decode, tok/s |
 |---:|---:|---:|---:|---:|
@@ -36,7 +39,7 @@ Across all 128 requests, the engine generated **226,453 tokens in 3,745.062 seco
 
 ## X99 performance with original Qwen3.8-Flash-Next
 
-The first four requests were measured on **29 November 2026 with DACAN 0.43.4**. The X99 machine used a Xeon E5-2698B v3 (Haswell, AVX2), two RTX 2080 Ti 22 GB cards and 24 engine CPU threads. The service had 121.1 GiB of system RAM available, a 1,048,576-token context window and int8 KV. The original model used NVFP4 routed experts and Q8_0 shared weights. One client submitted fresh synthetic English prompts to an already loaded model with an empty queue. All four answers returned the correct code from the first third of the prompt. The final two rows come from earlier logs on the same X99.
+The first four requests were measured on **29 November 2026 with DACAN 0.43.4**. The X99 machine used a Xeon E5-2698B v3 (Haswell, AVX2), two RTX 2080 Ti cards with 22 GiB of VRAM each and 24 engine CPU threads. The service had 121.1 GiB of system RAM available, a 1,048,576-token context window and int8 KV. The original model used NVFP4 routed experts and Q8_0 shared weights. One client submitted fresh synthetic English prompts to an already loaded model with an empty queue. All four answers returned the correct code from the first third of the prompt. The final two rows come from earlier logs on the same X99.
 
 | Input tokens | Cached | Output tokens | Prefill, tok/s | Decode, tok/s |
 |---:|---:|---:|---:|---:|
@@ -45,11 +48,11 @@ The first four requests were measured on **29 November 2026 with DACAN 0.43.4**.
 | 127,973 | 0 | 256 | 1,580.5 | 48.5 |
 | 31,974 (fresh text after 128K) | 0 | 256 | 1,064.9 | 50.8 |
 | 590,058 (archived) | 114,688 | Unrecorded | 765 | Unrecorded |
-| 1,010,058 (archived) | 0 | Unrecorded | Unrecorded | Unrecorded |
+| 1,010,058 (archived) | 0 | Unrecorded | 850–1,090 during reading | Unrecorded |
 
 **Server time to first token** for the first four rows was 36.456, 70.393, 81.023 and 30.056 seconds, respectively. The archived 590,058-token request took **633 s** in total and read 475,370 new tokens. The archived 1,010,058-token request took **1,575 s** including queueing and returned an answer. [Four measured requests, phase timings, client time to first text and prompt hashes](benchmarks/long-context/reference-results.csv)
 
-Zusya’s archive identifies the served model as `qwen3.8-flash-next-nvfp4-q8-dacan` and omits weight-file hashes. During the million-token read, Zusya observed 850–1,090 tok/s. Dividing total input by whole-request time gives 641.3 input tokens/s. The archive has no final prefill or decode timer, output length or answer-quality score for that request. [Archived X99 observations, in Russian](docs/X99-NVFP4.ru.md)
+Zusya’s archive identifies the served model as `qwen3.8-flash-next-nvfp4-q8-dacan` and omits weight-file hashes. For the million-token request, 850–1,090 tok/s is the observed range during reading. The final mean prefill rate is unknown. Dividing total input by whole-request time gives 641.3 input tokens/s. The archive has no final prefill or decode timer, output length or answer-quality score for that request. [Archived X99 observations, in Russian](docs/X99-NVFP4.ru.md)
 
 ### Reproduce a long-context test
 
@@ -64,13 +67,16 @@ The four measured decodes above used two GPUs and had 256–320 output tokens. A
 
 ## Independent RTX 4090 benchmark
 
-On 20 November, dshein-alt submitted a full strata-bench run on **one 24 GB RTX 4090**, a Core Ultra 9 285K and 128 GB DDR5. Swift 1.5 NVFP4 + Q8 on DACAN 0.1.42 reached median prefill and decode rates of **2,775.2 and 115.8 tok/s** at 14,619 input tokens, and **2,713.5 and 112.4 tok/s** at 28,831 input tokens. Each median covers three requests with zero prompt tokens reused and 256 tokens generated. [Contributor’s report](https://github.com/tirex999/DACAN/issues/2) · [Accepted benchmark and per-request counters](https://github.com/brenoperucchi/strata-bench/blob/1733b4d1db20b49391501aead47ed4f1bfd8fb20/results/2026-11-20-swift-nvfp4-4090-full-213e10f2.result.json)
+On 20 November, dshein-alt submitted a full strata-bench run on **one 24 GB RTX 4090**, a Core Ultra 9 285K and 128 GB DDR5. Swift 1.5 NVFP4 + Q8 on DACAN 0.1.42 reached median prefill and decode rates of **2,775.2 and 115.8 tok/s** at 14,619 input tokens, and **2,713.5 and 112.4 tok/s** at 28,831 input tokens. Each median covers three requests with zero prompt tokens reused and 256 tokens generated. The report identifies the engine as `DACAN 0.1.42` and omits its build number and executable hash. [Contributor’s report](https://github.com/tirex999/DACAN/issues/2) · [Accepted benchmark and per-request counters](https://github.com/brenoperucchi/strata-bench/blob/1733b4d1db20b49391501aead47ed4f1bfd8fb20/results/2026-11-20-swift-nvfp4-4090-full-213e10f2.result.json)
 
 ## Install
 
+The portable packages require an x86-64 CPU with AVX2 and a compatible NVIDIA card. Supported Turing cards include the RTX 2060, 2070, 2080 and 2080 Ti, Titan RTX and Quadro RTX. The current package also supports RTX 30, 40 and 50 series workstation and consumer cards. CMP mining cards have narrower PCIe links, which can increase model load and expert transfer times. A single card or a pair of supported cards can run the model.
+
+
 **Windows 10/11 x64.** Clone the repository or download and extract the project ZIP. Run `START-HERE.bat`, choose the model, context and vision settings, then open the local address printed by setup. It installs Python if needed. For another model or a different configuration, run `SETUP.bat`. [Project ZIP](https://github.com/tirex999/DACAN/archive/refs/heads/main.zip)
 
-**Linux x86-64.** Install an NVIDIA driver compatible with CUDA 13 (version 580 or newer). The portable build 6 Linux package targets glibc 2.35+. The installer uses Python and a local `.venv` for the CUDA libraries. Later runs of `./setup.sh` start the installed model.
+**Linux x86-64.** Install an NVIDIA driver compatible with CUDA 13 (version 580 or newer). The portable build 6 Linux package targets glibc 2.35+, as provided by Ubuntu 22.04 or later, Debian 12 and Fedora 36 or later. The installer uses Python and a local `.venv` for the CUDA libraries. Later runs of `./setup.sh` start the installed model.
 
 ```sh
 git clone https://github.com/tirex999/DACAN
@@ -80,15 +86,21 @@ cd DACAN
 
 The published CUDA packages cover RTX 20, 30, 40 and 50 series GPUs and their workstation equivalents. Setup also recognizes Turing CMP 30HX/40HX/50HX and Ampere CMP 70HX/90HX/170HX. Check the package's GPU and CPU targets when choosing a download. For a split across two GPUs, use `--gpus 0,1`. [Multi-GPU setup](docs/MULTI_GPU.md) · [Second GPU options](docs/SECOND_GPU.md) · [Release manifest](RELEASE.json)
 
+The Linux installer checks for Python 3.10+ with `venv` and, when needed, asks to install it through apt, dnf or pacman with sudo. The CUDA 13 libraries are installed into the project’s `.venv`. For a local Swift pack, for example, run `START-HERE.bat --from-dir D:\models\DACAN` on Windows or `./setup.sh --from-dir ~/models/DACAN` on Linux. Setup checks the files by SHA-256 once in their existing directory. Choosing the model and pressing Enter at the folder prompt downloads it from Hugging Face.
+
+### Update an existing installation
+
 **To update** run `UPDATE.bat` on Windows or `./update.sh` on Linux, then start DACAN as usual. The updater follows the installer’s pinned release, preserves existing model paths and settings, and checks the engine package. For a manual installation, select an explicit tag from Releases, download the asset for your platform, and verify it using the digest published for that asset. A tagged Linux SM75 engine and the installer’s multi-architecture package have different assets. [Published downloads](https://github.com/tirex999/DACAN/releases) · [Installer pin](setup.py)
+
+A Git checkout updates through `git pull`. A ZIP installation uses the repository archive. Setup preserves the downloaded weights, model paths, and existing settings as it updates the engine. It migrates old model directories to `DACAN-data` and old configuration names to `dacan-<model>.json`. If the update scripts are missing, or your ZIP predates 19 October 2026, update the checkout with `git pull` or unpack the current project ZIP over the existing installation once. You can then use the normal updater.
 
 ## Choose weights and memory settings
 
 | Weights | What runs in DACAN |
 |---|---|
-| **Original Qwen3.8-Flash-Next, NVFP4 + Q8 (DACAN)** | The routed experts come from NVIDIA's NVFP4 checkpoint. Large shared matrices and the n-gram table use Q8_0. Small sensitive tensors retain higher precision. The expert file is 68 GB in NVFP4 or 128 GB in the separate Q8_0 variant. [Original DACAN weights](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) |
-| **Swift 1.5, NVFP4 + Q8 (DACAN)** | The routed experts were quantized from UkisAI's fine-tuned BF16 weights with the NVFP4 recipe. The shared weights use the same mixed-precision layout as the original pack. This is the pack installed by `--dacan-nvfp4`. [Swift DACAN weights](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN) |
-| **Unsloth UD-Q4_K_XL** | This four-file GGUF of the original Qwen has 1,224 tensors. Its experts use Q4_K, Q5_K, Q5_1 and Q8_0, its n-gram table uses IQ4_NL, and the count of NVFP4 tensors is zero. [Pinned Unsloth files](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-Q4_K_XL) · [Running UD-Q4_K_XL](docs/UNSLOTH_Q4.md) |
+| **Original Qwen3.8-Flash-Next, NVFP4 + Q8 (DACAN)** | The routed experts come from NVIDIA's NVFP4 checkpoint. Each group of 16 E2M1 weights shares an FP8 scale. Large shared matrices and the n-gram table use Q8_0. Small sensitive tensors retain higher precision. The expert file is 68 GB in NVFP4 or 128 GB in the separate Q8_0 variant. [Original DACAN weights](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) |
+| **Swift 1.5, NVFP4 + Q8 (DACAN)** | The routed experts were quantized from UkisAI's fine-tuned BF16 weights with the NVFP4 recipe. The shared weights use the same mixed-precision layout as the original pack. This is the pack installed by `--dacan-nvfp4`. The same repository also offers Q8_0 experts. [Swift DACAN weights](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN) |
+| **Unsloth UD-Q4_K_XL** | This four-file GGUF of the original Qwen has 1,224 tensors. The experts’ gate and up projections use Q4_K or Q5_K, their down projections use Q5_1 or Q8_0, and the n-gram table uses IQ4_NL. The count of NVFP4 tensors is zero. [Pinned Unsloth files](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-Q4_K_XL) · [Running UD-Q4_K_XL](docs/UNSLOTH_Q4.md) |
 | **GSQ-RCO, 2–3.5 bit** | Lighter weight options include Q2_0, IQ2_XS, IQ3_XXS and IQ3_S. Setup lists supported combinations by model family and memory budget. [Qwen weights by ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) · [Swift weights by UkisAI](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) |
 
 Basalt evaluated two packs of the original Qwen on the same 100 WikiText-2 passages of 512 tokens each. It measured perplexity of **3.322 for UD-Q4_K_XL** and **3.308 for NVFP4**. Their most likely next token agreed with a Q8_0 reference at **92.16%** and **91.46%** of positions, respectively. Basalt uses Q6_K dense projections in its NVFP4 pack. DACAN uses Q8_0 for those projections. A direct quality comparison on code or long documents requires testing the DACAN pack on matched tasks. [Basalt's evaluation and pack composition](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt/blob/390876c31d906bb3f467767cb3da600b914ddc5e/README.md#quality)
@@ -108,11 +120,22 @@ On 11 October 2026, DACAN 0.1.42 ran on one Linux RTX 2080 Ti 22 GB with the ava
 
 With the draft layer active, the initial allocation before expert caching was 5.43 GiB for IQ3_XXS and 6.78 GiB for NVFP4 + Q8. In a separate run with the draft layer disabled, IQ3_XXS started at 5.59 GiB free and NVFP4 + Q8 at 7.59 GiB free. A card driving the desktop has less free VRAM than its nameplate capacity. A shorter context or smaller draft vocabulary can free additional memory.
 
+For IQ3_XXS with the draft layer enabled, the initial allocation included 3.17 GiB for dense weights, 0.82 GiB for the draft layer and 0.56 GiB for the 32K session and KV cache, plus CUDA buffers. At 5.59 GiB free, the failed IQ3_XXS run was short by 803 MiB. At 7.59 GiB free, the failed NVFP4 + Q8 run was short by 211 MiB. At 7.59 and 11.34 GiB free, the successful IQ3_XXS expert caches used 1.37 and 5.12 GiB. The two successful NVFP4 + Q8 caches used 3.72 and 7.47 GiB.
+
+With drafting disabled, initial allocation fell to 4.61 GiB (IQ3_XXS) and 5.95 GiB (NVFP4 + Q8), leaving room for 327 and 369 experts in the 5.59 and 7.59 GiB cases respectively. The desktop may use 0.3–1 GB on a display GPU. With IQ3_S, `--draft-vocab en` saves about 60 MiB relative to the Cyrillic vocabulary. If the log reports `the draft head does not fit` or `no VRAM is left for the expert cache`, a shorter context also reduces the KV allocation. The October test covered IQ3_XXS and NVFP4 + Q8. It measured free VRAM by reserving the remainder of one physical card with a second process.
+
 ## Runtime settings
 
 **Context and cache.** Build 6 exposes context size, KV format and CPU threads in the web UI. The maximum context setting is 1,048,576 tokens (1024K). The generic GSQ-RCO and Unsloth setup path sets YaRN ×4 at that size. A longer context uses more memory. Engine-setting changes wait for the current request before restarting the model. [Build 6 controls](docs/RELEASE_BUILD6.md)
 
-**Sampling.** The installer’s chat profile uses `temperature=0.9`, `seed=7`, `top_p=0.95` and `top_k=20` with repetition, presence and frequency penalties off. Users can change these under chat settings, set defaults for other apps, pass sampling fields in an individual request, or set the `sampling` block in `dacan-<model>.json`. Existing configs can retain earlier defaults. A temperature of zero selects the most likely token. In a 135-run Swift 1.5 drawing test with two RTX 2080 Ti GPUs, 43 of 45 temperature/seed combinations gave three byte-identical answers. A restart or the first long request after startup accounted for the other two combinations. [Sampling study](https://tirex999.github.io/DACAN/temperature/pelikan-zerno/)
+### Sampling, seed and language
+
+The default profile introduced on 19 October 2026 uses `temperature=0.9`, `seed=7`, `top_p=0.95` and `top_k=20`. Repetition, presence and frequency penalties are off. Temperature 0 chooses the most likely token and makes the seed immaterial. For sampling, a lower temperature such as 0.1–0.4 concentrates probability on likely tokens. A higher one such as 1.0–1.5 produces more varied answers. `top_p` limits the cumulative probability mass and `top_k` limits the number of candidate tokens (1–64). Sampling can reduce speculative draft acceptance and slow generation.
+
+To repeat a trial, keep the model, prompt, temperature, seed, `top_p`, `top_k`, reasoning effort and `max_tokens` fixed. The 135-run SVG pelican study used Swift NVFP4 + Q8 on two RTX 2080 Ti GPUs, temperatures 0.1 through 1.5, seeds 7, 8 and 9, and three repeats per combination. In 43 of 45 combinations, all three answers were byte-identical. In one of the other two combinations the engine restarted between repeats. In the other, the first long answer after startup differed from the next two. [Sampling study and generated images](https://tirex999.github.io/DACAN/temperature/pelikan-zerno/)
+
+- In the browser, use **Settings → Temperature** and **Seed**. Clearing the seed requests a fresh random start. **Reset** restores 0.9 and 7. **Use for other apps too** applies these values to API clients immediately. A request can override them.
+- Both `/v1/chat/completions` and `/v1/messages` accept `temperature` and `seed` in the request. For example, an OpenAI-compatible client can call the first endpoint as follows.
 
 ```sh
 curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d '{
@@ -120,21 +143,52 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/jso
   "temperature": 0.9, "seed": 7}'
 ```
 
-**Languages.** Setup normally filters the CJK token list when using a Russian or Western-language draft vocabulary. It leaves the filter off for the CJK choice. Set `"DACAN_BAN_TOKENS": ""` in the model config’s `env` block and restart the model to disable this filter. The draft-vocabulary choices include Cyrillic, English and French.
+- To change defaults in `dacan-<model>.json`, edit the `sampling` block and restart the model. Earlier configs may retain temperature 0.6 and an unset seed. An explicit request has precedence over a UI default, which in turn has precedence over the config.
 
-**CPU threads.** The web UI’s CPU threads slider changes the engine pool. In a model config, `--pool-workers 31` means 31 workers plus the engine thread. Run `START-HERE.bat --calibrate` or `./setup.sh --calibrate` to measure the setting on your machine. In a two-socket 2 × 32-core test with two RTX 2080 Ti cards, NVFP4 + Q8 and 1,024 output tokens, 40–64 threads gave 73–88 tok/s across runs. At 96 and 128 threads the same setup measured 31 and 25 tok/s. [Engine options](docs/DETAILS.md)
+```json
+"sampling": {"temperature": 0.9, "top_p": 0.95, "top_k": 20, "seed": 7}
+```
+
+The installer normally enables the CJK token filter for a Cyrillic or Western-language draft vocabulary. The list in `data/ban_cjk.bin` covers 66,541 of 248,320 tokens. Selecting a CJK draft vocabulary leaves the filter off. To allow CJK text in an existing config, set `"DACAN_BAN_TOKENS": ""` in its `env` block and restart the model. The default draft vocabulary is Cyrillic. `--draft-vocab en` selects English and `--draft-vocab fr` selects French.
+
+### CPU threads
+
+Setup uses physical cores for the pool on conventional CPUs. Above 48 physical cores, it caps the default at 48 threads including the engine loop (47 workers). In a 2 × 32-core test with two RTX 2080 Ti cards, NVFP4 + Q8 and 1,024 output tokens, 40–64 threads gave 73–88 tok/s across runs. Repeats at the same setting varied by up to 14 tok/s. Using 96 or 128 threads, including the second hardware thread on each core, gave 31 or 25 tok/s. A pool of 48 left 16 physical cores available on that machine.
+
+The **CPU threads** slider shows the threads available to the process, including container and CPU-set limits. Changing it restarts the model. To set it in `dacan-<model>.json`, add `"--pool-workers", "31"` to the `args` list for a 32-thread pool, then restart. Removing that override returns worker selection to the engine. `START-HERE.bat --calibrate` or `./setup.sh --calibrate` measures the setting on your machine and saves it. Setup accounts for hybrid performance/efficiency cores and suggests trying one socket on a dual-socket system. [Engine options](docs/DETAILS.md)
+
+### Concurrent users and conversation caching
 
 **Several users.** The web chat’s **Users** control sets the number of concurrent slots (1–4). Each slot uses memory that would otherwise hold experts. In the 8 November 2026 build 6 test, two Xeon 8358 CPUs and two RTX 2080 Ti 22 GB GPUs generated an aggregate 90.9 and 96.2 tok/s across four clients sending short Russian prompts with 512 output tokens each (about 23–25 tok/s per client). The configured context limit was 1M. [Workload, settings and two runs](docs/MULTIUSER_BUILD6.md) · [Batching](docs/BATCHING.md)
 
-**Model settings.** `prefill_chunk` controls the prompt chunk size, `kv_resident` controls how many KV cells remain in VRAM, and `ple_io` controls how the n-gram table is read (`direct`, `mmap` or `ram`). Parked conversations consume host RAM. Set `conversation_cache_mib` to cap their memory or zero to turn parking off. `--conversation-cache-expire-min` controls expiry, with 120 minutes in the v0.43.3 SM75 profile. A rising `skipped_parks` count indicates that the engine could not keep a snapshot within its memory constraints. [Release details](https://github.com/tirex999/DACAN/releases/tag/v0.43.3) · [Engine options](docs/DETAILS.md)
+The header’s **Users** switch corresponds to `slots` in **Model settings** and `--batch N` in the engine. Changing the number of slots waits for the active request, then restarts the model, clearing the waiting queue. In the two-card NVFP4 + Q8 four-slot test, four requests ran concurrently with `queued=0`. The expert cache had about 16 GB at four slots versus 26 GB at one slot. Use one slot for the single-user profile.
 
-## Other measured hardware and builds
+| Setting | Meaning |
+|---|---|
+| `conversation_cache_mib` / `--conversation-cache-mib` | Host memory budget for parked conversations. Set zero to disable parking. |
+| `prefill_chunk` / `--prefill` | Prompt chunk size. A small second-card cache can reduce the effective chunk from 16,384 to 8,192. In the recorded setup, dropping below 4,096 roughly halved prompt reading speed. |
+| `ple_io` / `--ple-io direct\|mmap\|ram` | How the n-gram table is read. `ram` pins the table in host memory (about 50 GB for this model). The `mmap` profile read 3–4 GB/s from disk on long prompts. |
+| `kv_resident` / `--kv-resident` | Number of KV cells per layer kept in VRAM. Lowering it from 32,768 to 20,480 in the measured profile raised expert cache hits from 50% to 78% and reduced PCIe expert transfers from 14% to 6%. |
 
-**Two RTX 2080 Ti 22 GB and two 32-core Ice Lake-SP engineering samples.** The 13 October 2026 Swift 1.5 NVFP4 + Q8 test used build 4, a two-card layer split, vision and a 524,288-token context. A Windows VM was also active. Fresh-input prefill reached 629–646 tok/s at 3,111 tokens, 1,016–1,025 at 11,156, 1,429–1,436 at 22,232, and 1,560 at 39,056. A live conversation with 289,985 new tokens reached 1,398 tok/s.
+The engine evicts the least recently used parked conversations to make room for a new snapshot. The monitor increments `skipped_parks` when eviction cannot free enough RAM. `--conversation-cache-min-free-mib` sets a floor for available system RAM (16,384 MiB in the example configuration). The example reserves 20,480 MiB with `--conversation-cache-reserve-mib`. The minute-by-minute guard can also evict entries when host free RAM falls below the floor. Set the cache budget below the host’s available memory to leave room for the OS and avoid swapping.
 
-For three 1,024-token, temperature-zero responses, decode reached 77.8–78.5 tok/s for code, 66.5–67.6 for Russian and 64.5–66.4 for English. In a separate 12 October test of **Swift Q8_0** on that hardware, forcing `--pcie-frac 0` gave 72.4, 58.6 and 54.9 tok/s respectively. Build 4 with automatic selection gave 59.3–65.6, 56.7–58.5 and 53.9–56.0. [Multi-GPU configuration](docs/MULTI_GPU.md)
+`--conversation-cache-expire-min` controls expiry. The v0.43.3 Linux SM75 profile uses 120 minutes. At each sweep the engine drops entries idle longer than the configured interval. Restoring a conversation removes its parked copy. Monitor log entries such as `conversation cache: expired N parked conversations` report expirations. The token-history prefix and, when available, the client’s `session_id` or `thread_id` identify a conversation. In v0.43.3 subagents can share their parent’s session ID without evicting its parked history. A client omitting the session ID uses token history alone. Refresh the web UI with **Ctrl+F5** after updating it. [Release notes](https://github.com/tirex999/DACAN/releases/tag/v0.43.3) · [Engine options](docs/DETAILS.md)
 
-**CMP 170HX 64 GB.** On 25 October 2026 a contributor's unlocked GA100 card ran Swift 1.5 NVFP4 + Q8 with two Xeon E5-2686 v4 CPUs, PCIe 2.0 ×4, int8 KV and 524K context. The same prompt generated 400 tokens at temperature zero. Its 250 W power limit gave 77 tok/s with 1.9 s to the first token. At 300 W it gave 89 tok/s and 0.1 s. That particular card supported `sudo nvidia-smi -pl 300` and `sudo nvidia-smi -pm 1`. In a separate run with the clock locked, decode fell to 81 tok/s and the first token took 9 s. Use `sudo nvidia-smi -rgc` to restore automatic clocks.
+## Archive of earlier builds and hardware measurements
+
+The 19 November 2026 SM75 package retained completed prompt work after interruption. A retry with 71,461 input tokens reused 71,454 and read seven new tokens. The 18 November release includes measurements of the previous SM75 engine. [19 November cache measurements](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-sm75.20261119) · [18 November release](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-sm75.20261118)
+
+### Swift on two Ice Lake CPUs and two GPUs
+
+**Two RTX 2080 Ti 22 GB and two 32-core Ice Lake-SP engineering samples.** The 13 October 2026 Swift 1.5 NVFP4 + Q8 test used build 4, a two-card layer split, vision and a 524,288-token context (`--max-context 524288`). A Windows VM was also active. Fresh-input prefill reached 629–646 tok/s at 3,111 tokens, 1,016–1,025 at 11,156, 1,429–1,436 at 22,232, and 1,560 at 39,056. A live conversation with 289,985 new tokens reached 1,398 tok/s.
+
+For three 1,024-token, temperature-zero responses, decode reached 77.8–78.5 tok/s for code, 66.5–67.6 for Russian and 64.5–66.4 for English. In a separate 12 October test of **Swift Q8_0** on that hardware, forcing `--pcie-frac 0` gave 72.4, 58.6 and 54.9 tok/s respectively. Build 4 with automatic selection gave 59.3/65.6, 56.7/58.5 and 53.9/56.0 for the first/second requests. Using `--peer-device 1` gave 21.3, 20.8 and 19.6 tok/s for the same code, Russian and English prompts. A separate default two-card split generated 25,132 code tokens at 26.3 tok/s with temperature 0.6. The other quants used default settings.
+
+Build 4 introduced automatic PCIe allocation on 12 October for Linux and 13 October for Windows. To reproduce the older manual configuration, add `"--pcie-frac", "0"` to the model config’s `args` and restart the model. Today’s standard update scripts install the pinned **build 6**. During the 13 October NVFP4 test, assigning the container 72 or 128 logical CPU threads gave the same decode rates. The web **Monitor** tab reports progress while reading a prompt, for example `Reading prompt · 58% · 1,448 tok/s`. [Multi-GPU configuration](docs/MULTI_GPU.md)
+
+### CMP 170HX 64 GB
+
+On 25 October 2026 a contributor's unlocked GA100 card ran Swift 1.5 NVFP4 + Q8 with two Xeon E5-2686 v4 CPUs, PCIe 2.0 ×4, int8 KV and 524K context. The same prompt generated 400 tokens at temperature zero. Its 250 W power limit gave 77 tok/s with 1.9 s to the first token. At 300 W it gave 89 tok/s and 0.1 s. That particular card supported `sudo nvidia-smi -pl 300` and `sudo nvidia-smi -pm 1`. In a separate run with the clock locked, decode fell to 81 tok/s and the first token took 9 s. The change from 250 W to 300 W raised decode by about 15% on this card, which throttled at 250 W. Its own clock ceiling was about 1,470 MHz. Use `sudo nvidia-smi -rgc` to restore automatic clocks. On that setup the power-limit and persistence commands went into a startup script to reapply them after reboot.
 
 ## Something went wrong
 
@@ -142,9 +196,24 @@ If an AVX2-only Xeon loads the model and then stops on its first request, check 
 
 ## Project, documentation and licenses
 
-DACAN started from Strata in September 2026 and has developed independently since then. The releases distribute DACAN’s compiled engine, with the installer and server under the MIT license. The engine and image encoder incorporate llama.cpp / ggml. The license retains the copyright of Niko1221 and the Strata contributors. The model cards describe the Qwen Community License 1.0, NVIDIA Open Model License and Swift Open License v1.0 as applicable to the weights. [DACAN license and attribution](LICENSE) · [Strata](https://github.com/Niko1221/Strata) · [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp)
+DACAN started from Strata in September 2026 and has developed independently since then. The releases distribute DACAN’s compiled engine, as binary packages. DACAN maintains the engine source privately and publishes the installer and server under the MIT license. The engine and image encoder incorporate llama.cpp / ggml. The license retains the copyright of Niko1221 and the Strata contributors. The model cards describe the Qwen Community License 1.0, NVIDIA Open Model License and Swift Open License v1.0 as applicable to the weights. [DACAN license and attribution](LICENSE) · [Strata](https://github.com/Niko1221/Strata) · [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp)
 
 Setup and operations guides cover the API, images, multiple GPUs, MCP integration and diagnostics. The release manifests above identify the binaries that the project publishes. [Installation](docs/INSTALL.md) · [Engine and API](docs/DETAILS.md) · [Two cards](docs/SECOND_GPU.md) · [MCP server](docs/MCP_SERVER.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Issue tracker](https://github.com/tirex999/DACAN/issues)
+
+## Download and verify release files
+
+Choose a package from a specific tag and use its release asset URL. The ZIP filename may be shared by several tags. For example, a manual build 6 installation can resume its Linux download and check the asset’s published SHA-256 as follows.
+
+```sh
+tag=v0.1.42-build6
+asset=dacan-linux-x64.zip
+base="https://github.com/tirex999/DACAN/releases/download/$tag"
+curl -fL -C - -O "$base/$asset"
+curl -fL -o SHA256SUMS.txt "$base/SHA256SUMS.txt"
+awk -v asset="$asset" '$1 == asset { print $2 "  " $1 }' SHA256SUMS.txt | sha256sum -c -
+```
+
+The build 6 checksum file lists the filename before the digest. The command above selects the chosen asset and puts its digest first for `sha256sum -c`. The SM75 v0.43.3 checksum file already lists the digest first. A semantic version sort can place `v0.1.42` ahead of the suffixed `v0.1.42-build6`. Use the tag from the relevant manifest to select the intended download. [Build 6 manifest](RELEASE.json) · [Linux SM75 manifest](RELEASE.sm75.json)
 
 ## Support the project
 
