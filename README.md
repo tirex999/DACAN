@@ -6,7 +6,7 @@ DACAN runs Qwen3.8-Flash-Next and compatible fine-tunes such as Swift 1.5 on con
 
 DACAN grows out of the Strata project and distributes its engine as a compiled executable. The installer and server use the MIT license. [Project history and credits](#project-documentation-and-licenses)
 
-On dual-socket **LGA4189 with two RTX 2080 Ti GPUs**, DACAN read **79,317 uncached tokens at 2,127.5 tok/s** on 29 November. Two separate 512-token Python responses decoded at **81.6 and 83.5 tok/s**. On **X99 with a Xeon E5-2698B v3** and two RTX 2080 Ti GPUs, a 127,973-token input reached **1,580.5 tok/s prefill** and a 256-token answer reached **48.5 tok/s decode**. Both systems ran original Qwen3.8-Flash-Next **NVFP4 + Q8**. [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 results](#x99-performance-with-original-qwen38-flash-next)
+On dual-socket **LGA4189 with two RTX 2080 Ti GPUs**, DACAN read **79,317 uncached tokens at 2,127.5 tok/s** on 29 November. Two separate 512-token Python responses decoded at **81.6 and 83.5 tok/s**. On the **DDR3-based X99 system** with an Intel Xeon E5-2698B v3 and two GeForce RTX 2080 Ti GPUs with 22 GiB each, DACAN read a 127,973-token input at **1,580.5 tok/s** and generated a 256-token answer at **48.5 tok/s**. Both systems ran original Qwen3.8-Flash-Next **NVFP4 + Q8**. [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 results](#x99-performance-with-original-qwen38-flash-next)
 
 > [!TIP]
 > **For agent workloads with multiple long conversations, we recommend 256 GB of system RAM.** One inference slot serves one request at a time. While an agent waits for a tool or its next turn, DACAN can park its conversation state in RAM. When the agent resumes, the engine restores the shared prefix and processes only new tokens. More RAM allows a larger cache budget and more conversations ready to resume. Capacity depends on history lengths, the configured budget and free memory. One slot can use many CPU threads.
@@ -55,7 +55,9 @@ On 27 November, eight of 128 requests read the whole prompt and 120 reused part 
 
 ## X99 performance with original Qwen3.8-Flash-Next
 
-The first four requests were measured on **29 November 2026 with DACAN 0.43.4**. The X99 machine used a Xeon E5-2698B v3 (Haswell, AVX2), two RTX 2080 Ti cards with 22 GiB of VRAM each and 24 engine CPU threads. The service had 121.1 GiB of system RAM available, a 1,048,576-token context window and int8 KV. The original model used NVFP4 routed experts and Q8_0 shared weights. One client submitted fresh synthetic English prompts to an already loaded model with an empty queue. All four answers returned the correct code from the first third of the prompt. The final two rows come from earlier logs on the same X99.
+The first four requests were measured on **29 November 2026 with DACAN 0.43.4**, a 1,048,576-token context window and int8 KV. The original model used NVFP4 routed experts and Q8_0 shared weights. One client submitted fresh synthetic English prompts to an already loaded model with an empty queue. All four answers returned the correct code from the first third of the prompt. The final two rows come from earlier logs on the same X99.
+
+The **X99 test rig has 128 GB of DDR3 RAM** and an Intel Xeon E5-2698B v3 (Haswell, AVX2). The container reported 121.1 GiB of system RAM, 16 CPU cores and 24 logical CPUs. The engine was configured for 24 CPU threads. The two NVIDIA GeForce RTX 2080 Ti GPUs had 22 GiB of VRAM each and were connected by NVLink.
 
 | Input tokens | Cached | Output tokens | Prefill, tok/s | Decode, tok/s |
 |---:|---:|---:|---:|---:|
