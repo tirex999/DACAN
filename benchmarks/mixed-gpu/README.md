@@ -2,7 +2,60 @@
 
 [Русский](README.ru.md)
 
-## Full expert placement across six GPUs
+## Five GPU and RAM profiles
+
+One DACAN Linux binary serves all five configurations. The rig has two Xeon E5-2680 v4 CPUs with AVX2 and 251.6 GiB of DDR4. The RTX 4090 has 48 GiB, the RTX 5080 has 24 GiB and each CMP 90HX has 10 GiB. The model uses NVFP4 experts, Q8_0 dense weights and an INT8 active KV cache.
+
+| GPU + RAM | Expert pairs in VRAM / 24,576 | Python thinking off, prefill / decode | Python default, prefill / decode | Document prefill / decode | Retrieval |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4090 | 14,995 | 1,519.2 / 124.8 | 760.8 / 149.8 | 2,503.2 / 100.5 | 7/7 |
+| RTX 5080 | 5,750 | 1,032.1 / 84.4 | 517.8 / 85.8 | 1,670.1 / 66.7 | 7/7 |
+| RTX 4090 + RTX 5080 | 22,742 | 2,950.8 / 234.5 | 1,481.9 / 170.8 | 5,703.3 / 118.7 | 7/7 |
+| RTX 4090 + RTX 5080 + 4 × CMP 90HX | 24,576 | 2,465.5 / 143.1 | 1,223.1 / 177.6 | 4,653.6 / 132.5 | 7/7 |
+| 4 × CMP 90HX | 8,336 | 206.0 / 88.3 | 103.4 / 96.7 | 507.1 / 62.1 | 7/7 |
+
+Rates are tokens per second with one client. Each row reports a Python check after tuning and one document run. Expert slots were counted after loading. Partial cache contents can change during a request. The first Python column uses the same request text with thinking disabled in the chat template, 10,060 input tokens and up to 128 output tokens. The client checks visible output and counters. The default Python request counts thinking tokens in the 128 API output tokens and the service may read the prompt again when it reaches its thinking budget. The default Python workload uses the same 10,096 input and 128 output tokens. The document workload uses 79,317 input and 384 output tokens. Every row has zero reused prefix tokens and returns the correct record key. The independent seven-record test uses 21,791 input tokens. With identical inputs the five profiles yielded 4 distinct visible-code SHA-256 hashes and 5 distinct document-answer hashes. All five profiles were also started through the normal service and checked with the Python request. The engine context window was 98,304 tokens throughout this series. After the requests the six-GPU process had 122.2 GiB of resident system memory. RSS includes resident file-backed model pages. Establishing a minimum RAM capacity requires a separate memory-capped run.
+
+During the four-CMP run, 135 PCIe readings per board showed 01:00.0 Gen1 ×8, 02:00.0 Gen1 ×8, 03:00.0 Gen1 ×16, 81:00.0 Gen1 ×8. The JSON includes the number of non-idle observations and peak observed utilization of each board.
+
+### Layers on RTX and CMP
+
+| GPU | PCI | Layers | QSA | GDN | Expert slots | Process, MiB | Board free, MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CMP 90HX | 03:00.0 | 0–2 | 0 | 3 | 1,536 | 7,064 | 2,673 |
+| RTX 5080 | 82:00.0 | 3–15 | 4 | 9 | 6,656 | 22,136 | 1,747 |
+| CMP 90HX | 01:00.0 | 16–16 | 0 | 1 | 512 | 4,146 | 5,591 |
+| CMP 90HX | 02:00.0 | 17–17 | 0 | 1 | 512 | 4,146 | 5,591 |
+| CMP 90HX | 81:00.0 | 18–18 | 0 | 1 | 512 | 4,146 | 5,591 |
+| RTX 4090 | 83:00.0 | 19–47 | 8 | 21 | 14,848 | 47,428 | 969 |
+
+Layer numbers start at zero. The RTX cards run all **12 full-attention QSA layers** and the output head. The four CMP boards run 6 of the 36 recurrent GDN layers. This is the maximum with one contiguous range per GPU and all full attention on RTX. Up to three consecutive GDN layers fit before the first RTX range and three between the RTX ranges. All experts for the 36 GDN layers alone need 47.47 GiB. The four CMPs together have 40 GiB before buffers. All 48 layers are evaluated for every token. All 24,576 layer–expert pairs reside in GPU memory. Board memory was captured from the live service after the document request. A separate trace on the same ledger recorded a sum of 24,576 minimum resident pairs across the six boards and 0 bytes of expert weight transfers during prefill. KV and activations are outside these counters.
+
+| First layer on each subsequent GPU | First GPU | Full attention on RTX | Output head | Prefill | Decode | Request wall time, s |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2, 16, 17, 18, 19 | CMP 90HX | 12/12 | RTX 4090 | 3,738.6 | 133.4 | 24.21 |
+| 28, 29, 30, 33, 36 (auto/fastest) | RTX 4090 | 10/12 | RTX 5080 | 4,815.7 | 127.1 | 19.61 |
+| 2, 32, 33, 34, 35 | CMP 90HX | 12/12 | RTX 5080 | 3,291.8 | 129.7 | 27.15 |
+| 3, 32, 33, 34, 35 | CMP 90HX | 12/12 | RTX 5080 | 3,178.3 | 117.0 | 28.35 |
+| 28, 29, 30, 33, 35 | RTX 4090 | 11/12 | RTX 5080 | 3,372.2 | 123.8 | 26.74 |
+| 29, 30, 31, 32, 35 (decode) | RTX 4090 | 11/12 | RTX 5080 | 3,380.4 | 135.0 | 26.41 |
+| 3, 16, 17, 18, 19 (active) | CMP 90HX | 12/12 | RTX 4090 | 4,653.6 | 132.5 | 20.06 |
+
+The `--spec 4` setting caps MTP at four tokens. With suffix lookup enabled the engine can verify a window of up to six tokens. The live engine reports `mtp_max=4` and `spec=6`.
+
+Swapping the RTX boards in the pipeline also changed their layer boundaries. The layout with the head on the 5080 reached 3,178.3 / 117.0 tok/s, and the layout with the head on the 4090 reached 4,653.6 / 132.5. Both kept all 12 QSA layers on RTX and six GDN layers on the four CMPs.
+
+In a separate CUDA-timed run on the RTX 4090 after the same prompt, QSA scoring, top-k and attention took 0.093 ms per layer per decode window. GDN convolution and recurrent update on the same card took 0.009 ms. These component averages span 366 windows. The primary throughput measurements ran with the timers disabled.
+
+Request wall time is measured at the client. An additional request to the normal service with its standard checkpoint writes reached **4,534.5 tok/s prefill and 130.6 tok/s decode** on the same 79,317 + 384 tokens.
+
+On the configured rig, `~/.local/bin/dacan-profile` accepts `4090`, `5080`, `pair`, `six` or `cmp4`. `dacan-profile --status` reports the process, devices, window and expert slots. `dacan-profile six --layout throughput` selects the six-card layout with the shortest measured full-request time in this series. `dacan-profile six --layout decode` selects the layout with the highest measured generation speed. The service repeat reached 134.8 tok/s for 384 output tokens. `dacan-profile six` puts all full attention back on RTX. Each profile loads the same engine binary and model.
+
+[Five profiles, individual runs, MTP thresholds, RAM and per-board readings](hardware-profiles.json)
+
+To repeat the measurements from the repository root, run `python3 benchmarks/mixed-gpu/reproduce.py --base-url http://127.0.0.1:18081 --output run-01`. The client creates a new output directory, saves answers, and verifies the input document SHA-256, token counts, zero prefix reuse and all seven records. [Python client](reproduce.py)
+
+## Earlier full-residency measurements
 
 The live DACAN service holds all **24,576 layer–expert pairs** of Qwen3.8-Flash-Next in VRAM on two Xeon E5-2680 v4 CPUs with 251.6 GiB DDR4. The model has 48 layers with 512 NVFP4 experts each, Q8_0 dense weights, FP8/Q8 PLE and INT8 KV. The previous six-GPU placement held 23,527 pairs. The separate two-RTX profile held 23,119. Measurements were taken on November 29, 2026.
 
@@ -61,7 +114,7 @@ These three runs used the same binary, GPUs, weights and layer boundaries (27/3/
 
 ### Decode at long context
 
-The production six-GPU profile uses `--spec 4 --pipeline-windows 2 --spec-min-p 0.85`. On the 79,317-token document the first full-placement configuration accepted 198 of 559 draft tokens, versus 220 of 492 with the earlier partial placement. The confidence sweep then varied only the threshold at which MTP continues a draft on the same fixed GPU layout.
+The six-GPU profile at this stage used `--spec 4 --pipeline-windows 2 --spec-min-p 0.85`. On the 79,317-token document the first full-placement configuration accepted 198 of 559 draft tokens, versus 220 of 492 with the earlier partial placement. The confidence sweep then varied only the threshold at which MTP continues a draft on the same fixed GPU layout.
 
 | MTP threshold | Runs | Median decode, tok/s | Accepted/offered | Answer SHA-256 |
 | --- | --- | --- | --- | --- |

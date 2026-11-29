@@ -87,7 +87,7 @@ The four measured decodes above used two GPUs and had 256–320 output tokens. A
 
 With all six GPUs, the updated build raised prefill from 288.3 to 941.3 tok/s and decode from 57.3 to 138.6 tok/s on 8,192 input tokens and the same 192 output tokens. The production service uses the RTX pair.
 
-All 24,576 experts are resident across six GPUs on the mixed rig. After decode tuning, the normal cold 79,317 + 384-token request reached **4,674.0 tok/s prefill and 119.4 tok/s decode**. [Placement on a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX boards, with the two-RTX 2080 Ti reference](benchmarks/mixed-gpu/README.md)
+On the mixed rig we tested **five configurations** with a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX boards. The active profile places all 12 full-attention layers on RTX and all 24,576 expert pairs in VRAM. The normal service reached **4,534.5 tok/s prefill and 130.6 tok/s decode** on a cold 79,317 + 384-token request. [Five profiles, Python, seven-record retrieval and per-board results](benchmarks/mixed-gpu/README.md)
 
 ## Independent RTX 4090 benchmark
 
