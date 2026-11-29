@@ -382,3 +382,9 @@ These are opt-in settings on one rig, not defaults.
 
 With a layer split, `--batch N --batch-groups G --trim-stage-weights` decodes several conversations together and
 pipelines them through the cards: see [BATCHING.md](BATCHING.md).
+
+## TokenForge profiles on the mixed RTX/CMP host
+
+The tested operator presets for Qwen3.8-Flash-Next are in [tools/tokenforge_profiles](../tools/tokenforge_profiles). The manager supplies model paths, expert quantization and conversation-cache settings. The profile resolves physical devices at startup and applies the measured context, cache, pipeline and speculation options.
+
+Install the three profile files next to the engine in the TokenForge release directory. Its prepare hook calls `hwprofiles.prepare(release)`; the active profile key is read from `active-gpus`. Invoke `set-profile 4090|5080|pair|six|cmp4` to switch through the user service or `set-profile --status` to inspect the loaded process. The six-card default runs all full-attention layers and the output head on the RTX boards. The optional `six --layout throughput` uses the fastest measured layout for the complete ledger request. The `six --layout decode` option selects the highest measured generation rate.

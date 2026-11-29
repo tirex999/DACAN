@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Переключение испытанных профилей DACAN с проверкой фактического процесса."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import urllib.request
+
+from hwprofiles import MODES, inventory, render
+
+ROOT=Path(__file__).resolve().parent
+SERVICE='tokenforge-dacan.service'
+MARK=ROOT/'active-gpus'
+PRESETS=ROOT/'hardware-profiles.json'
+
+def write_mode(key):
+    tmp=MARK.with_name('active-gpus.next')
+    with open(tmp,'w',opener=lambda p,f:os.open(p,f,0o600)) as output:
+        output.write(key+'\n')
+    os.replace(tmp,MARK)
+
+def request(path):
+    with urllib.request.urlopen('http://127.0.0.1:18081'+path,timeout=4) as reply:
+        return json.load(reply)
+
+def process_for(config):
+    expected=[str(n) for n in config['gpu']]
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if (proc/'exe').resolve()!=ROOT/'dacan':
+                continue
+            fields=(proc/'environ').read_bytes().decode().split('\0')
+            env=dict(t.split('=',1) for t in fields if '=' in t)
+            if env.get('CUDA_VISIBLE_DEVICES','').split(',')!=expected:
+                continue
+            args=(proc/'cmdline').read_bytes().decode().split('\0')
+            valued=('--max-context','--spec','--spec-min-p','--pipeline-windows','--layer-split',
+                    '--split-device-count','--pcie-frac','--adapt-async','--conversation-cache-mib',
+                    '--conversation-cache-slots','--conversation-cache-reserve-mib','--kv-resident',
+                    '--vram-reserve-later-mib','--prefill')
+            def value(argv,flag):
+                return argv[argv.index(flag)+1] if flag in argv else None
+            if (all(value(args,k)==value(config['args'],k) for k in valued)
+                    and env.get('DACAN_SPLIT_FULL_RESIDENT','0')==config['env']['DACAN_SPLIT_FULL_RESIDENT']):
+                return int(proc.name)
+        except (OSError, ValueError, KeyError):
+            continue
+    return None
+
+def wait_config(config, timeout=390):
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        try:
+            if request('/health').get('loaded'):
+                pid=process_for(config)
+                if pid is not None:
+                    info=request('/metrics')['engine']
+                    return dict(pid=pid,gpu=config['gpu'],context=info['max_context'],expert_slots=info['expert_slots'])
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(2)
+    raise RuntimeError('Не дождался готовности выбранного набора GPU')
+
+def restart():
+    subprocess.run(['systemctl','--user','restart',SERVICE],check=True,timeout=230)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('profile',nargs='?',choices=['4090','5080','pair','six','cmp4','2','6'])
+    parser.add_argument('--list',action='store_true')
+    parser.add_argument('--status',action='store_true')
+    parser.add_argument('--layout',choices=['attention','throughput','decode'],help='Проверенная раскладка для шести карт')
+    opts=parser.parse_args()
+    presets=json.loads(PRESETS.read_text())
+    if opts.list:
+        print('4090  5080  pair  six  cmp4')
+        return
+    original=Path.home()/'.config/tokenforge-worker/dacan-manager.json'
+    manager=json.loads(original.read_text())
+    if manager.get('model_name')!='qwen3.8-flash-next-dacan-nvfp4-q8':
+        raise ValueError('Активная модель изменилась; этот набор профилей предназначен для Qwen3.8-Flash-Next')
+    with (ROOT/'.profile.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        old=MARK.read_text().strip()
+        cards=inventory()
+        if opts.status or opts.profile is None:
+            expected=render(manager,ROOT,presets[old],cards)
+            print(json.dumps(dict(mode=old,**wait_config(expected,10))))
+            return
+        key=MODES[opts.profile]
+        if opts.layout:
+            if key!='6':
+                raise ValueError('--layout применяется к профилю six')
+            key='6-'+opts.layout
+        expected=render(manager,ROOT,presets[key],cards)
+        if key==old and process_for(expected) and request('/health').get('loaded'):
+            print(json.dumps(dict(mode=key,**wait_config(expected,15))))
+            return
+        try:
+            write_mode(key)
+            restart()
+            state=wait_config(expected)
+            if presets[key].get('full') and state['expert_slots']!=24576:
+                raise RuntimeError('На этом стенде изменился полный набор экспертов в VRAM')
+        except BaseException:
+            write_mode(old)
+            restart()
+            wait_config(render(manager,ROOT,presets[old],cards))
+            raise
+        print(json.dumps(dict(mode=key,**state)))
+
+if __name__=='__main__':
+    main()
