@@ -40,106 +40,27 @@ int cpu_isa_cap() {
 }
 
 bool cpu_avx512_ok() {
-    static const bool ok = [] {
-        if (const char* f = std::getenv("DACAN_FORCE_AVX2"); f != nullptr && f[0] == '1') return false;
-        if (cpu_isa_cap() < 3) return false;
-        unsigned r[4] = {0, 0, 0, 0};
-        auto cpuid = [&](unsigned leaf, unsigned sub) {
-#if defined(_MSC_VER)
-            int x[4];
-            __cpuidex(x, (int) leaf, (int) sub);
-            for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-            __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
-#endif
-        };
-        cpuid(0, 0);
-        if (r[0] < 7) return false;
-        cpuid(1, 0);
-        if (!((r[2] >> 27) & 1u)) return false;             // OSXSAVE
-#if defined(_MSC_VER)
-        const unsigned long long xcr0 = _xgetbv(0);
-#else
-        unsigned lo = 0, hi = 0;
-        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-        const unsigned long long xcr0 = ((unsigned long long) hi << 32) | lo;
-#endif
-        if ((xcr0 & 0xE6) != 0xE6) return false;          // the OS saves the AVX-512 state
-        cpuid(7, 0);
-        const unsigned ebx = r[1], ecx = r[2];
-        return ((ebx >> 16) & 1u) && ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u) && ((ecx >> 11) & 1u) && ((ecx >> 1) & 1u);
-    }();
+    static const bool ok = nvfp4_avx512_ok() && cpu_features().avx512_vbmi;
     return ok;
 }
 
 bool cpu_avx512bw_ok() {
     static const bool ok = [] {
-        if (const char* f = std::getenv("DACAN_FORCE_AVX2"); f != nullptr && f[0] == '1') return false;
-        unsigned r[4] = {0, 0, 0, 0};
-        auto cpuid = [&](unsigned leaf, unsigned sub) {
-#if defined(_MSC_VER)
-            int x[4];
-            __cpuidex(x, (int) leaf, (int) sub);
-            for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-            __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
-#endif
-        };
-        cpuid(0, 0);
-        if (r[0] < 7) return false;
-        cpuid(1, 0);
-        if (!((r[2] >> 27) & 1u)) return false;             // OSXSAVE
-#if defined(_MSC_VER)
-        const unsigned long long xcr0 = _xgetbv(0);
-#else
-        unsigned lo = 0, hi = 0;
-        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-        const unsigned long long xcr0 = ((unsigned long long) hi << 32) | lo;
-#endif
-        if ((xcr0 & 0xE6) != 0xE6) return false;          // the OS saves the AVX-512 state
-        cpuid(7, 0);
-        const unsigned ebx = r[1];
-        return ((ebx >> 16) & 1u) && ((ebx >> 17) & 1u) && ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u);
+        const char* force = std::getenv("DACAN_FORCE_AVX2");
+        if (cpu_isa_cap() < 3 || (force && force[0] == '1')) return false;
+        const auto f = cpu_features();
+        return f.zmm_state && f.avx512f && f.avx512dq && f.avx512bw && f.avx512vl;
     }();
     return ok;
 }
 
-// DACAN: the NVFP4 expert kernel (nvfp4_avx512.cpp) asks here, in a file compiled without AVX-512 - that file is
-// built with /arch:AVX512 (MSVC) or -mavx512* (GCC), so a probe inside it could itself run AVX-512 code.
 bool nvfp4_avx512_ok() noexcept {
-    static const bool ok = [] {
-        if (!cpu_avx512bw_ok()) return false;               // F, DQ, BW, VL and the OS's AVX-512 state
-        unsigned r[4] = {0, 0, 0, 0};
-        auto cpuid = [&](unsigned leaf, unsigned sub) {
-#if defined(_MSC_VER)
-            int x[4];
-            __cpuidex(x, (int) leaf, (int) sub);
-            for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-            __cpuid_count(leaf, sub, r[0], r[1], r[2], r[3]);
-#endif
-        };
-        cpuid(1, 0);
-        if (!((r[2] >> 12) & 1u) || !((r[2] >> 29) & 1u)) return false;   // FMA, F16C
-        cpuid(7, 0);
-        return ((r[2] >> 11) & 1u) != 0;                    // AVX512-VNNI
-    }();
-    return ok;
+    static const auto f = cpu_features();
+    return cpu_avx512bw_ok() && f.avx2 && f.fma_f16c && f.avx512_vnni;
 }
 
 bool nvfp4_avx512_vbmi_ok() noexcept {
-    static const bool ok = [] {
-        if (!nvfp4_avx512_ok() || std::getenv("DACAN_NO_VBMI") != nullptr) return false;
-        unsigned r[4] = {0, 0, 0, 0};
-#if defined(_MSC_VER)
-        int x[4];
-        __cpuidex(x, 7, 0);
-        for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
-#else
-        __cpuid_count(7, 0, r[0], r[1], r[2], r[3]);
-#endif
-        return ((r[2] >> 1) & 1u) != 0;                     // AVX512-VBMI
-    }();
+    static const bool ok = nvfp4_avx512_ok() && cpu_features().avx512_vbmi && !std::getenv("DACAN_NO_VBMI");
     return ok;
 }
 
@@ -345,7 +266,8 @@ const char* CpuFeatures::reason() const {
     // Named individually: "AVX-512 not supported" sends a user looking for a new CPU when the machine may have
     // AVX-512F and be missing only VNNI, which is a much narrower and more explicable gap.
     static char buf[160];
-    std::snprintf(buf, sizeof buf, "missing %s%s%s%s%s", avx512f ? "" : "AVX512F ",
+    std::snprintf(buf, sizeof buf, "missing %s%s%s%s%s%s%s%s%s", avx2 ? "" : "AVX2 ",
+                  fma_f16c ? "" : "FMA/F16C ", zmm_state ? "" : "OS ZMM state ", avx512dq ? "" : "AVX512DQ ", avx512f ? "" : "AVX512F ",
                   avx512bw ? "" : "AVX512BW ", avx512vl ? "" : "AVX512VL ",
                   avx512_vnni ? "" : "AVX512-VNNI ", avx512_vbmi ? "" : "AVX512-VBMI");
     return buf;
@@ -353,19 +275,34 @@ const char* CpuFeatures::reason() const {
 
 CpuFeatures cpu_features() {
     CpuFeatures f;
-    int reg[4] = {0, 0, 0, 0};
+    unsigned reg[4] = {};
+    auto cpuid = [&](unsigned leaf) {
 #if defined(_MSC_VER)
-    __cpuid(reg, 0);
-    if (reg[0] < 7) return f;
-    __cpuidex(reg, 7, 0);
+        int x[4];
+        __cpuidex(x, (int) leaf, 0);
+        for (int i = 0; i < 4; ++i) reg[i] = static_cast<unsigned>(x[i]);
 #else
-    unsigned r[4] = {0, 0, 0, 0};
-    __cpuid_count(0, 0, r[0], r[1], r[2], r[3]);
-    if (r[0] < 7) return f;
-    __cpuid_count(7, 0, r[0], r[1], r[2], r[3]);
-    for (int i = 0; i < 4; ++i) reg[i] = (int) r[i];
+        __cpuid_count(leaf, 0, reg[0], reg[1], reg[2], reg[3]);
 #endif
-    const unsigned ebx = (unsigned) reg[1], ecx = (unsigned) reg[2];
+    };
+    cpuid(0);
+    if (reg[0] < 7) return f;
+    cpuid(1);
+    const unsigned leaf1 = reg[2];
+    f.fma_f16c = (leaf1 & (1u << 12)) && (leaf1 & (1u << 29));
+    if ((leaf1 & (1u << 27)) && (leaf1 & (1u << 28))) {
+#if defined(_MSC_VER)
+        const unsigned xcr0 = static_cast<unsigned>(_xgetbv(0));
+#else
+        unsigned xcr0, hi;
+        __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(hi) : "c"(0));
+#endif
+        f.zmm_state = (xcr0 & 0xe6) == 0xe6;
+    }
+    cpuid(7);
+    const unsigned ebx = reg[1], ecx = reg[2];
+    f.avx2 = (ebx >> 5) & 1u;
+    f.avx512dq = (ebx >> 17) & 1u;
     f.avx512f = (ebx >> 16) & 1u;
     f.avx512bw = (ebx >> 30) & 1u;
     f.avx512vl = (ebx >> 31) & 1u;
@@ -376,7 +313,11 @@ CpuFeatures cpu_features() {
 
 void cpu_require_expert_support() {
     const CpuFeatures f = cpu_features();
-    if (f.usable()) return;
+    if (cpu_avx512_ok()) return;
+    if (f.usable()) {
+        std::fprintf(stderr, "dacan: the selected ISA cap disables the AVX-512 expert kernel required by this pack.\n");
+        std::exit(1);
+    }
     std::fprintf(stderr,
                  "dacan: this CPU cannot run the expert kernel: %s.\n"
                  "        The engine needs AVX512-VNNI and AVX512-VBMI (Intel Ice Lake / AMD Zen 4 or newer).\n"

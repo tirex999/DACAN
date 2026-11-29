@@ -89,12 +89,16 @@ struct ExpertScratch {
 /// `/arch:AVX512` can emit AVX-512 anywhere in its translation unit, so a machine without them must be
 /// REFUSED rather than silently run.  `s2_expert_scalar` is the fallback and exists for tests.
 struct CpuFeatures {
+    bool avx2 = false;
+    bool fma_f16c = false;
+    bool zmm_state = false;
+    bool avx512dq = false;
     bool avx512f = false;
     bool avx512bw = false;
     bool avx512vl = false;
     bool avx512_vnni = false;
     bool avx512_vbmi = false;
-    bool usable() const { return avx512f && avx512bw && avx512vl && avx512_vnni && avx512_vbmi; }
+    bool usable() const { return avx2 && fma_f16c && zmm_state && avx512dq && avx512f && avx512bw && avx512vl && avx512_vnni && avx512_vbmi; }
     /// A one-line description of what is missing, or "ok".
     const char* reason() const;
 };

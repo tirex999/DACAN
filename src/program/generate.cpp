@@ -40,6 +40,7 @@
 #include "dacan/kernels/cpu/pool.hpp"
 #include "dacan/platform/aux_cpus.hpp"
 #include "dacan/kernels/cpu/expert_layout.hpp"
+#include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 #include "dacan/kernels/ngram.hpp"
 #include "dacan/kernels/iq_kernels.hpp"
 #include "dacan/kernels/s2_expert_grouped.hpp"
@@ -693,6 +694,7 @@ void usage() {
     std::fprintf(stderr,
                  "dacan generate --pack DIR --tokens \"1,2,3\" [options]\n"
                  "\n"
+                 "  --cpu-isa            report CPU features and native expert kernel selection, then exit\n"
                  "  --pack DIR           the pack directory (default pack/full)\n"
                  "  --tokens LIST        the prompt as comma-separated token IDS (required)\n"
                  "  --tokens-file PATH   pretokenized prompt, commas or whitespace (alternative to --tokens)\n"
@@ -1753,6 +1755,32 @@ int main(int argc, char** argv) {
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if ((argc == 2 && std::strcmp(argv[1], "--cpu-isa") == 0) ||
+        (argc == 3 && std::strcmp(argv[1], "generate") == 0 && std::strcmp(argv[2], "--cpu-isa") == 0)) {
+        using namespace dacan::kernels::cpu;
+        const auto hw = cpu_features();
+        const char* caps[] = {"sse", "avx", "avx2", "auto"};
+        const char* legacy = std::getenv("DACAN_FORCE_AVX2");
+        const int cap = cpu_isa_cap();
+        std::printf("hw_avx2=%d hw_fma_f16c=%d hw_avx512f=%d hw_avx512dq=%d hw_avx512bw=%d "
+                    "hw_avx512vl=%d hw_vnni=%d hw_vbmi=%d os_zmm=%d cap=%s avx2=%d\n",
+                    hw.avx2, hw.fma_f16c, hw.avx512f, hw.avx512dq, hw.avx512bw, hw.avx512vl,
+                    hw.avx512_vnni, hw.avx512_vbmi, hw.zmm_state,
+                    cap == 3 && legacy && legacy[0] == '1' ? "avx2" : caps[cap], cpu_avx2_ok());
+#if defined(DACAN_NATIVE_EXPERTS)
+        const char* nvfp4 = "ggml";
+        if (nvfp4_avx512_ok() && !std::getenv("DACAN_NO_NVFP4_512"))
+            nvfp4 = nvfp4_avx512_vbmi_ok() ? "avx512-vnni-vbmi" : "avx512-vnni";
+        const char* iq = "ggml";
+        if (cpu_avx512_ok() && !std::getenv("DACAN_NO_IQ512")) iq = "avx512";
+        else if (cpu_avx2_ok() && !std::getenv("DACAN_NO_IQ256")) iq = "avx2";
+        else if (!cpu_avx2_ok() && cpu_avx1_ok() && !std::getenv("DACAN_NO_IQ128")) iq = "avx";
+        std::printf("nvfp4=%s iq_multi=%s\n", nvfp4, iq);
+#else
+        std::printf("nvfp4=not-built iq_multi=not-built\n");
+#endif
+        return 0;
+    }
     // `dacan --version` / `-V` (also `dacan generate --version`): the version and nothing else, before any GPU is touched
     for (int i = 1; i < argc && i < 3; ++i) {
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-V") == 0) {
