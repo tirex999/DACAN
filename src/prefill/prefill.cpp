@@ -1,5 +1,8 @@
 // src/prefill/prefill.cpp - see include/dacan/prefill/prefill.hpp.
 #include "dacan/prefill/prefill.hpp"
+#include "dacan/program/split_rules.hpp"
+#include <charconv>
+#include <cstring>
 #include <atomic>
 #if defined(__cpp_lib_atomic_wait)
 #define DACAN_ATOMIC_WAIT 1   // #1488: std::atomic::wait / notify_all are a GCC 11 library feature; GCC 10 spins instead
@@ -2046,7 +2049,27 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     // layer split: a prompt of one chunk runs the stages one after the other, so the next stage's GPU idles while
     // this one reads; it streams and computes a share of this stage's experts then (set_stage_helper), in the
     // place of a --peer-device peer, and gives the stage back its own buffers when the run ends
-    const bool single_chunk = hand_in_ == nullptr ? n <= m.T : single_chunk_;
+    // Choose only at the entry stage. Downstream stages consume the exact span handed to them.
+    // Scratch geometry (m.T), expert residency and the model representation stay independent.
+    static const int64_t stage_row_limit = []() -> int64_t {
+        const char* v = std::getenv("DACAN_PREFILL_STAGE_ROWS");
+        if (v == nullptr || *v == '\0') return 0;
+        if (std::strcmp(v, "auto") == 0) return -1;
+        const char* end = v + std::strlen(v);
+        int64_t value = 0;
+        const auto parsed = std::from_chars(v, end, value);
+        return parsed.ec == std::errc{} && parsed.ptr == end && value > 0 ? value : 0;
+    }();
+    int64_t step = m.T;
+    if (stage_row_limit != 0 && next_ && hand_in_ == nullptr) {
+        int stages = 1;
+        for (auto* stage = next_; stage; stage = stage->next_) ++stages;
+        step = program::split_rules::pipeline_rows(n, m.T, stages, stage_row_limit, stream_all_min());
+        if (std::getenv("DACAN_TRACE"))
+            std::fprintf(stderr, "dacan trace: stage pipeline rows %lld, capacity %lld, stages %d\n",
+                         (long long) step, (long long) m.T, stages);
+    }
+    const bool single_chunk = hand_in_ == nullptr ? n <= step : single_chunk_;
     const bool helped = single_chunk && bind_stage_helper(n);
     if (helped) std::swap(m.pp, m.help_pp);
     struct HelpScope {
@@ -2082,8 +2105,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
                            m.region_bytes / ((uint64_t) (3 * dacan::kernels::NG_HC_DIM + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
-    auto ple_gather = [&m, &ss, tokens, n, prev0](int64_t c0, int buf, std::string& e) -> bool {
-        const int64_t T = std::min(m.T, n - c0);
+    auto ple_gather = [&m, &ss, tokens, n, prev0, step](int64_t c0, int buf, std::string& e) -> bool {
+        const int64_t T = std::min(step, n - c0);
         auto at = [&](int64_t i) { return i < 2 ? prev0[i] : (int32_t) tokens[i - 2]; };   // prev0, then the tokens
         int32_t pv[2] = {at(c0), at(c0 + 1)};
         for (int64_t t = 0; t < T; ++t) {
@@ -2099,10 +2122,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;
 
-    for (int64_t c0 = 0; c0 < n; c0 += m.T) {
+    for (int64_t c0 = 0; c0 < n; c0 += step) {
         if (should_stop && should_stop()) { err = "cancelled"; return false; }
         if (std::getenv("DACAN_TRACE")) { std::fprintf(stderr, "dacan trace: prompt chunk %lld of %lld\n", (long long) c0, (long long) n); std::fflush(stderr); }
-        const int64_t T = std::min(m.T, n - c0), p0 = pos0 + c0;
+        const int64_t T = std::min(step, n - c0), p0 = pos0 + c0;
         core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);   // #251
         ++stats_.chunks;
         pt.mark(kPfStart, cs);
@@ -2185,13 +2208,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 err = std::string("prefill: the PLE rows' upload failed: ") + cudaGetErrorString(cudaGetLastError());
                 return false;
             }
-            if (c0 + m.T < n) {
+            if (c0 + step < n) {
                 // the other buffer's upload (a chunk ago) is done before the SSD thread refills it
                 if (cudaEventSynchronize(m.ple_copied[ple_buf ^ 1]) != cudaSuccess) {
                     err = std::string("prefill: the PLE rows' upload failed: ") + cudaGetErrorString(cudaGetLastError());
                     return false;
                 }
-                ple_next = std::async(std::launch::async, [&ple_gather, &ple_next_err, c1 = c0 + m.T, b = ple_buf ^ 1] {
+                ple_next = std::async(std::launch::async, [&ple_gather, &ple_next_err, c1 = c0 + step, b = ple_buf ^ 1] {
                     dacan::aux_cpus::pin_current_thread();
                     return ple_gather(c1, b, ple_next_err);
                 });
@@ -4093,7 +4116,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             for (float v : h) { c += !std::isfinite(v); if (std::isfinite(v)) mx = std::max(mx, (double) std::fabs(v)); }
             std::fprintf(stderr, " %lld non-finite (max |x| %.3g)", (long long) c, mx);
         };
-        const int64_t last = (n - 1) % m.T;
+        const int64_t last = (n - 1) % step;
         std::fprintf(stderr, "dacan dbg: prompt end: last residual row");
         bad(m.R + last * D, D);
         if (ss.ple.ready()) { std::fprintf(stderr, "; PLE history"); bad(ss.ple.hist, (int64_t) dacan::kernels::NG_HIST * dacan::kernels::NG_HC_DIM); }

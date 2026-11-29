@@ -40,6 +40,16 @@ int main() {
     CHECK((partners == std::vector<int>{3}));
     select_partners(partners, rates, 1, true);
     CHECK(partners.empty());
+    CHECK(pipeline_rows(8192, 8192, 6, -1, 1024) == 1408);
+    CHECK(pipeline_rows(2048, 8192, 6, -1, 1024) == 1024);
+    CHECK(pipeline_rows(101, 8192, 6, -1, 1024) == 8192);
+    CHECK(pipeline_rows(32768, 2048, 6, -1, 1024) == 2048);
+    CHECK(pipeline_rows(8192, 8192, 1, 1024, 1024) == 8192);
+    CHECK(pipeline_rows(8192, 8192, 6, 0, 1024) == 8192);
+    CHECK(pipeline_rows(8192, 8192, 6, 2048, 1024) == 2048);
+    CHECK(refill_window_ms(3'000'000'000, 1'000'000'000, 2.0, 40) == 25.0);
+    CHECK(refill_window_ms(1'000'000, 2'000'000, 2.0, 40) == 0.0);
+    CHECK(refill_window_ms(1'000'000, 0, 0.0, 40) == 0.0);
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;
 }

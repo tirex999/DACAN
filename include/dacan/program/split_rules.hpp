@@ -29,6 +29,27 @@ inline void select_partners(std::vector<int>& devices, const std::vector<double>
         std::rotate(devices.begin(), devices.begin() + 1, devices.end());
 }
 
+/// Bound the rows in flight without changing any stage's scratch or resident expert budget.
+/// An automatic split keeps at least one streaming GEMM group per piece and avoids tiny tails.
+inline int64_t pipeline_rows(int64_t tokens, int64_t capacity, int stages, int64_t limit, int64_t group) {
+    if (stages < 2 || tokens <= 0 || capacity <= 0 || limit == 0) return capacity;
+    if (limit > 0) return std::min(capacity, limit);
+    group = std::max<int64_t>(1, group);
+    const int64_t pieces = std::min<int64_t>(stages, tokens / group);
+    if (pieces < 2) return capacity;
+    // Round to a tensor-core-friendly row multiple, keeping the large-prompt allocation cap.
+    const int64_t rows = (tokens - 1) / pieces + 1;
+    const int64_t rounded = rows <= capacity - 127 ? ((rows + 127) / 128) * 128 : capacity;
+    return std::min(capacity, rounded);
+}
+
+/// Cost of replacing resident bytes displaced by prompt scratch, in ms per verification window.
+/// One PCIe GB/s is one million bytes per ms. An unavailable link measurement supplies no estimate.
+inline double refill_window_ms(int64_t scratch_bytes, int64_t free_bytes, double gbps, double windows) {
+    if (gbps <= 0.0 || windows <= 0.0 || scratch_bytes <= free_bytes) return 0.0;
+    return static_cast<double>(scratch_bytes - std::max<int64_t>(0, free_bytes)) / (gbps * 1e6 * windows);
+}
+
 /// The restriction only makes sense when the model has the layers for it.
 inline bool restriction_possible(int64_t n_layers, int stages) {
     return stages >= 2 && n_layers >= kMinStageLayers * stages;

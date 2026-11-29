@@ -3807,18 +3807,24 @@ int main(int argc, char** argv) {
         }
         // The per-stage link, measured here (the stage-setup probes are skipped when --pcie-frac is given, and the
         // search needs the reading either way).
-        std::vector<double> link_scale((size_t) ns, 1.0);
+        std::vector<double> link_scale((size_t) ns, 1.0), link_gbps((size_t) ns, 0.0);
         for (int i = 0; i < ns; ++i) {
             const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
             const dacan::core::OnDevice on(dev);
             std::string bursts;
             const double bw = native_pack ? probe_pcie_h2d_gbps(&bursts) : -1.0;
+            link_gbps[i] = bw;
             // Never below 1.0: a link at or above the 20 GB/s reference keeps the fitted cost exactly (a x16
             // gen4/5 reads 26-28 and must not credit misses below the formula the sweep's K was fitted with).
             if (bw > 0.0) link_scale[(size_t) i] = std::clamp(20.0 / bw, 1.0, 64.0);
             std::fprintf(stderr, "dacan generate: layer split auto: CUDA%d link %.1f GB/s -> miss cost x%.2f\n",
                          dev, bw, link_scale[(size_t) i]);
         }
+        const auto [slowest_link, fastest_link] = std::minmax_element(link_gbps.begin(), link_gbps.end());
+        const char* link_policy = std::getenv("DACAN_SPLIT_LINK_RESIDENCY");
+        const bool link_residency = rates_complete && ns > 4 && o.prefill_auto && native_pack &&
+            *slowest_link > 0 && *fastest_link >= 3 * *slowest_link && !(link_policy && link_policy[0] == '0');
+        auto slow_link = [&](int i) { return link_gbps[i] * 3 <= *fastest_link; };
         const double miss_ms = std::getenv("DACAN_SPLIT_MISS_MS") ? std::atof(std::getenv("DACAN_SPLIT_MISS_MS")) : 190.0;
         // ---- THE COVERAGE CURVE: HOW MUCH ROUTED MASS A CACHE HOLDS, AND WHY IT IS NO LONGER A POWER LAW.
         //
@@ -4055,12 +4061,35 @@ int main(int argc, char** argv) {
         // #1428: 2 and 3 GPUs - every placement priced, kept (a few hundred) so the near-tie warning below can name the
         // best placement that is really a different one (not the neighbour one layer over)
         std::vector<std::pair<double, std::vector<int64_t>>> priced;
+        // In a wide mixed rig the decode profile can be fully resident yet prompt scratch
+        // can evict GiB from a slow PCIe link. Price one refill per 32 verification windows.
+        // The workspace estimate uses the actual model geometry, the 96-slot streaming ring
+        // and the same 1.5 GiB headroom as serve's independent-buffer check.
+        std::vector<int64_t> prompt_budget((size_t) g.n_layers, -1);
+        auto refill_price = [&](const std::vector<int64_t>& cuts) {
+            double price = 0.0;
+            for (int i = 0; i < ns; ++i) {
+                if (!slow_link(i)) continue;
+                const int64_t lb = i ? cuts[i-1] : 0;
+                const int64_t le = i+1 < ns ? cuts[i] : g.n_layers;
+                auto& budget = prompt_budget[(size_t) lb];
+                if (budget < 0) {
+                    constexpr int64_t rows = 4096;
+                    const auto slots = dacan::prefill::Prefill::ring_slots_for(rows);
+                    budget = (int64_t) chunk_bytes(lb, rows) + slots * (int64_t) lay.max_blob + (3ll << 29);
+                }
+                price += dacan::program::split_rules::refill_window_ms(
+                    budget, stage_left(i, lb, le) - used[i], link_gbps[i], 32.0);
+            }
+            return price;
+        };
         auto consider = [&]() {
             if (min_stage_layers > 1 && dacan::program::split_rules::smallest_stage(at, g.n_layers) < min_stage_layers)
                 return;
             double hm = 0;
             int64_t held = 0;
-            const double ms = predict(at, hm, held);
+            double ms = predict(at, hm, held);
+            if (link_residency) ms += refill_price(at);
             ++tried;
             if (ns <= 3) priced.emplace_back(ms, at);
             const double mx = stage_max(at);
@@ -4196,6 +4225,16 @@ int main(int argc, char** argv) {
                     }
                     at = best.empty() ? seed : best;
                 };
+                // When fast input/output cards surround slower peers, move both endpoints
+                // jointly. Moving only one cut cannot cross a chain of one-layer stages.
+                if (link_residency && !slow_link(0) && !slow_link(ns - 1)) {
+                    for (int64_t width = 1; width <= L / ns; ++width) {
+                        for (int64_t first = 2; first + (ns-2)*width < L; ++first) {
+                            for (int i = 0; i < ns-1; ++i) at[i] = first + i*width;
+                            consider();
+                        }
+                    }
+                }
                 sweep(0, ns - 2);
                 for (int pass = 0; pass < 2; ++pass) {
                     const auto previous = best;
@@ -4210,7 +4249,7 @@ int main(int argc, char** argv) {
         // prompt chunk of every card is clamped to what the smallest cache can lend.  When the pick has such a
         // stage, look again among placements that give every stage at least kMinStageLayers layers; keep the new
         // pick if there is one, and say so.  Recommend, never force: with none startable the first pick stays.
-        if (!asymmetric_compute && !best.empty() && dacan::program::split_rules::restriction_possible(g.n_layers, ns) &&
+        if (!asymmetric_compute && !link_residency && !best.empty() && dacan::program::split_rules::restriction_possible(g.n_layers, ns) &&
             dacan::program::split_rules::has_tiny_stage(best, g.n_layers)) {
             const std::vector<int64_t> first = best;
             const double first_ms = best_ms;
@@ -4271,6 +4310,14 @@ int main(int argc, char** argv) {
         if (!carve_ok) {   // `carve_bytes` reports through `err`; it is called from the search, which cannot return
             std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
+        }
+        if (link_residency) {
+            double mass = 0;
+            int64_t held = 0;
+            const double decode_ms = predict(best, mass, held);
+            std::fprintf(stderr, "dacan generate: mixed-link placement: %.1f ms/window estimated prompt refill cost\n",
+                         refill_price(best));
+            best_ms = decode_ms;
         }
         split_at = best;
         std::string ks;

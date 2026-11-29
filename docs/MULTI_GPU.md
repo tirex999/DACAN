@@ -200,6 +200,21 @@ model and context length. The device count sets a throughput/capacity tradeoff a
 remaining cards can serve other workloads. When a compute probe is unavailable the engine
 uses the configured order and the existing clock-based estimates.
 
+On measured NVIDIA splits with more than four stages, automatic prefill and native
+experts, the planner takes the host-to-device bandwidth of each stage into account.
+If the fastest link is at least three times faster than the slowest, it estimates
+the cost of reloading experts displaced by prompt buffers on the slower links.
+It tries several allocations between the input and output cards and checks each
+candidate against the existing startability checks. Set
+`DACAN_SPLIT_LINK_RESIDENCY=0` to compare against the earlier placement rule.
+
+`DACAN_PREFILL_STAGE_ROWS=auto` divides a prompt into smaller transfers so that
+successive GPU stages can process different parts concurrently. An integer sets
+an explicit row limit. Unset this variable or set it to zero for the default
+chunking. Run the same prompts when comparing these options: changing the matrix
+dimensions can affect the generated tokens. Model weights and KV cache formats
+are the same in both runs.
+
 When using conversation parking, `--conversation-cache-reserve-mib` reserves space
 inside `--conversation-cache-mib`. The default is one eighth of the configured
 budget, up to 20 GiB. An 8 GiB budget leaves 7 GiB for parked conversations.
