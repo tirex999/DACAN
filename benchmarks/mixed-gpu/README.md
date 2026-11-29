@@ -2,7 +2,84 @@
 
 [Русский](README.ru.md)
 
-## After the CMP compute update
+## Full expert placement across six GPUs
+
+The live DACAN service holds all **24,576 layer–expert pairs** of Qwen3.8-Flash-Next in VRAM on two Xeon E5-2680 v4 CPUs with 251.6 GiB DDR4. The model has 48 layers with 512 NVFP4 experts each, Q8_0 dense weights, FP8/Q8 PLE and INT8 KV. The previous six-GPU placement held 23,527 pairs. The separate two-RTX profile held 23,119. Measurements were taken on November 29, 2026.
+
+| GPU | PCI | Board VRAM, MiB | Experts before | Layers after | Experts after | Expert weights, GiB | DACAN process, MiB | Free, MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 4090 | 83:00.0 | 49,140 | 15,847 | 0–27 | 14,336 | 36.92 | 46,650 | 1,745 |
+| RTX 5080 | 82:00.0 | 24,463 | 5,632 | 36–47 | 6,144 | 15.82 | 22,678 | 1,203 |
+| CMP 90HX | 81:00.0 | 10,240 | 512 | 33–35 | 1,536 | 3.96 | 7,514 | 2,221 |
+| CMP 90HX | 03:00.0 | 10,240 | 512 | 28–28 | 512 | 1.32 | 4,610 | 5,125 |
+| CMP 90HX | 02:00.0 | 10,240 | 512 | 30–32 | 1,536 | 3.96 | 7,514 | 2,221 |
+| CMP 90HX | 01:00.0 | 10,240 | 512 | 29–29 | 512 | 1.32 | 4,610 | 5,125 |
+
+The before column uses the 32,768-token profile. The remaining columns are live readings for the accepted 98,304-token profile. Layer numbers are zero-based and inclusive. Expert weight sizes include device alignment. The process column also includes dense weights, buffers, model state and CUDA allocations. Free memory covers the entire board. The planner times each board at startup, so a later load may distribute the same layers differently across otherwise identical CMP boards. Before the update the RTX 4090 held **40.8 GiB of expert weights alone**. The engine reads available CUDA memory separately on each device.
+
+The previous planner estimated cache coverage from routing frequency. On the RTX 4090 temporary prefill buffers also displaced part of the expert cache. The updated planner searches for layer boundaries that leave room for every assigned expert and private prompt buffers on each card. The allocator now accounts for the per-expert difference between the file payload (2,764,816 bytes) and its aligned device footprint (2,765,056 bytes). For a manual 28-layer assignment this recovered the last two slots on the input GPU.
+
+### Expert transfers while reading the prompt
+
+| Prompt tokens | Previous prefill, tok/s | New prefill, tok/s | Expert H2D before, GiB | After, GiB |
+| --- | --- | --- | --- | --- |
+| 8,192 | 1,856.7 | 2,391.4 | 6.06 | 0.00 |
+| 16,384 | 2,698.0 | 2,881.4 | 12.12 | 0.00 |
+
+The native A/B used the same instrumented binary with the full-placement policy disabled and enabled. In the earlier profile all the measured expert payloads went to the RTX 4090. With full placement each board recorded zero expert payload bytes from host RAM on both prompts. This counter covers prefill after model loading. KV, activations, initial weight upload and cache refill after prefill have separate lifetimes. The 8,192-token input generated 192 tokens before and 33 after the change. The fixed-output API comparison below measures decoding at the same output length.
+
+### Python via the live API at a 32,768-token window
+
+| Profile | Prompt | Generated | Cached | Prefill, tok/s | Decode, tok/s |
+| --- | --- | --- | --- | --- | --- |
+| Previous | 10,096 | 128 | 0 | 1,740.9 | 153.2 |
+| New | 10,096 | 128 | 0 | 1,992.9 | 162.2 |
+
+The previous and installed binaries each served one client with a cold prefix and the same input bytes. On a separate 21,791-token document the live profile returned **7/7** exact name–code pairs. A follow-up reused 10,091 tokens.
+
+### Same document as the two RTX 2080 Ti reference
+
+| System and profile | Prompt tokens read | Generated tokens | Prefill, tok/s | Decode, tok/s | Wall time, s | Code on first line |
+| --- | --- | --- | --- | --- | --- | --- |
+| LGA4189, 2 × RTX 2080 Ti | 79,317 | 384 | 2,127.5 | 59.2 | 43.86 | Yes |
+| Six GPUs, previous placement | 79,317 | 384 | 4,461.8 | 105.7 | 21.53 | Yes |
+| Six GPUs, full-placement policy | 79,317 | 384 | 4,472.7 | 94.2 | 21.93 | Yes |
+
+The source text and chat template matched, with 79,317 fresh tokens, a 384-token output limit and temperature zero. The calibration marker appeared one third of the way through the document. A separate instance on the mixed rig used a 98,304-token window for this test, holding 23,296 pairs before and 24,576 after. There is one request per configuration. The two RTX 2080 Ti reference ran DACAN 0.43.3.
+
+### Use of the remaining GPU memory
+
+The 98,304-token context allocates active KV on the GPUs. All 24,576 experts stayed on the boards throughout the 79,317-token read. Across 22 prefill samples, the lowest observed free memory was 1,845 MiB on the RTX 4090 and 1,225 MiB on the RTX 5080. On the four CMP boards in PCI order the sampled minima were 5,129, 5,129, 2,233, 2,233 MiB. The GGUF file containing the PLE table is 50.67 GiB and is read from host RAM.
+
+| Chunk, tokens | Prefill on 8,192, tok/s | Prefill on 16,384, tok/s | Resident during prefill |
+| --- | --- | --- | --- |
+| 4,096 | 2,281.1 | 2,672.1 | 24,576 |
+| 8,192 | 1,873.7 | 2,833.8 | 24,576 |
+| 8,192 | 1,830.9 | 2,847.5 | 24,576 |
+
+These three runs used the same binary, GPUs, weights and layer boundaries (27/3/3/3/3/9 layers). Only the prefill chunk setting changed. Each run received the same fresh prompts, once per cell. With a 98,304-token window the live API measured 2,070.6 tok/s prefill and 163.4 tok/s decode on 10,096 + 128 tokens, with 7/7 document retrieval. The service now has a **98,304-token** working window.
+
+### Decode at long context
+
+The production six-GPU profile uses `--spec 4 --pipeline-windows 2 --spec-min-p 0.85`. On the 79,317-token document the first full-placement configuration accepted 198 of 559 draft tokens, versus 220 of 492 with the earlier partial placement. The confidence sweep then varied only the threshold at which MTP continues a draft on the same fixed GPU layout.
+
+| MTP threshold | Runs | Median decode, tok/s | Accepted/offered | Answer SHA-256 |
+| --- | --- | --- | --- | --- |
+| 0.00 | 2 | 103.5 | 207/529, 207/532 | match |
+| 0.30 | 1 | 110.9 | 203/459 | match |
+| 0.50 | 1 | 118.1 | 189/341 | match |
+| 0.70 | 2 | 123.7 | 169/252, 169/252 | match |
+
+| Live API | Median prefill, tok/s | Median decode, tok/s | Holdout decode, tok/s |
+| --- | --- | --- | --- |
+| Before | 4,699.0 | 104.0 | 108.8 |
+| After | 4,673.0 | 120.1 | 128.2 |
+
+The medians cover two cold requests per profile, each generating 384 tokens. The holdout changed the document text and the retrieval code. Every request returned the required code on the first line. The normal request with standard checkpoints reached **4,674.0 tok/s prefill and 119.4 tok/s decode**. In the first sweep the 0.7 threshold reduced proposed tokens from 529 to 252 with the same output SHA-256. The background worker was paused for these measurements. On the 10,096 + 128 Python request the live service measured 2,368.2 and 152.1 tok/s. The seven-record retrieval test again scored 7/7. The JSON includes individual timings and output hashes.
+
+[Per-board measurements, byte counts and SHA-256 hashes](expert-residency.json) · [Original two-RTX 2080 Ti control](../long-context/ice-lake-2026-11-29-controls.csv)
+
+## Earlier series after the CMP compute update
 
 The November 29, 2026 runs use two Xeon E5-2680 v4 processors, 251.6 GiB of registered DDR4, one RTX 4090 (48 GiB), one RTX 5080 (24 GiB), and four CMP 90HX cards (10 GiB each). All before and after measurements in this section were taken after the same reboot. The model uses NVFP4 experts, Q8_0 dense weights and FP8/Q8 PLE. The configured context was 32,768 tokens.
 
@@ -49,7 +126,7 @@ Document retrieval used an inventory with seven signed release records intersper
 
 The final RTX pair uses 2 verification window(s). On the same new engine, three cached follow-ups took a median of 1.75 s with one window and 1.75 s with two. Both settings recovered all seven document codes.
 
-On a separate 21,791-token document, the updated six-card profile recovered 7/7 exact name–code pairs and the RTX pair recovered 7/7. The final production service uses the RTX pair. Changing back to an earlier conversation restored 5361 tokens from RAM. The service passed the document check again after restart. The timings above are single runs per prompt and configuration.
+On a separate 21,791-token document, the updated six-card profile recovered 7/7 exact name–code pairs and the RTX pair recovered 7/7. At the end of that series the service used the RTX pair. Changing back to an earlier conversation restored 5361 tokens from RAM. The service passed the document check again after restart. The timings above are single runs per prompt and configuration.
 
 [All run records, token hashes and binary hashes](post-reboot.json)
 
