@@ -7323,7 +7323,7 @@ int main(int argc, char** argv) {
                     });
                 });
                 if (wide > chunk) {
-                    std::fprintf(stderr, "dacan serve: independent stage buffers raise prompt chunk from %lld to %lld rows\\n",
+                    std::fprintf(stderr, "dacan serve: independent stage buffers raise prompt chunk from %lld to %lld rows\n",
                                  (long long) chunk, (long long) wide);
                     chunk = wide;
                 }
