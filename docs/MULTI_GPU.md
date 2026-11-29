@@ -200,6 +200,11 @@ model and context length. The device count sets a throughput/capacity tradeoff a
 remaining cards can serve other workloads. When a compute probe is unavailable the engine
 uses the configured order and the existing clock-based estimates.
 
+When using conversation parking, `--conversation-cache-reserve-mib` reserves space
+inside `--conversation-cache-mib`. The default is one eighth of the configured
+budget, up to 20 GiB. An 8 GiB budget leaves 7 GiB for parked conversations.
+The separate host-memory floor still applies to each snapshot allocation.
+
 ## What each card holds
 
 - **every card**: a copy of the dense weights (~3.4 GB for the Coder), its own session state (the KV cache of the full

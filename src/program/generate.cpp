@@ -675,7 +675,7 @@ struct Options {
     /// --conversation-cache-reserve-mib: headroom kept free INSIDE the cache budget, so the oldest parked
     /// conversation is evicted ~this long before the budget ends instead of when it is already full
     /// (a full cache leaves the host no room and it starts swapping, which slows decoding down)
-    int64_t conversation_cache_reserve_mib = 20480;
+    int64_t conversation_cache_reserve_mib = -1;  // default to 1/8 of the budget, capped at 20 GiB
     /// --serve: park only conversations of at least this many tokens.  Every parked conversation costs one of
     /// conversation_cache_slots whatever its length, so without it a client that interleaves short side requests
     /// with one long conversation evicts the long one (oldest first).  0 = park every conversation.
@@ -2136,6 +2136,7 @@ int main(int argc, char** argv) {
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
         else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--conversation-cache-min-tokens" ||
+                 a == "--conversation-cache-reserve-mib" ||
                  a == "--conversation-cache-expire-min" ||
                  a == "--session-min-free-mib" || a == "--memory-limit-mib") {
             const std::string value = next(a.c_str());
@@ -2371,6 +2372,10 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (o.conversation_cache_reserve_mib < 0)
+        o.conversation_cache_reserve_mib = std::min<int64_t>(20480, o.conversation_cache_mib / 8);
+    if (o.conversation_cache_mib > 0 && o.conversation_cache_reserve_mib >= o.conversation_cache_mib)
+        std::fprintf(stderr, "dacan serve: the reserve fills the conversation cache budget; parking has no space\n");
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
         std::fprintf(stderr, "dacan serve: warning: conversation caching is disabled by %s\n",
                      o.prompt_cache == 0 ? "--prompt-cache 0" : "--conversation-cache-slots 0");
