@@ -205,7 +205,7 @@ experts, the planner takes the host-to-device bandwidth of each stage into accou
 If the fastest link is at least three times faster than the slowest, it estimates
 the cost of reloading experts displaced by prompt buffers on the slower links.
 It tries several allocations between the input and output cards and checks each
-candidate against the existing startability checks. Set
+candidate against the existing startability checks. A measured split across five or more\nstages can use spare VRAM for prompt buffers on individual cards when choosing a\nchunk size. Each such card retains 1.5 GiB of headroom. Set\n`DACAN_SPLIT_OWN_CHUNK=0` to compare the earlier all-loan sizing. Set
 `DACAN_SPLIT_LINK_RESIDENCY=0` to compare against the earlier placement rule.
 
 `DACAN_PREFILL_STAGE_ROWS=auto` divides a prompt into smaller transfers so that

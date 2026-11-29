@@ -7166,6 +7166,7 @@ int main(int argc, char** argv) {
             int32_t first_now = -1;        // where its buffers are laid out now
             int64_t lent_chunk = 0;
             std::vector<std::pair<int32_t, int32_t>> lent;
+            uint64_t free_bytes = 0;       // after expert caches and sessions, before prompt scratch
         };
         // bytes -> slots for one cache: exact when it knows its per-slot offsets (a native pack's blobs differ
         // per layer), otherwise max_blob each.
@@ -7280,7 +7281,7 @@ int main(int argc, char** argv) {
                 if (c == 0 && cap < dacan::prefill::Prefill::ring_default_slots()) c = probe(kRingMin);
                 return std::max(c, small);   // never a smaller chunk than 0.1.39's
             };
-            const int64_t chunk = scan(nullptr);
+            int64_t chunk = scan(nullptr);
             // #448: a small card in a layer split caps every stage's chunk (an RTX 3080's 512-slot cache held a
             // 32 GB card's split to 512 tokens: prompts 6.2x slower, decode the same).  Named when it bites, so the
             // regression is one log line: each stage that cannot fund the chunk CUDA0 alone would read in.
@@ -7295,10 +7296,42 @@ int main(int argc, char** argv) {
                     small >= chunk ? 0 : (int) ring_room(chunk, nullptr, dacan::prefill::Prefill::ring_cap_for(small)),
                     small);
             }
+            const char* own_setting = std::getenv("DACAN_SPLIT_OWN_BUFFERS");
+            const bool own_ok = pf_parts.size() > 1 && !(own_setting && own_setting[0] == '0');
+            if (own_ok) {
+                for (auto& p : pf_parts) {
+                    const dacan::core::OnDevice on(p.dev);
+                    size_t free = 0, total = 0;
+                    if (cudaMemGetInfo(&free, &total) == cudaSuccess) p.free_bytes = free;
+                    else (void) cudaGetLastError();
+                }
+            }
+            constexpr uint64_t own_headroom = 3ull << 29;
+            auto owns = [&](const PfPart& p, int64_t rows) {
+                if (p.free_bytes < own_headroom) return false;
+                const auto bytes = dacan::prefill::Prefill::bytes_needed(g, *p.ses, rows, srcp != nullptr);
+                return bytes <= p.free_bytes - own_headroom;
+            };
+            const char* own_chunk = std::getenv("DACAN_SPLIT_OWN_CHUNK");
+            if (own_ok && split_measured && pf_parts.size() > 4 && o.prefill_auto && chunk > 0 &&
+                !(own_chunk && own_chunk[0] == '0')) {
+                // The ring budget has been resolved. A stage keeping independent buffers
+                // consumes no loan, even when its resident cache holds only one layer.
+                const int64_t wide = biggest_chunk(auto_ceiling, [&](int64_t rows) {
+                    return std::all_of(pf_parts.begin(), pf_parts.end(), [&](const PfPart& p) {
+                        return owns(p, rows) || fits_one(p, rows, true);
+                    });
+                });
+                if (wide > chunk) {
+                    std::fprintf(stderr, "dacan serve: independent stage buffers raise prompt chunk from %lld to %lld rows\\n",
+                                 (long long) chunk, (long long) wide);
+                    chunk = wide;
+                }
+            }
             if (chunk > 0 && alone > chunk) {
                 for (size_t i = 1; i < pf_parts.size(); ++i) {
                     const PfPart& p = pf_parts[i];
-                    if (fits_one(p, alone, o.prefill_auto)) continue;
+                    if (fits_one(p, alone, o.prefill_auto) || owns(p, alone)) continue;
                     const int dev = p.dev < 0 ? 0 : p.dev;
                     cudaDeviceProp prop{};
                     if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) {
@@ -7342,20 +7375,13 @@ int main(int argc, char** argv) {
                 // Room = the buffers + 1.5 GiB (the verify windows, the draft head, hipBLAS/cuBLAS workspaces made
                 // after this).  Layer splits only - one GPU keeps its loan exactly as before.
                 // DACAN_SPLIT_OWN_BUFFERS=0: every stage borrows (0.1.30/0.1.31).
-                static const bool own_ok = [] {
-                    const char* v = std::getenv("DACAN_SPLIT_OWN_BUFFERS");
-                    return v == nullptr || v[0] != '0';
-                }();
-                if (pf_parts.size() > 1 && own_ok) {
+                if (own_ok) {
                     for (PfPart& p : pf_parts) {
-                        const dacan::core::OnDevice on(p.dev);
-                        size_t fb = 0, tb = 0;
-                        if (cudaMemGetInfo(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); continue; }
-                        const uint64_t need = dacan::prefill::Prefill::bytes_needed(g, *p.ses, chunk, srcp != nullptr);
-                        if ((uint64_t) fb >= need + (3ull << 29)) {
+                        if (owns(p, chunk)) {
+                            const auto need = dacan::prefill::Prefill::bytes_needed(g, *p.ses, chunk, srcp != nullptr);
                             std::fprintf(stderr, "dacan serve:   CUDA%d keeps its own prompt buffers (%.2f GiB of "
                                                  "%.2f GiB free): no loan\n", p.dev < 0 ? 0 : p.dev,
-                                         (double) need / 1073741824.0, (double) fb / 1073741824.0);
+                                         (double) need / 1073741824.0, (double) p.free_bytes / 1073741824.0);
                             p.first = -1;
                             p.first_now = -1;
                         }
