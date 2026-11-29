@@ -129,6 +129,10 @@ START-HERE.bat --from-dir D:\models\DACAN        (Linux: ./setup.sh --from-dir ~
 START-HERE.bat --dacan-nvfp4                      (download the files)
 ```
 
+Our NVFP4 + Q8 packs store routed experts in NVFP4 and the attention projections, output head and large
+embedding table in Q8_0. Unsloth's UD-Q4_K_XL for the same base model uses Q4_K, Q5_K, Q5_1 and Q8_0
+for its experts. [Tensor inventory, quality measurements and X99 results (in Russian)](docs/X99-NVFP4.ru.md)
+
 ## Update
 
 **`UPDATE.bat`** (Windows) or **`./update.sh`** (Linux): the newest files (`git pull` in a git clone; a copy unzipped
@@ -363,6 +367,10 @@ token going from 0.1 s to 9 s. If you have already locked it: `sudo nvidia-smi -
   in the same formats.
 - GSQ-RCO quants (2-3.5 bits) by [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) and
   [UkisAI](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) are installed by the installer.
+
+On X99 with a Xeon E5-2698B v3 and two RTX 2080 Ti GPUs, the original Qwen3.8-Flash-Next NVFP4 + Q8
+processed a fresh 127,973-token prompt at 1,580.5 tok/s and generated 256 tokens at 48.5 tok/s.
+[X99 measurements, including a 1,010,058-token request (in Russian)](docs/X99-NVFP4.ru.md#замеры-на-x99)
 
 The draft vocabulary (the words the engine guesses ahead) is chosen by the installer: Cyrillic by default for
 Russian-language chat; English and French are offered too.
