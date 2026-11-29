@@ -6,6 +6,13 @@ DACAN runs Qwen3.8-Flash-Next and compatible fine-tunes such as Swift 1.5 on con
 
 DACAN grows out of the Strata project and distributes its engine as a compiled executable. The installer and server use the MIT license. [Project history and credits](#project-documentation-and-licenses)
 
+On dual-socket **LGA4189 with two RTX 2080 Ti GPUs**, DACAN read **79,317 uncached tokens at 2,127.5 tok/s** on 29 November. Two separate 512-token Python responses decoded at **81.6 and 83.5 tok/s**. On **X99 with a Xeon E5-2698B v3** and two RTX 2080 Ti GPUs, a 127,973-token input reached **1,580.5 tok/s prefill** and a 256-token answer reached **48.5 tok/s decode**. Both systems ran original Qwen3.8-Flash-Next **NVFP4 + Q8**. [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 results](#x99-performance-with-original-qwen38-flash-next)
+
+> [!TIP]
+> **For agent workloads with multiple long conversations, we recommend 256 GB of system RAM.** One inference slot serves one request at a time. While an agent waits for a tool or its next turn, DACAN can park its conversation state in RAM. When the agent resumes, the engine restores the shared prefix and processes only new tokens. More RAM allows a larger cache budget and more conversations ready to resume. Capacity depends on history lengths, the configured budget and free memory. One slot can use many CPU threads.
+>
+> On the LGA4189 system on 29 November, DACAN restored **174,453 tokens in 267.5 ms**, then read 1,361 new tokens. Time to first output token was **4.365 s**. Another conversation restored **13,646 tokens in 40.5 ms**. At the time of observation, 15 parked conversations occupied **49.5 GiB** of a 90 GiB budget. [Phase counters for the two switches](benchmarks/long-context/ice-lake-conversation-cache.csv)
+
 ## Which build to use
 
 | Build | Status on 29 November 2026 |
@@ -25,17 +32,26 @@ DACAN_FORCE_ISA=avx2 ./dacan --cpu-isa
 
 ## LGA4189 and two RTX 2080 Ti GPUs
 
-On 27 November 2026, DACAN **0.43.3** (measured executable SHA-256 prefix `b287b2d8`) ran Qwen3.8-Flash-Next NVFP4 + Q8 on two 32-core Xeon Ice Lake-SP CPUs and two RTX 2080 Ti GPUs. The engine serviced one request at a time, with 48 CPU workers and speculative decoding. The sample contains 128 requests that generated 128 to 11,509 tokens each. Eight prompts were read in full. The other 120 reused part of their prompt. The measured executable and the public v0.43.3 download carry the same version number. The public executable’s SHA-256 starts with `f98eda5a`. [Public SM75 manifest](https://github.com/tirex999/DACAN/blob/6a15846848ab1298b648d7c8e8ad9d6c3b92d6d2/RELEASE.sm75.json)
+This system has two 32-core Xeon Ice Lake-SP CPUs and two RTX 2080 Ti GPUs. On 27 and 29 November it ran original Qwen3.8-Flash-Next NVFP4 + Q8 on DACAN **0.43.3**, executable SHA-256 prefix `b287b2d8`. The public 0.43.3 executable has prefix `f98eda5a`. On 29 November the engine reported a 1,048,576-token window, int8 KV, one slot and 47 CPU workers plus the main engine thread. [Public 0.43.3 manifest](https://github.com/tirex999/DACAN/blob/6a15846848ab1298b648d7c8e8ad9d6c3b92d6d2/RELEASE.sm75.json)
 
-The table shows three of the eight requests with zero cached prompt tokens. Prefill measures newly read input tokens per second. Decode measures generated tokens per second during the generation phase.
+| Date and workload | Input tokens | Cached | Output tokens | Prefill, tok/s | Decode, tok/s |
+|---|---:|---:|---:|---:|---:|
+| 29 November · document with one marker | 79,317 | 0 | 384 | **2,127.5** | **59.2** |
+| 29 November · seven-needle document | 462,000 | 0 | 152 | **1,735.2** | **59.1** |
+| 29 November · Python, first request | 452 | 0 | 512 | 255.1 | **81.6** |
+| 29 November · Python, second request | 452 | 0 | 512 | 174.2 | **83.5** |
+| 29 November · repeat of the 3 November Python task | 91 | 0 | 512 | 90.6 | 74.3 |
+| 27 November · production request | 79,317 | 0 | 651 | 1,706.3 | 67.0 |
+| 27 November · production request | 423,394 | 0 | 916 | 1,702.7 | 60.9 |
+| 27 November · production request | 471,018 | 0 | 3,685 | 1,628.9 | 49.7 |
 
-| Input tokens | Cached | Output tokens | Prefill, tok/s | Decode, tok/s |
-|---:|---:|---:|---:|---:|
-| 79,317 | 0 | 651 | 1,706.3 | 67.0 |
-| 423,394 | 0 | 916 | 1,702.7 | 60.9 |
-| 471,018 | 0 | 3,685 | 1,628.9 | 49.7 |
+**29 November controls.** One client submitted five requests in sequence, each to an idle slot. The 79,317-token document took **37.281 s** to read, and the answer correctly returned the marker from the first third. The 462,000-token document took **266.249 s** to read. The answer ended naturally and returned all seven identifiers with **5 of 7** codes matched correctly. An earlier CT200 build retrieved **7 of 7** from a different 461,866-token document on 5 October. All three November Python responses reached their 512-token cap. The runs measured decode throughput and did not include functional tests of the programs. [Five requests, first-token timings and prompt hashes](benchmarks/long-context/ice-lake-2026-11-29-controls.csv)
 
-Across all 128 requests, the engine generated **226,453 tokens in 3,745.062 seconds of decode (60.47 tok/s)**. Weighted decode rates by total prompt length, including cached tokens, were **67.69 tok/s** for up to 32,767 tokens (41 requests), **62.60** for 32,768–131,071 (44), **61.63** for 131,072–399,999 (3) and **54.00** for 400,000 or more (40). Each rate divides the group’s total generated tokens by its total decode time. [All 128 requests and native counters](benchmarks/long-context/ice-lake-2026-11-27.csv)
+**29 November production traffic.** For **492** completed requests starting between 11:46 and 14:59 Moscow time, server counters matched the native engine log. The engine processed **4,295,876 new input tokens** and generated **430,863 output tokens**, with weighted rates of **1,061.2 tok/s prefill** and **61.46 tok/s decode**. Of those requests, 487 reused part of their input. Each rate uses time spent in its own phase. [All 492 requests and cache counts](benchmarks/long-context/ice-lake-2026-11-29-traffic.csv)
+
+**Earlier controlled runs.** The engine read **79,395 new tokens at 1,971.9 tok/s** on 3 November and **79,401 at 2,022.8 tok/s** on 10 November. Both returned the correct marker. A Python task asking for an aiohttp downloader with retries and SQLite reached **84.1 and 84.4 tok/s** on 3 November. A separate 10 November run reached **98.5 tok/s**, generating 512 tokens in 5.1995 s of decode (**71.1 tok/s** over the whole HTTP request). These runs used earlier 0.1.42 executables. [Historical phase counters and executable hashes](benchmarks/long-context/ice-lake-november-reference.csv)
+
+On 27 November, eight of 128 requests read the whole prompt and 120 reused part of it. The sample generated **226,453 tokens in 3,745.062 s of decode (60.47 tok/s)**. Weighted decode by total input length was **67.69 tok/s** up to 32,767 tokens (41 requests), **62.60** for 32,768–131,071 (44), **61.63** for 131,072–399,999 (3) and **54.00** for 400,000 or more (40). In a separate 8 November build 6 test, two Xeon 8358 CPUs and two 22 GiB RTX 2080 Ti GPUs served four short Russian prompts with 512 output tokens per client. Two runs delivered **90.9 and 96.2 tok/s in aggregate** including request admission, about 23–25 tok/s per client. [27 November CSV](benchmarks/long-context/ice-lake-2026-11-27.csv) · [Four-client test](docs/MULTIUSER_BUILD6.md)
 
 ## X99 performance with original Qwen3.8-Flash-Next
 
