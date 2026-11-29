@@ -2392,6 +2392,8 @@ int main(int argc, char** argv) {
     std::vector<int> split_devs;
     bool split_auto = false, split_same = false;
     const bool split_measured = o.layer_split == "measured";
+    const char* full_env = std::getenv("DACAN_SPLIT_FULL_RESIDENT");
+    const bool prefer_full = full_env && std::strcmp(full_env, "1") == 0;
     bool rates_complete = false;
     std::vector<double> split_rates;
     if (o.split_device_count && (!split_measured || !o.split_device.empty())) {
@@ -4307,6 +4309,49 @@ int main(int argc, char** argv) {
                          ns, (long long) g.n_layers);
             return 2;
         }
+        // A dense prompt uses even very rarely routed experts. A decode profile can
+        // cover almost all routed mass while still moving GiB from RAM per chunk.
+        // Use the true byte size of every expert, including alignment, for this
+        // optional placement, then check the live cache map when sizing prompt buffers.
+        if (prefer_full && split_measured && rates_complete && native_pack && o.prefill_auto &&
+            (int64_t) profile.size() == g.n_layers * g.n_expert) {
+            std::vector<int64_t> expert_prefix((size_t) g.n_layers + 1, 0);
+            for (int64_t l = 0; l < g.n_layers; ++l)
+                expert_prefix[l+1] = expert_prefix[l] + g.n_expert * cost(l);
+            int64_t ceiling = std::min<int64_t>(8192, o.max_context);
+            if (o.prefill_auto_cap > 0) ceiling = std::min(ceiling, o.prefill_auto_cap);
+            bool found = false;
+            for (int64_t rows = ceiling; rows >= 512 && !found; rows /= 2) {
+                std::vector<int64_t> workspace(g.n_layers, -1);
+                auto fits = [&](int s, int64_t lb, int64_t le) {
+                    const int64_t need = expert_prefix[le] - expert_prefix[lb];
+                    if (need > cap[s]) return false;
+                    // A fully resident split normally uses the 96-slot ring. Honour
+                    // an explicit larger ring. The post-allocation check uses exact sizes.
+                    if (workspace[lb] < 0) {
+                        const int64_t ring = std::min<int64_t>(96, dacan::prefill::Prefill::ring_slots_for(rows));
+                        const char* v = std::getenv("DACAN_PREFILL_RING");
+                        const int64_t slots = v ? std::max<int64_t>(ring, std::atoi(v)) : ring;
+                        workspace[lb] = (int64_t) chunk_bytes(lb, rows) + slots * (int64_t) lay.max_blob;
+                    }
+                    const int64_t reserve_mib = s > 0 && o.vram_reserve_later_mib >= 0
+                        ? o.vram_reserve_later_mib : o.vram_reserve_mib;
+                    const int64_t guard = std::max<int64_t>(0, 1536 - reserve_mib) << 20;
+                    return need + workspace[lb] + guard <= stage_left(s, lb, le);
+                };
+                auto complete = dacan::program::split_rules::full_resident_cuts(g.n_layers, layer_ms, fits);
+                if (complete.empty()) continue;
+                double mass = 0;
+                int64_t held = 0;
+                const double ms = predict(complete, mass, held);
+                if (held != (int64_t) profile.size() || !can_start(parts_of(complete))) continue;
+                best = std::move(complete); best_ms = ms; best_mass = mass; best_held = held;
+                found = true;
+                std::fprintf(stderr, "dacan generate: full expert placement: %lld pairs, private buffers planned for %lld rows\n",
+                             (long long) held, (long long) rows);
+            }
+            if (!found) std::fprintf(stderr, "dacan generate: no complete expert placement with private prompt buffers fits; using measured split\n");
+        }
         if (!carve_ok) {   // `carve_bytes` reports through `err`; it is called from the search, which cannot return
             std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
             return 1;
@@ -5005,6 +5050,7 @@ int main(int argc, char** argv) {
     dacan::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     const bool auto_cache = o.expert_cache < 0;
+    uint64_t native_auto_budget = 0;
     bool reserve_adapted = false;   // #496: the auto sizing lowered the reserve so a small card's cache fits
     // --pipeline-windows: what it allocates on CUDA0 after the cache (see kPipeWindowMib)
     const int64_t pipe_first = o.pipeline_windows <= 0 ? 0
@@ -5120,6 +5166,8 @@ int main(int argc, char** argv) {
                 reserve_adapted = true;
             }
         }
+        const int64_t final_reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
+        native_auto_budget = (uint64_t) std::max<int64_t>(0, (int64_t) free_b - final_reserve);
         if (o.expert_cache == 0) {
             // what is short, and what makes room: the numbers a small card picks from
             const int64_t at_reserve = o.vram_reserve_given ? o.vram_reserve_mib
@@ -5197,7 +5245,10 @@ int main(int argc, char** argv) {
         size_t free_b = 0, total_b = 0;
         free_b = dacan::core::device_free_bytes(); (void) total_b;
         const auto& lay = dacan::kernels::cpu::expert_layout();
-        const uint64_t budget = (uint64_t) o.expert_cache * lay.max_blob;   // what the uniform sizing granted
+        // The sized arena rounds each payload up to 256 bytes. A profile-length cap times the
+        // unaligned blob size drops the last slots even when the device has ample free space.
+        const uint64_t budget = auto_cache && prefer_full ? native_auto_budget
+                                                         : (uint64_t) o.expert_cache * lay.max_blob;
         uint64_t used = 0;
         const size_t keep_free = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first;
         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
@@ -7326,6 +7377,20 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "dacan serve: independent stage buffers raise prompt chunk from %lld to %lld rows\n",
                                  (long long) chunk, (long long) wide);
                     chunk = wide;
+                }
+            }
+            if (prefer_full && o.prefill_auto && own_ok && !host_res.empty() &&
+                std::all_of(host_res.begin(), host_res.end(), [](int32_t slot) { return slot >= 0; })) {
+                // Keep a full cache full during prefill. Shrinking a prompt block
+                // can be less expensive than evicting and repopulating expert blobs.
+                const int64_t independent = biggest_chunk(auto_ceiling, [&](int64_t rows) {
+                    return std::all_of(pf_parts.begin(), pf_parts.end(),
+                                       [&](const PfPart& p) { return owns(p, rows); });
+                });
+                if (independent >= 512) {
+                    chunk = independent;
+                    std::fprintf(stderr, "dacan serve: all %zu expert pairs resident; %lld prompt rows without cache loans\n",
+                                 host_res.size(), (long long) chunk);
                 }
             }
             if (chunk > 0 && alone > chunk) {

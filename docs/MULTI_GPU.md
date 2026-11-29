@@ -215,6 +215,21 @@ chunking. Run the same prompts when comparing these options: changing the matrix
 dimensions can affect the generated tokens. Model weights and KV cache formats
 are the same in both runs.
 
+Set `DACAN_SPLIT_FULL_RESIDENT=1` with a full native expert profile and
+`--layer-split measured --prefill auto` to prioritize keeping every expert in VRAM.
+The planner uses each device's available bytes, aligned expert sizes and a budget for
+prompt buffers. It tests progressively smaller chunks and uses the existing measured
+split if no complete placement fits. The startup log distinguishes the planner's estimate
+from the final number of cache slots. Session length and other allocations affect how
+many experts fit. An explicit layer split still uses the final allocation check.
+
+`DACAN_TRACE_EXPERT_RESIDENCY=1` emits one record per stage and prompt chunk. It reports
+the layer interval (upper bound exclusive), resident pairs at entry and expert payload
+bytes copied from host memory by the prefill path. Peer-stage expert uploads have their
+own counter. Model loading, KV transfers and activation transfers have separate lifetimes
+and are outside these counters. Combine per-stage records for a full request and use
+the visible CUDA device order to identify the physical cards.
+
 When using conversation parking, `--conversation-cache-reserve-mib` reserves space
 inside `--conversation-cache-mib`. The default is one eighth of the configured
 budget, up to 20 GiB. An 8 GiB budget leaves 7 GiB for parked conversations.

@@ -50,6 +50,15 @@ int main() {
     CHECK(refill_window_ms(3'000'000'000, 1'000'000'000, 2.0, 40) == 25.0);
     CHECK(refill_window_ms(1'000'000, 2'000'000, 2.0, 40) == 0.0);
     CHECK(refill_window_ms(1'000'000, 0, 0.0, 40) == 0.0);
+    const auto ranges = [](int s, int64_t begin, int64_t end) {
+        const int64_t max_layers[] = {4, 2, 3};
+        return end - begin <= max_layers[s];
+    };
+    CHECK((full_resident_cuts(9, {1.0, 3.0, 1.5}, ranges) == std::vector<int64_t>{4, 6}));
+    CHECK(full_resident_cuts(10, {1.0, 3.0, 1.5}, ranges).empty());
+    CHECK((full_resident_cuts(8, {1.0, 1.0}, [](int, int64_t, int64_t) { return true; }) ==
+           std::vector<int64_t>{4}));
+    CHECK(full_resident_cuts(2, {1.0, 1.0}, ranges).empty());
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;
 }

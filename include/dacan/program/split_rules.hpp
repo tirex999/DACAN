@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace dacan::program::split_rules {
@@ -48,6 +49,44 @@ inline int64_t pipeline_rows(int64_t tokens, int64_t capacity, int stages, int64
 inline double refill_window_ms(int64_t scratch_bytes, int64_t free_bytes, double gbps, double windows) {
     if (gbps <= 0.0 || windows <= 0.0 || scratch_bytes <= free_bytes) return 0.0;
     return static_cast<double>(scratch_bytes - std::max<int64_t>(0, free_bytes)) / (gbps * 1e6 * windows);
+}
+
+/// Search contiguous layer ranges on the actual devices. Only a range for which
+/// all expert blobs and its prompt workspace fit may participate in this search.
+template<class Fits>
+std::vector<int64_t> full_resident_cuts(int64_t layers, const std::vector<double>& layer_ms, Fits fits) {
+    const int stages = static_cast<int>(layer_ms.size());
+    if (stages < 2 || layers < stages + 1) return {};
+    struct Path {
+        double total = std::numeric_limits<double>::infinity();
+        double slowest = std::numeric_limits<double>::infinity();
+        int64_t start = -1;
+    };
+    std::vector<std::vector<Path>> table(stages + 1, std::vector<Path>(layers + 1));
+    table[0][0] = {0.0, 0.0, 0};
+    for (int s = 0; s < stages; ++s) {
+        for (int64_t start = 0; start < layers; ++start) {
+            const auto& prefix = table[s][start];
+            if (prefix.start < 0) continue;
+            const int64_t last = layers - (stages - s - 1);
+            const int64_t first = s + 1 == stages ? layers : start + (s == 0 ? 2 : 1);
+            for (int64_t end = first; end <= last; ++end) {
+                if (!fits(s, start, end)) continue;
+                const double runtime = (end - start) * layer_ms[s];
+                const double total = prefix.total + runtime;
+                const double slowest = std::max(prefix.slowest, runtime);
+                auto& best = table[s+1][end];
+                constexpr double eps = 1e-8;
+                if (total < best.total - eps || (total <= best.total + eps && slowest < best.slowest))
+                    best = {total, slowest, start};
+            }
+        }
+    }
+    if (table[stages][layers].start < 0) return {};
+    std::vector<int64_t> cuts(stages - 1);
+    int64_t end = layers;
+    for (int s = stages; s > 1; --s) cuts[s-2] = end = table[s][end].start;
+    return cuts;
 }
 
 /// The restriction only makes sense when the model has the layers for it.

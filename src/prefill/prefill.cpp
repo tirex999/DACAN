@@ -2017,6 +2017,18 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     core::SessionState& ss = *m.ss;
     const auto t_start = Clock::now();
     const int64_t LB = stage_lb_, LE = stage_le_;
+    static const bool trace_experts = [] {
+        const char* setting = std::getenv("DACAN_TRACE_EXPERT_RESIDENCY");
+        return setting && std::strcmp(setting, "1") == 0;
+    }();
+    int64_t resident_on_entry = 0;
+    if (trace_experts && m.cache && m.host_res) {
+        const auto* begin = m.host_res + LB * g.n_expert;
+        const auto* end = m.host_res + LE * g.n_expert;
+        resident_on_entry = std::count_if(begin, end, [](int32_t slot) { return slot >= 0; });
+    }
+    uint64_t expert_h2d_bytes = 0, peer_expert_h2d_bytes = 0;
+    const auto streamed_before = stats_.experts_streamed;
     // The direct successor's future lives on the Prefill object. Intermediate
     // stages therefore do not drain the complete remaining GPU chain here.
     double host_sync_ms = 0, host_chunk_ms = 0, host_setup_ms = 0;   // DACAN_PREFILL_TIMING: the host's share
@@ -2287,6 +2299,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 if (P.plive[sl]) cudaStreamWaitEvent(P.s_cp, P.pused[sl], 0);
                 cudaMemcpyAsync(P.pstage[sl], en.blob, (size_t) dacan::kernels::cpu::expert_layout().blob_bytes(en.l),
                                 cudaMemcpyHostToDevice, P.s_cp);
+                peer_expert_h2d_bytes += (uint64_t) dacan::kernels::cpu::expert_layout().blob_bytes(en.l);
                 cudaEventRecord(P.pcopied[sl], P.s_cp);
                 P.plive[sl] = 1;
                 ++P.p_issued;
@@ -2375,6 +2388,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 m.stage_live[sl] = true;
                 stats_.ms_experts_host += ms_since(th);
                 ++stats_.experts_streamed;
+                expert_h2d_bytes += bytes;
                 ++issued;
             }
         };
@@ -2390,6 +2404,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         std::atomic<bool> a_stop{false};
         double iss_ms = 0;
         int64_t iss_streamed = 0, iss_dma = 0;
+        uint64_t issuer_bytes = 0;
         std::thread issuer;
         struct IssuerJoin {
             std::atomic<bool>* stop;
@@ -2423,6 +2438,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     m.stage_live[sl] = true;
                     iss_ms += ms_since(th);
                     ++iss_streamed;
+                    issuer_bytes += bytes;
                     a_issued.store(idx + 1, std::memory_order_release);
                 }
             });
@@ -3695,6 +3711,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             stage_of[j] = sl;
                             stats_.ms_experts_host += ms_since(th);
                             ++stats_.experts_streamed;
+                            expert_h2d_bytes += (uint64_t) lay.blob_bytes(l);
                             return true;
                         };
                         // In the streamed walk an MMQ group is gathered in ONE launch, after ONE wait on its last
@@ -4028,6 +4045,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             stats_.ms_experts_host += iss_ms;
             stats_.experts_streamed += iss_streamed;
             stats_.experts_dma += iss_dma;
+            expert_h2d_bytes += issuer_bytes;
         }
         stats_.tokens += T;
         core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
@@ -4141,6 +4159,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         std::fprintf(stderr, "dacan KV prefetch: %lld layer prefixes, single existing staging pool\n",
                      (long long) kv_prefetches);
     }
+    if (trace_experts)
+        std::fprintf(stderr, "dacan expert residency: dev=%d layers=%lld..%lld pos=%lld tokens=%lld resident=%lld total=%lld expert_h2d_blobs=%lld expert_h2d_bytes=%llu peer_expert_h2d_bytes=%llu\n",
+                     m.device, (long long) LB, (long long) LE, (long long) pos0, (long long) n,
+                     (long long) resident_on_entry, (long long) ((LE-LB)*g.n_expert),
+                     (long long) (stats_.experts_streamed-streamed_before),
+                     (unsigned long long) expert_h2d_bytes, (unsigned long long) peer_expert_h2d_bytes);
     stats_.ms_total += ms_since(t_start);
     if (pt.on) {
         pt.fold();
