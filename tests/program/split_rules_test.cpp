@@ -29,6 +29,17 @@ int main() {
     CHECK(restriction_possible(12, 4));
     CHECK(!restriction_possible(11, 4));
     CHECK(!restriction_possible(48, 1));
+    const std::vector<double> rates{150, 3, 130, 2, 2, 3};
+    std::vector<int> partners{1, 2, 3, 4, 5};
+    select_partners(partners, rates, 0, true);
+    CHECK((partners == std::vector<int>{1, 5, 3, 4, 2}));
+    select_partners(partners, rates, 2, true);
+    CHECK((partners == std::vector<int>{2}));
+    partners = {3, 1, 2};
+    select_partners(partners, {}, 2, false);
+    CHECK((partners == std::vector<int>{3}));
+    select_partners(partners, rates, 1, true);
+    CHECK(partners.empty());
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;
 }

@@ -6,12 +6,28 @@
 // only falls back to the unrestricted best when no such placement can start the prompt path.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
 namespace dacan::program::split_rules {
 
 constexpr int64_t kMinStageLayers = 3;
+
+/// CUDA0 owns the input. Choose its partners by measured throughput and put the
+/// fastest partner last, where the language-model head and draft model run.
+/// A zero limit keeps every device. Never rank a partial set of measurements.
+inline void select_partners(std::vector<int>& devices, const std::vector<double>& rates,
+                            int device_limit, bool measured) {
+    if (measured) {
+        std::stable_sort(devices.begin(), devices.end(),
+                         [&](int a, int b) { return rates[a] > rates[b]; });
+    }
+    if (device_limit > 0 && devices.size() > static_cast<std::size_t>(device_limit - 1))
+        devices.resize(static_cast<std::size_t>(device_limit - 1));
+    if (measured && devices.size() > 1)
+        std::rotate(devices.begin(), devices.begin() + 1, devices.end());
+}
 
 /// The restriction only makes sense when the model has the layers for it.
 inline bool restriction_possible(int64_t n_layers, int stages) {

@@ -98,6 +98,9 @@
 #endif
 
 #include <cuda_runtime.h>
+#if !defined(DACAN_USE_HIP) && !defined(DACAN_HIP_GFX906)
+#include <cublas_v2.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -128,6 +131,53 @@
 #include <vector>
 
 namespace {
+// Measure sustained tensor throughput before placing any weights or KV.
+double probe_split_tflops(int device) {
+#if defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)
+    (void)device;
+    return 0.0;
+#else
+    const dacan::core::OnDevice on(device);
+    constexpr int n = 1536, repetitions = 6;
+    constexpr size_t elements = size_t(n) * n;
+    cublasHandle_t handle = nullptr;
+    cudaEvent_t begin = nullptr, end = nullptr;
+    void *input = nullptr, *output = nullptr;
+    const float alpha = 1.0f, beta = 0.0f;
+    auto gemm = [&] {
+        return cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &alpha,
+                            input, CUDA_R_16F, n, input, CUDA_R_16F, n, &beta,
+                            output, CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+    };
+    double rate = 0.0;
+    if (cudaMalloc(&input, 2 * elements) == cudaSuccess && cudaMalloc(&output, 4 * elements) == cudaSuccess &&
+        cudaMemset(input, 0x38, 2 * elements) == cudaSuccess && cublasCreate(&handle) == CUBLAS_STATUS_SUCCESS &&
+        cudaEventCreate(&begin) == cudaSuccess && cudaEventCreate(&end) == cudaSuccess &&
+        gemm() == CUBLAS_STATUS_SUCCESS && gemm() == CUBLAS_STATUS_SUCCESS) {
+        std::array<float, 3> elapsed{};
+        bool ok = true;
+        for (float& ms : elapsed) {
+            ok = ok && cudaEventRecord(begin) == cudaSuccess;
+            for (int r = 0; ok && r < repetitions; ++r) ok = gemm() == CUBLAS_STATUS_SUCCESS;
+            ok = ok && cudaEventRecord(end) == cudaSuccess && cudaEventSynchronize(end) == cudaSuccess &&
+                 cudaEventElapsedTime(&ms, begin, end) == cudaSuccess && ms > 0.0f && std::isfinite(ms);
+            if (!ok) break;
+        }
+        if (ok) {
+            std::sort(elapsed.begin(), elapsed.end());
+            rate = (2.0 * n * n * n * repetitions) / (elapsed[1] * 1e9);
+        }
+    }
+    if (end) cudaEventDestroy(end);
+    if (begin) cudaEventDestroy(begin);
+    if (handle) cublasDestroy(handle);
+    if (output) cudaFree(output);
+    if (input) cudaFree(input);
+    (void)cudaGetLastError();
+    return rate;
+#endif
+}
+
 // Windows' WDDM driver model: native Windows, or WSL2 (its GPU goes through /dev/dxg to the Windows driver).  There,
 // pinning a large arena into two CUDA contexts leaves WDDM refusing every later allocation (the 5080 + 3090 rig);
 // a Linux driver has no such limit (#253: the 8 GiB cap cost a 4090 + 3060 split 3x of its prompt speed).
@@ -602,6 +652,7 @@ struct Options {
     /// --serve, multi-GPU layer split: "K" or "K1,K2,.." (the first layer of each later stage) or "auto" (placed
     /// from each GPU's free VRAM); empty = one GPU
     std::string layer_split;
+    int split_device_count = 0;
     /// the later stages' devices "D1,D2,.." (default: the next visible GPUs; "0" with one K: both stages on this
     /// GPU, sharing everything - the bit-exact A/B of the hand-off)
     std::string split_device;
@@ -804,6 +855,8 @@ void usage() {
                  "  --pipeline-windows N --serve with a layer split on two GPUs (opt-in): one conversation's verify windows\n"
                  "                       with the GPUs overlapped - 1 = the prompt's short reads, 2 = decode as well\n"
                  "                       (stage 0 runs the next window while stage 1 verifies this one); docs/MULTI_GPU.md\n"
+                 "  --layer-split measured  time each GPU's matrix multiply before choosing devices and layer ranges\n"
+                 "  --split-device-count N  measured split: use up to N GPUs, including the input device (CUDA0)\n"
                  "  --trim-stage-weights an explicit --layer-split: each GPU loads only its own layers' dense weights\n"
                  "  --prompt-cache-every N  --serve: also checkpoint every N fresh prompt tokens (default 16384, 0 = off)\n"
                  "  --prompt-cache-tail  --serve, single GPU: one extra checkpoint near the prompt's end, at an existing\n"
@@ -2064,6 +2117,16 @@ int main(int argc, char** argv) {
         else if (a == "--stop-eos") o.stop_eos = true;
         else if (a == "--spec-split") o.spec_split = true;
         else if (a == "--layer-split") o.layer_split = next("--layer-split");
+        else if (a == "--split-device-count") {
+            const std::string value = next("--split-device-count");
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, o.split_device_count);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || o.split_device_count < 1 ||
+                o.split_device_count > SplitDrive::kMax) {
+                std::fprintf(stderr, "dacan: --split-device-count requires 1..%d\n", SplitDrive::kMax);
+                return 2;
+            }
+        }
         else if (a == "--split-device") o.split_device = next("--split-device");
         else if (a == "--split-skip-if-fits") o.split_skip_if_fits = true;
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
@@ -2323,6 +2386,13 @@ int main(int argc, char** argv) {
     std::vector<int64_t> split_at;
     std::vector<int> split_devs;
     bool split_auto = false, split_same = false;
+    const bool split_measured = o.layer_split == "measured";
+    bool rates_complete = false;
+    std::vector<double> split_rates;
+    if (o.split_device_count && (!split_measured || !o.split_device.empty())) {
+        std::fprintf(stderr, "dacan: --split-device-count requires --layer-split measured with automatic device order\n");
+        return 2;
+    }
     if (!o.layer_split.empty()) {
         int n_dev = 1;
         if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) n_dev = 1;
@@ -2340,20 +2410,38 @@ int main(int argc, char** argv) {
             }
             return !out.empty();
         };
-        split_auto = o.layer_split == "auto";
+        split_auto = o.layer_split == "auto" || split_measured;
         bool ok = o.serve && (split_auto || ints(o.layer_split, split_at));
         if (ok && !o.split_device.empty()) ok = ints(o.split_device, split_devs);
         else if (ok)
             for (int d = 1; d < n_dev && (split_auto || split_devs.size() < split_at.size()); ++d) split_devs.push_back(d);
         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
+        if (ok && split_measured && !split_devs.empty()) {
+            split_rates.resize(n_dev);
+            auto measure = [&](int d) {
+                if (d < 0 || d >= n_dev) return false;
+                split_rates[d] = probe_split_tflops(d);
+                std::fprintf(stderr, "dacan generate: measured split: CUDA%d %.2f TFLOP/s\n", d, split_rates[d]);
+                return split_rates[d] > 0.0;
+            };
+            rates_complete = measure(0);
+            for (const int dev : split_devs) {
+                if (dev <= 0 || dev >= n_dev) { ok = false; break; }
+                if (!measure(dev)) rates_complete = false;
+            }
+            if (ok && !rates_complete)
+                std::fprintf(stderr, "dacan generate: incomplete GPU timings; keeping device order and clock estimates\n");
+            if (ok && o.split_device.empty())
+                dacan::program::split_rules::select_partners(split_devs, split_rates, o.split_device_count, rates_complete);
+        }
         if (split_same && o.conversation_cache_mib > 0 && o.conversation_cache_slots > 0 && o.prompt_cache > 0) {
             std::fprintf(stderr, "dacan serve: conversation parking does not support a layer split on one GPU "
                                  "(--split-device 0); disable parking with --conversation-cache-mib 0\n");
             return 2;
         }
         if (ok && split_auto && split_devs.empty()) {
-            std::fprintf(stderr, "dacan generate: --layer-split auto: one GPU visible, so no split\n");
+            std::fprintf(stderr, "dacan generate: one GPU selected, so no layer split\n");
             o.layer_split.clear();
             split_auto = false;
         } else if (ok) {
@@ -2365,7 +2453,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!ok) {
-            std::fprintf(stderr, "dacan generate: --layer-split K[,K2..]|auto needs --serve, rising K from 2, and one "
+            std::fprintf(stderr, "dacan generate: --layer-split K[,K2..]|auto|measured needs --serve, rising K from 2, and one "
                                  "distinct GPU per K in --split-device (1..%d; or 0 with one K: the same GPU). K is the "
                                  "FIRST LAYER of each later GPU, not a count of layers per card: \"24,36,42\" for 4 "
                                  "GPUs, not \"24,12,6,6\" (got \"%s\")\n", n_dev - 1, o.layer_split.c_str());
@@ -3673,6 +3761,10 @@ int main(int argc, char** argv) {
     if (multi_gpu && split_auto) {
         const auto& lay = dacan::kernels::cpu::expert_layout();
         const int ns = (int) stages.size() + 1;
+        if (g.n_layers < ns + 1) {
+            std::fprintf(stderr, "dacan: %d stages need at least %d layers with two on the input GPU\n", ns, ns + 1);
+            return 2;
+        }
         std::vector<int64_t> cap((size_t) ns), used((size_t) ns);
         // what stage i has left for experts if it runs [lb, le): its room, minus its session and (a later stage) its weights
         auto stage_left = [&](int i, int64_t lb, int64_t le) -> int64_t {
@@ -3692,6 +3784,21 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "dacan generate: layer split auto: CUDA%d %d SMs at %.2f GHz -> %.2f ms per layer, "
                                  "%.2f GiB free before its session carve\n", dev, sms, khz / 1e6, layer_ms[(size_t) i],
                          (double) cap[(size_t) i] / 1073741824.0);
+        }
+        bool asymmetric_compute = false;
+        if (rates_complete) {
+            auto rate = [&](int stage) { return split_rates[stage == 0 ? 0 : stages[stage - 1]->dev]; };
+            int fastest = 0;
+            double slowest = rate(0);
+            for (int i = 1; i < ns; ++i) {
+                if (rate(i) > rate(fastest)) fastest = i;
+                slowest = std::min(slowest, rate(i));
+            }
+            // GEMM prices wide prompt work. Apply it as a lower bound on a slow
+            // stage's time; keep the existing decode model on similarly fast cards.
+            const double reference = layer_ms[fastest] * rate(fastest);
+            for (int i = 0; i < ns; ++i) layer_ms[i] = std::max(layer_ms[i], reference / rate(i));
+            asymmetric_compute = rate(fastest) >= 8.0 * slowest;
         }
         // The per-stage link, measured here (the stage-setup probes are skipped when --pcie-frac is given, and the
         // search needs the reading either way).
@@ -4068,9 +4175,29 @@ int main(int argc, char** argv) {
             // than leave `best` empty - an empty split would leave every stage's lb/le unset.
             if (best.empty()) proportional();
         } else {
-            // Beyond four GPUs the placements outnumber any budget worth spending at startup (C(46,4) is
-            // 163,185 at five).  Nothing on this rig reaches it.
             proportional();
+            if (rates_complete) {
+                // Moving all boundaries together transfers layers between the endpoints
+                // even when the middle stages have just one layer and cannot shrink.
+                // Then price the neighbours of each cut with the actual cache and link costs.
+                auto sweep = [&](int first, int last) {
+                    const auto seed = best.empty() ? at : best;
+                    const int64_t low = first == 0 ? 2 : seed[first - 1] + 1;
+                    const int64_t high = last + 1 == ns - 1 ? L - 1 : seed[last + 1] - 1;
+                    for (int64_t d = low - seed[first]; d <= high - seed[last]; ++d) {
+                        at = seed;
+                        for (int i = first; i <= last; ++i) at[i] += d;
+                        consider();
+                    }
+                    at = best.empty() ? seed : best;
+                };
+                sweep(0, ns - 2);
+                for (int pass = 0; pass < 2; ++pass) {
+                    const auto previous = best;
+                    for (int i = 0; i < ns - 1; ++i) sweep(i, i);
+                    if (best == previous) break;
+                }
+            }
         }
         };
         search();
@@ -4078,7 +4205,7 @@ int main(int argc, char** argv) {
         // prompt chunk of every card is clamped to what the smallest cache can lend.  When the pick has such a
         // stage, look again among placements that give every stage at least kMinStageLayers layers; keep the new
         // pick if there is one, and say so.  Recommend, never force: with none startable the first pick stays.
-        if (!best.empty() && dacan::program::split_rules::restriction_possible(g.n_layers, ns) &&
+        if (!asymmetric_compute && !best.empty() && dacan::program::split_rules::restriction_possible(g.n_layers, ns) &&
             dacan::program::split_rules::has_tiny_stage(best, g.n_layers)) {
             const std::vector<int64_t> first = best;
             const double first_ms = best_ms;

@@ -2748,6 +2748,8 @@ def layer_split_value(cfg: dict) -> str:
     v = cfg.get("layer_split")
     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "auto")):
         return "auto"
+    if isinstance(v, str) and v.strip().lower() == "measured":
+        return "measured"
     n = len(gpu_list(cfg))
     items = v if isinstance(v, (list, tuple)) else str(v).split(",") if isinstance(v, (str, int)) else None
     vals = []

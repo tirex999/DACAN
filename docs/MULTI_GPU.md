@@ -186,6 +186,20 @@ dacan generate: layer split auto: K=19 - the caches hold 11767 of 12288 profiled
 dacan serve: layer split: layers 0-18 (CUDA0), 19-47 (CUDA1), one hand-off per window
 ```
 
+### Choosing GPUs by measured speed
+
+With heterogeneous NVIDIA GPUs, set the server's `"layer_split"` to `"measured"` or pass
+`--layer-split measured` to the engine. Put the input GPU first in the visible device list.
+At startup the engine times an FP16 matrix multiply on each candidate. It keeps the input GPU
+and places the fastest available partner at the output, which also hosts the draft model.
+An explicit `--split-device` list preserves the requested order.
+
+All visible cards participate by default. With `--split-device-count 2`, the engine selects
+the input GPU and its fastest measured partner. Compare the two settings using the intended
+model and context length. The device count sets a throughput/capacity tradeoff and the
+remaining cards can serve other workloads. When a compute probe is unavailable the engine
+uses the configured order and the existing clock-based estimates.
+
 ## What each card holds
 
 - **every card**: a copy of the dense weights (~3.4 GB for the Coder), its own session state (the KV cache of the full
