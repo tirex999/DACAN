@@ -87,7 +87,7 @@ The four measured decodes above used two GPUs and had 256–320 output tokens. A
 
 With all six GPUs, the updated build raised prefill from 288.3 to 941.3 tok/s and decode from 57.3 to 138.6 tok/s on 8,192 input tokens and the same 192 output tokens. The production service uses the RTX pair.
 
-[Separate benchmark on a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX cards](benchmarks/mixed-gpu/README.md)
+On six GPUs the 10,096-token chat prompt went from 582.5 to 1749 tok/s after the planner update. [Separate benchmark on a 48 GiB RTX 4090, 24 GiB RTX 5080 and four CMP 90HX cards](benchmarks/mixed-gpu/README.md)
 
 ## Independent RTX 4090 benchmark
 

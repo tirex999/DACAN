@@ -2,7 +2,58 @@
 
 [Русский](README.ru.md)
 
-## Engine update on the same hardware
+## After the CMP compute update
+
+The November 29, 2026 runs use two Xeon E5-2680 v4 processors, 251.6 GiB of registered DDR4, one RTX 4090 (48 GiB), one RTX 5080 (24 GiB), and four CMP 90HX cards (10 GiB each). All before and after measurements in this section were taken after the same reboot. The model uses NVFP4 experts, Q8_0 dense weights and FP8/Q8 PLE. The configured context was 32,768 tokens.
+
+The measured CPU-to-GPU transfers reached 1.6–3.1 GB/s on the CMP cards and 10.4–12.4 GB/s on the RTX cards. The planner now prices the transfer needed when prompt buffers displace resident experts. It can also fund those buffers from free VRAM on individual stages. On the six-card benchmark the selected layer boundaries were 28,31,36,40,43 before and 33,34,35,36,37 after. With the new placement and the earlier all-loan sizing rule the prompt block was 1,024 tokens. Accounting for free stage memory brought it to 8192 tokens.
+
+### Native Python code prompts
+
+Each row is one run with a cold conversation prefix, greedy decoding and a 192-token generation limit. The hash in the run data identifies the exact generated token sequence. The production build includes a subsequent log formatting fix. Both binary hashes are in the run data.
+
+| Placement | Input | Output | Prefill, tok/s | Decode, tok/s |
+|---|---:|---:|---:|---:|
+| Six GPUs before | 2048 | 192 | 445.2 | 131.5 |
+| Six GPUs after | 2048 | 192 | 1173.6 | 176.9 |
+| RTX pair before | 2048 | 192 | 1533.0 | 155.0 |
+| RTX pair, two verification windows | 2048 | 192 | 1519.2 | 176.5 |
+| Six GPUs before | 8192 | 192 | 554.4 | 141.8 |
+| Six GPUs after | 8192 | 158 | 1859.0 | 189.5 |
+| RTX pair before | 8192 | 114 | 2861.6 | 183.6 |
+| RTX pair, two verification windows | 8192 | 114 | 2863.7 | 190.0 |
+
+For the six-card 2,048-token test the two engines returned exactly the same 192 tokens. On the 8,192-token input the updated engine reached its end-of-sequence token earlier. The four chat API records below have the same answer length; their token sequences can differ.
+
+### Production chat API
+
+The background TokenForge worker was paused for these four measurements and restarted afterwards. The same Python prompt was submitted with a cold prefix and a 128-token answer limit on each profile. Prefill and decode are reported by the server. Wall time includes the entire client request.
+
+| Mode | Input | Output | Prefill, tok/s | Decode, tok/s | Wall time, s |
+|---|---:|---:|---:|---:|---:|
+| Six GPUs before | 10096 | 128 | 582.5 | 136.6 | 18.16 |
+| Six GPUs after | 10096 | 128 | 1749.0 | 154.0 | 6.55 |
+| RTX pair before | 10096 | 128 | 2214.5 | 170.0 | 5.24 |
+| RTX pair after | 10096 | 128 | 2260.2 | 161.3 | 5.19 |
+
+Three distinct follow-ups per profile reused at least 10,000 prompt tokens each. Median client latency on six GPUs was 2.41 s before and 1.81 s after. On the RTX pair the corresponding medians were 1.22 s and 1.75 s. The original measurements with the background worker active are included in the run data.
+
+Document retrieval used an inventory with seven signed release records interspersed among 590 entries. Each test used exactly the same prompt. End-to-end times include each model answer up to its natural stopping point.
+
+| Ledger run | Exact records | Answer tokens | Wall time, s |
+|---|---:|---:|---:|
+| Six GPUs before | 7/7 | 275 | 22.48 |
+| Six GPUs after | 7/7 | 267 | 14.72 |
+| RTX pair before | 7/7 | 273 | 8.11 |
+| RTX pair after | 7/7 | 257 | 7.42 |
+
+The final RTX pair uses 2 verification window(s). On the same new engine, three cached follow-ups took a median of 1.75 s with one window and 1.75 s with two. Both settings recovered all seven document codes.
+
+On a separate 21,791-token document, the updated six-card profile recovered 7/7 exact name–code pairs and the RTX pair recovered 7/7. The final production service uses the RTX pair. Changing back to an earlier conversation restored 5361 tokens from RAM. The service passed the document check again after restart. The timings above are single runs per prompt and configuration.
+
+[All run records, token hashes and binary hashes](post-reboot.json)
+
+## Before the CMP update
 
 On the 8,192-token input the original and updated six-GPU modes produced the same 192 output tokens. With a two-card limit the engine selected the RTX 4090 and RTX 5080. The pair stopped at 114 tokens on this input.
 
