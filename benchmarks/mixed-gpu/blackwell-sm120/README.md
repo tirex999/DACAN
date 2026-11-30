@@ -72,3 +72,16 @@ python reproduce.py --case continuation --url http://127.0.0.1:8080
 Against the kernel reference on a physical 5080, relative L2 error was 1.12849 × 10⁻⁷ for prefill and 6.936601 × 10⁻⁸ for grouped decode.
 
 [Per-request measurements](measurements.json) · [Client](reproduce.py) · [File continuation fixture](python-continuation-input.json)
+
+## Automatic kernel selection per GPU
+
+Linux candidate `2683f15` defaults to `--blackwell auto`. Eligible NVFP4 experts on the RTX 5080 (compute capability 12.0, SM120a) use native prefill and standard decode. The RTX 4090 (compute capability 8.9) uses the standard path for both phases. DACAN checks each GPU independently. Reversing the device order preserved both assignments.
+
+```sh
+dacan --blackwell-info
+dacan --gpu 0,1 --blackwell on --blackwell-info
+```
+
+`--blackwell off` selects the standard kernels. The `prefill`, `decode` and `on` settings permit native SM120a kernels for prompt processing, generation or both phases, respectively. An explicit option takes precedence over `DACAN_SM120_NVFP4`. Use `--blackwell-info` to see the selection before loading weights.
+
+One complete `auto` run on the RTX 4090 + RTX 5080 processed **101,128 uncached input tokens at 4,436.7 tok/s** and generated **2,766 tokens at 105.3 tok/s** before a natural stop. The output cap was 32,768 tokens. The answer reproduced all six reference values. The native prefill launch on the RTX 5080 was recorded in the engine log. [Engine counters and mode checks](runtime-mode.json)
