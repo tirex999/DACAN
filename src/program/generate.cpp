@@ -43,6 +43,7 @@
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 #include "dacan/kernels/ngram.hpp"
 #include "dacan/kernels/iq_kernels.hpp"
+#include "dacan/kernels/blackwell_mode.hpp"
 #include "dacan/kernels/s2_expert_grouped.hpp"
 #include "dacan/kernels/sampler.hpp"
 #include "dacan/kernels/verify_kernels.hpp"
@@ -741,11 +742,65 @@ struct Options {
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
 };
 
+using dacan::kernels::BlackwellMode;
+
+#if !defined(DACAN_USE_HIP) && !defined(DACAN_HIP_GFX906)
+bool report_blackwell_device(FILE* stream, int device, BlackwellMode mode, const cudaDeviceProp* known = nullptr) {
+    cudaDeviceProp queried{};
+    if (!known) {
+        const cudaError_t err = cudaGetDeviceProperties(&queried, device);
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "dacan: querying CUDA%d for --blackwell: %s\n", device, cudaGetErrorString(err));
+            return false;
+        }
+        known = &queried;
+    }
+#if defined(DACAN_HAS_SM120_NVFP4)
+    constexpr bool native_build = true;
+#else
+    constexpr bool native_build = false;
+#endif
+    const unsigned phases = dacan::kernels::blackwell_has_sm120(known->major, known->minor, native_build)
+        ? dacan::kernels::blackwell_requested_phases(mode) : 0;
+    const auto path = [phases](dacan::kernels::Sm120Phase phase) {
+        return (phases & static_cast<unsigned>(phase)) ? "sm120a" : "standard";
+    };
+    std::fprintf(stream, "dacan: CUDA%d %s cc=%d.%d blackwell=%s native_build=%s "
+                         "nvfp4_prefill=%s nvfp4_decode=%s\n",
+                 device, known->name, known->major, known->minor, dacan::kernels::blackwell_mode_name(mode),
+                 native_build ? "yes" : "no",
+                 path(dacan::kernels::Sm120Phase::prefill), path(dacan::kernels::Sm120Phase::decode));
+    return true;
+}
+#endif
+
+int blackwell_info(BlackwellMode mode) {
+#if defined(DACAN_USE_HIP) || defined(DACAN_HIP_GFX906)
+    std::printf("dacan: backend=HIP native_build=no nvfp4_prefill=standard nvfp4_decode=standard\n");
+    return 0;
+#else
+    int count = 0;
+    const cudaError_t err = cudaGetDeviceCount(&count);
+    if (err != cudaSuccess || count == 0) {
+        std::fprintf(stderr, "dacan: --blackwell-info: %s\n",
+                     err == cudaSuccess ? "no visible CUDA devices" : cudaGetErrorString(err));
+        return 1;
+    }
+    bool ok = true;
+    for (int device = 0; device < count; ++device)
+        if (!report_blackwell_device(stdout, device, mode)) ok = false;
+    return ok ? 0 : 1;
+#endif
+}
+
 void usage() {
     std::fprintf(stderr,
                  "dacan generate --pack DIR --tokens \"1,2,3\" [options]\n"
                  "\n"
                  "  --cpu-isa            report CPU features and native expert kernel selection, then exit\n"
+                 "  --blackwell MODE     NVFP4 experts per GPU: auto (default), off, prefill, decode, on\n"
+                 "                       auto uses native prefill on SM120 and standard decode; overrides DACAN_SM120_NVFP4\n"
+                 "  --blackwell-info     report the NVFP4 paths for each visible GPU, then exit without loading weights\n"
                  "  --pack DIR           the pack directory (default pack/full)\n"
                  "  --tokens LIST        the prompt as comma-separated token IDS (required)\n"
                  "  --tokens-file PATH   pretokenized prompt, commas or whitespace (alternative to --tokens)\n"
@@ -1899,6 +1954,8 @@ int main(int argc, char** argv) {
         break;
     }
     Options o;
+    const char* blackwell_option = nullptr;
+    bool show_blackwell_info = false;
     bool have_tokens = false;
     bool have_logits_stride = false;
     for (int i = 1; i < argc; ++i) {
@@ -1909,6 +1966,15 @@ int main(int argc, char** argv) {
         };
         bool parsed = true;
         if (a == "--help" || a == "-h") { usage(); return 0; }
+        else if (a == "--blackwell") {
+            blackwell_option = next("--blackwell");
+            if (dacan::kernels::parse_blackwell_mode(blackwell_option) == BlackwellMode::invalid) {
+                std::fprintf(stderr, "dacan: --blackwell expects auto, off, prefill, decode or on (got '%s')\n",
+                             blackwell_option);
+                return 2;
+            }
+        }
+        else if (a == "--blackwell-info") show_blackwell_info = true;
         else if (a == "--gpu") { (void) next("--gpu"); }   // applied at startup, before any CUDA call
         else if (a == "--pack") o.pack = next("--pack");
         else if (a == "--tokens") {
@@ -2281,6 +2347,21 @@ int main(int argc, char** argv) {
         }
         }
     }
+    // Kernel dispatch reads this once, at first use. Set an explicit CLI override before any engine work.
+    if (blackwell_option) {
+#if defined(_WIN32)
+        const int rc = _putenv_s("DACAN_SM120_NVFP4", blackwell_option);
+#else
+        const int rc = setenv("DACAN_SM120_NVFP4", blackwell_option, 1);
+#endif
+        if (rc != 0) { std::fprintf(stderr, "dacan: could not set --blackwell mode\n"); return 1; }
+    }
+    auto blackwell_mode = dacan::kernels::parse_blackwell_mode(std::getenv("DACAN_SM120_NVFP4"));
+    if (blackwell_mode == BlackwellMode::invalid) {
+        std::fprintf(stderr, "dacan: invalid DACAN_SM120_NVFP4; using off\n");
+        blackwell_mode = BlackwellMode::off;
+    }
+    if (show_blackwell_info) return blackwell_info(blackwell_mode);
 #if defined(DACAN_USE_HIP)
     {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (dacan/core/arch_defaults.hpp); before
         // any engine code reads its switches (they are read at first use), and the user's own settings are kept
@@ -3547,6 +3628,9 @@ int main(int argc, char** argv) {
         stages.push_back(std::make_unique<GpuStage>());
         GpuStage& st = *stages.back();
         st.dev = split_devs[i];
+#if !defined(DACAN_USE_HIP) && !defined(DACAN_HIP_GFX906)
+        if (st.dev != 0 && !report_blackwell_device(stderr, st.dev, blackwell_mode)) return 1;
+#endif
         double free_gib = 0;
         if (!dacan::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
             std::fprintf(stderr, "dacan generate: %s\n", err.c_str());
@@ -4792,6 +4876,9 @@ int main(int argc, char** argv) {
         int dev = 0;
         cudaDeviceProp p{};
         const bool named = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
+#if !defined(DACAN_USE_HIP) && !defined(DACAN_HIP_GFX906)
+        if (named) report_blackwell_device(stderr, dev, blackwell_mode, &p);
+#endif
         if (!named) cudaGetLastError();
         const char* name = named && p.name[0] ? p.name : "(an unnamed GPU)";
 #if defined(DACAN_USE_HIP)

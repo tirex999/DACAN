@@ -1,12 +1,13 @@
 #pragma once
 
+#include "dacan/kernels/blackwell_mode.hpp"
+
 #include <cstddef>
 #include <cstdint>
 
 namespace dacan::kernels {
 struct NativeExpertLayout;
 
-enum class Sm120Phase { prefill, decode };
 bool sm120_fp4_enabled(Sm120Phase phase);
 bool sm120_fp4_shape(int64_t width, int64_t hidden);
 

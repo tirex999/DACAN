@@ -113,6 +113,24 @@ How the next word is chosen. The defaults are the model's recommended settings, 
   with the most likely word every time more of the guesses are kept. Sampling (temperature above 0) keeps fewer of
   them.
 
+## Blackwell mode for NVFP4 experts
+
+This build checks the architecture of each selected GPU at startup. With an RTX 4090 and RTX 5080, the default `auto` mode keeps the RTX 4090 on the standard kernels and enables native prefill on the RTX 5080. Both GPUs use standard decode. On this pair, a 57,569-token prompt with a 32,768-token response decoded at 262.7 tok/s on the standard path and 242.9 tok/s with both native paths enabled on the RTX 5080. [Benchmark conditions and results](https://github.com/tirex999/DACAN/blob/38e0bd522969b1073c44ba61108f5c28326a4049/benchmarks/mixed-gpu/blackwell-sm120/README.md)
+
+```sh
+dacan --blackwell-info
+dacan --gpu 0,1 --blackwell on --blackwell-info
+```
+
+| `--blackwell` setting | SM120 prefill | SM120 decode |
+|---|---|---|
+| `auto` (default), `prefill` | Native | Standard |
+| `off` | Standard | Standard |
+| `decode` | Standard | Native |
+| `on` | Native | Native |
+
+Pass the option to the usual generation command or to `dacan --serve`. Server JSON profiles accept it in the `args` array. The existing `DACAN_SM120_NVFP4` variable accepts `0` for `off` and `1` for `on`. An explicit CLI setting takes precedence. Eligible NVFP4 expert blocks can use the native path on CUDA compute capability 12.0 when the binary contains the SM120a kernel. Other devices and formats use their standard kernels. Reordering GPUs preserves the per-device selection.
+
 ## Weights
 
 - **[tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:

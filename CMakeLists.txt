@@ -401,7 +401,7 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
     target_compile_options(dacan_sm120_fp4 PRIVATE --generate-code=arch=compute_120a,code=sm_120a)
     target_include_directories(dacan_sm120_fp4 PRIVATE include)
     target_sources(dacan_kernels PRIVATE $<TARGET_OBJECTS:dacan_sm120_fp4>)
-    set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp
+    set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp src/program/generate.cpp
                  APPEND PROPERTY COMPILE_DEFINITIONS DACAN_HAS_SM120_NVFP4=1)
     option(DACAN_SM120_FP4_PARITY "Build standalone SM120 NVFP4 GPU parity check" OFF)
     if(DACAN_BUILD_TESTS OR DACAN_SM120_FP4_PARITY)
@@ -411,6 +411,11 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
       add_test(NAME sm120_nvfp4_parity COMMAND sm120_nvfp4_parity)
       set_tests_properties(sm120_nvfp4_parity PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+  endif()
+  if(DACAN_BUILD_TESTS OR DACAN_SM120_FP4_PARITY)
+    add_executable(blackwell_mode_test tests/prefill/blackwell_mode.cpp)
+    target_include_directories(blackwell_mode_test PRIVATE include)
+    add_test(NAME blackwell_mode_test COMMAND blackwell_mode_test)
   endif()
   # perf-review D-1: the tensor-core prompt attention vs the FP32 kernel and FP64 (GPU, synthetic, no model); with
   # the tests, or alone with -DDACAN_PARITY_PROMPT_ATTN=ON.  CUDA only: HIP compiles the tensor-core kernel out.

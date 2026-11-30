@@ -192,14 +192,9 @@ void report(Sm120Phase phase) {
 } // namespace
 
 bool sm120_fp4_enabled(Sm120Phase phase) {
-    static const unsigned mask = []() -> unsigned {
-        const char* value = std::getenv("DACAN_SM120_NVFP4");
-        if (!value) return 0;
-        if (std::strcmp(value,"1") == 0) return 3;
-        if (std::strcmp(value,"prefill") == 0) return 1;
-        return std::strcmp(value,"decode") == 0 ? 2 : 0;
-    }();
-    if (!(mask & (phase == Sm120Phase::prefill ? 1u : 2u))) return false;
+    static const unsigned mask = blackwell_requested_phases(
+        parse_blackwell_mode(std::getenv("DACAN_SM120_NVFP4")));
+    if (!(mask & static_cast<unsigned>(phase))) return false;
     int dev = -1;
     if (cudaGetDevice(&dev) != cudaSuccess) return false;
     thread_local int last = -1;
@@ -208,7 +203,7 @@ bool sm120_fp4_enabled(Sm120Phase phase) {
         int major = 0, minor = 0;
         supported = cudaDeviceGetAttribute(&major,cudaDevAttrComputeCapabilityMajor,dev) == cudaSuccess &&
                     cudaDeviceGetAttribute(&minor,cudaDevAttrComputeCapabilityMinor,dev) == cudaSuccess &&
-                    major == 12 && minor == 0;
+                    blackwell_has_sm120(major, minor, true);
         last = dev;
     }
     return supported;
