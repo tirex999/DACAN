@@ -1,8 +1,10 @@
 # Installing DACAN
 
 Everything about installing, starting, updating and configuring DACAN, on Windows and Linux, with an NVIDIA or an
-AMD graphics card. The short version is in the [README](../README.md#install); an AI coding assistant can do all of
-this for you with [AI_SETUP.md](AI_SETUP.md).
+AMD graphics card. For a two-GPU installation, follow the setup steps and operator checks in the README. [Install](../README.md#install) · [Launch parameters](../README.md#engine-options)
+
+> [!IMPORTANT]
+> **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.** [Operator checklist, context and KV flags](../README.md#engine-options)
 
 > **On this page:** [What you need](#what-you-need) · [Windows](#windows) · [Linux](#linux) ·
 > [AMD cards](#amd-cards) · [Several cards](#two-or-three-cards) · [Docker](#docker-linux) ·

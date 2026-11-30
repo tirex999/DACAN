@@ -1,5 +1,7 @@
 # Four-client measurements — build 6
 
+> These are historical aggregate throughput measurements. **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.** [Current operator settings](../README.md#engine-options)
+
 Measured 8 November 2026 on Linux: two RTX 2080 Ti cards with 22 GiB each and NVLink,
 two Xeon 8358 CPUs, 16 DDR4-2666 channels, 384 GB host RAM. Model: Flash-Next NVFP4 + Q8.
 The GPU unlock was already applied on the machine; its separate contribution was not measured here.

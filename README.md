@@ -2,6 +2,11 @@
 
 **English** · [Русский](README.ru.md) · [Published releases](https://github.com/tirex999/DACAN/releases) · [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 benchmarks on DDR3!](#x99-benchmarks-on-ddr3) · [Support the project](#support-the-project)
 
+> [!IMPORTANT]
+> **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.**
+>
+> With `--layer-split auto` both cards still process one request together. The next client waits in the queue. [500K and 1M context, KV in RAM and launch parameters](#engine-options)
+
 **DACAN quantized weights on Hugging Face (NVFP4 + Q8)**
 
 - [Qwen3.8-Flash-Next](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) · [All Qwen files](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/tree/main) · [Qwen NVFP4 experts](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/blob/main/Qwen3.8-Flash-Next-NVFP4-experts.bin) — the original model used for the LGA4189 and X99 DDR3 benchmarks.
@@ -79,6 +84,19 @@ The **X99 test rig has 128 GB of DDR3 RAM** and an Intel Xeon E5-2698B v3 (Haswe
 
 Zusya’s archive identifies the served model as `qwen3.8-flash-next-nvfp4-q8-dacan` and omits weight-file hashes. For the million-token request, 850–1,090 tok/s is the observed range during reading. The final mean prefill rate is unknown. Dividing total input by whole-request time gives 641.3 input tokens/s. The archive has no final prefill or decode timer, output length or answer-quality score for that request. [Archived X99 observations, in Russian](docs/X99-NVFP4.ru.md)
 
+### Swift 1.5 on X99 with two RTX 2080 Ti GPUs
+
+On 30 November 2026 a second X99 system with **two Xeon E5-2678 v3 CPUs, DDR3-1333 and two 22 GiB RTX 2080 Ti GPUs** ran DACAN 0.43.5 and Swift 1.5 NVFP4 + Q8. One client issued one request at a time. Python used 10,060 input and 128 output tokens, and the document used 79,317 input and 384 output tokens. Every run had `cache_n=0`. Both GPUs operated at PCIe Gen3 ×16 under load.
+
+| Context and setting | Python prefill / decode, tok/s | Document prefill / decode, tok/s |
+|---|---:|---:|
+| 131,072, `parallel=2`, first control | 950.5 / 25.8 | 1,458.6 / 27.3 |
+| 131,072, `parallel=0` | 967.2 / 39.4 | 1,581.5 / 49.1 |
+| 131,072, `parallel=2`, repeat control | 949.5 / 22.9 | 1,079.2 / 26.4 |
+| 1,048,576, `parallel=0`, YaRN ×4, int8 KV in RAM | 909.0 / 30.9 | 1,473.8 / 46.5 |
+
+At a 131,072-token context, serving requests sequentially increased single-request decode by 53% on Python and 80% on the document relative to the first control. Decode returned to the original range in the repeat control. The document marker was retrieved in all four runs. [Per-request measurements](benchmarks/long-context/x99-ddr3-swift-2026-11-30.csv)
+
 ### Reproduce a long-context test
 
 The benchmark sizes prompts with the loaded model's tokenizer. It records cache reuse, actual output length, stop reason, speed and task-specific checks. The supplied cases cover a Python exercise, a 98,000-token document, seven identifiers in 462,000 tokens, a 500,000-token input with up to 100,000 output tokens, and a 1,000,000-token document. Results for these specific X99 tasks await completed runs. A 100,000-token request limit is an upper bound on a single answer. With this gateway's eight-token reserve and 1,048,576-token window, a 500,000-token prompt leaves 548,568 positions for output.
@@ -153,6 +171,48 @@ For IQ3_XXS with the draft layer enabled, the initial allocation included 3.17 G
 
 With drafting disabled, initial allocation fell to 4.61 GiB (IQ3_XXS) and 5.95 GiB (NVFP4 + Q8), leaving room for 327 and 369 experts in the 5.59 and 7.59 GiB cases respectively. The desktop may use 0.3–1 GB on a display GPU. With IQ3_S, `--draft-vocab en` saves about 60 MiB relative to the Cyrillic vocabulary. If the log reports `the draft head does not fit` or `no VRAM is left for the expert cache`, a shorter context also reduces the KV allocation. The October test covered IQ3_XXS and NVFP4 + Q8. It measured free VRAM by reserving the remainder of one physical card with a second process.
 
+## Engine options
+
+### How to enable 500K and 1M context
+
+Qwen3.8-Flash-Next and Swift 1.5 have an original context of 262,144 tokens. For a longer window, set the context limit and YaRN position scale. Enable KV streaming with `--kv-resident 32768` to hold the active request’s full attention keys and values in pinned system RAM. The GPU retains a working window of up to 32,768 cells per layer for attention. The unit is KV cells per layer.
+
+| Combined input and output window | Native engine arguments |
+|---|---|
+| 524,288 tokens | `--max-context 524288 --rope-scaling yarn --rope-scale 2 --kv int8 --kv-resident 32768` |
+| 1,048,576 tokens | `--max-context 1048576 --rope-scaling yarn --rope-scale 4 --kv int8 --kv-resident 32768` |
+
+**Make the setting persistent.** Set top-level `"parallel": 0` in the model JSON that your service starts. In its existing `args` array, replace the values for the options in the chosen row. Each flag and value is a separate array element, for example `"--kv-resident", "32768"`. Keep the other model arguments and restart the service. Verify `loaded=true` and `max_context` at `/health`, `engine.kv_resident=32768` at `/metrics`, and both RoPE arguments on the running engine process.
+
+With exactly 1,000,000 input tokens, the 1,048,576-token window leaves 48,568 tokens for output after eight reserved positions. For agents that rotate through several long conversations, we recommend 256 GB of system RAM. The budget available to park idle conversations depends on the model weights, active KV and free memory. The `--conversation-cache-*` settings control that separate budget. [Reproducible long-document benchmark](benchmarks/long-context/README.ru.md)
+
+**Operator or agent check.** Confirm the service reads the saved JSON. On two GPUs verify both GPU indices, `"parallel": 0` and the absence of `--batch` on the engine command line. Send one fresh document and record `prompt_n`, `cache_n`, `predicted_n`, `prompt_per_second` and `predicted_per_second` from the API response. Repeat the checks after a normal service restart.
+
+### Two-GPU launch parameters
+
+The left column gives example values from a two-GPU launch. File paths, CPU workers and memory budgets depend on the installation.
+
+| Parameter | Effect |
+|---|---|
+| `--serve` | Starts the native engine in server mode. The installed HTTP gateway starts this process and accepts client requests. |
+| `--pack DIR` · `--native FILE` · `--ple-gguf FILE` | Model pack directory, dense GGUF weights and the separate PLE n-gram table. Use matching files for the selected model and quantization. |
+| `--gpu 0,1` · `--layer-split auto` | The first selects visible GPUs by index. The second assigns model layers across them. Both GPUs can work on one request with `"parallel": 0`. |
+| `"parallel": 0` · `--batch N` | `parallel` is a top-level field in `dacan-<model>.json`. At zero, the gateway serves one request at a time and starts the engine without `--batch`. Other clients wait in the queue. |
+| `--pipeline-windows 2` | Overlaps work on one conversation across two layer-split GPUs. `0` disables overlap, `1` applies it to short prompt reads, and `2` also applies it during decode. |
+| `--prefill auto` | Chooses the prompt chunk size to fit the available buffers. The engine reads a long document in successive chunks. |
+| `--expert-profile FILE` · `--expert-cache auto` | The profile supplies the initial expert priorities. `auto` sizes the expert weight cache to fit available VRAM. |
+| `--adapt-every 1` · `--adapt-swaps 80` · `--adapt-decay 0.97` | Check for updates each round and allow up to 80 replacements per update. A decay of 0.97 retains 97% of prior usage counts at each update. `--adapt-every 0` keeps placement fixed. |
+| `--expert-profile-save FILE` | Saves the learned profile to a writable file. To reuse it at startup, pass that file to `--expert-profile`. |
+| `--mtp DIR` · `--spec 6` · `--spec-min-p 0.70` | Load the MTP draft layer, set its verification window and set the confidence required to extend a proposal. Speed depends on how many draft tokens the main model accepts. |
+| `--lookup-chain 2` · `--lookup-chain-min 3` | Allow up to two tokens from a matching context passage to extend an MTP proposal. The second option sets the shortest match. Version 0.43.5 clamps a minimum of `2` up to `3`. |
+| `--mtp-draft-vocab FILE` | Selects a vocabulary subset for the draft layer, such as a Cyrillic profile. The main model still verifies the proposals. |
+| `--max-context N` · `--rope-scaling yarn` · `--rope-scale F` | Set the combined input and output token limit and extend positions beyond this model’s original 262,144 tokens. Use `F=2` for 524,288 and `F=4` for 1,048,576. |
+| `--kv int8` · `--kv-resident 32768` | The first sets the precision of attention keys and values. The second keeps the full KV in pinned system RAM with a GPU working window measured in cells per layer. `--kv-resident 0` keeps the active KV entirely in VRAM. |
+| `--conversation-cache-mib 20480` · `--conversation-cache-slots 8` · `--conversation-cache-min-tokens 16384` | For paused conversations these set a 20 GiB RAM budget, up to eight saved states and a minimum conversation length of 16,384 tokens. A later request with a shared prefix can resume from saved state. `parallel` controls how many clients generate simultaneously. |
+| `--pcie-frac 0.00` | Sets the fraction of expert-cache misses served by transferring weights from the host to a GPU. At zero the CPU handles these misses. Layer-split GPUs still exchange data. |
+| `--numa` · `--pool-workers 21` | Enables NUMA-aware operation on supported Linux hosts and selects 21 CPU expert workers. Size the pool for the available physical cores and memory placement. |
+| `--vision` | Enables image input in server mode with the `dacan-vision` component installed. Text documents can be processed without it. |
+
 ## Runtime settings
 
 **Context and cache.** Build 6 exposes context size, KV format and CPU threads in the web UI. The maximum context setting is 1,048,576 tokens (1024K). The generic GSQ-RCO and Unsloth setup path sets YaRN ×4 at that size. A longer context uses more memory. Engine-setting changes wait for the current request before restarting the model. [Build 6 controls](docs/RELEASE_BUILD6.md)
@@ -188,9 +248,7 @@ The **CPU threads** slider shows the threads available to the process, including
 
 ### Concurrent users and conversation caching
 
-**Several users.** The web chat’s **Users** control sets the number of concurrent slots (1–4). Each slot uses memory that would otherwise hold experts. In the 8 November 2026 build 6 test, two Xeon 8358 CPUs and two RTX 2080 Ti 22 GB GPUs generated an aggregate 90.9 and 96.2 tok/s across four clients sending short Russian prompts with 512 output tokens each (about 23–25 tok/s per client). The configured context limit was 1M. [Workload, settings and two runs](docs/MULTIUSER_BUILD6.md) · [Batching](docs/BATCHING.md)
-
-The header’s **Users** switch corresponds to `slots` in **Model settings** and `--batch N` in the engine. Changing the number of slots waits for the active request, then restarts the model, clearing the waiting queue. In the two-card NVFP4 + Q8 four-slot test, four requests ran concurrently with `queued=0`. The expert cache had about 16 GB at four slots versus 26 GB at one slot. Use one slot for the single-user profile.
+**Historical build 6 measurement.** On two RTX 2080 Ti GPUs, four clients sending short Russian prompts generated an aggregate 90.9 and 96.2 tok/s across two runs, about 23–25 tok/s per client. The configured window was 1M. Keep `"parallel": 0` on current two-GPU installations. [Build 6 test conditions and results](docs/MULTIUSER_BUILD6.md)
 
 | Setting | Meaning |
 |---|---|

@@ -1,5 +1,8 @@
 # Several requests at once (batch slots)
 
+> [!IMPORTANT]
+> **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.** The measurements below describe older builds and specific workloads. [Current operator settings](../README.md#engine-options)
+
 By default DACAN serves **one request at a time**: the others wait in the server's queue. With `"parallel": N`
 (the engine's `--batch N`, also spelled `--slots N`) the engine keeps up to N conversations open and decodes them
 **together**: every verify window then carries one token of each conversation, so the dense weights, the shared
@@ -9,15 +12,15 @@ conversations at the same time instead of waiting for each other.
 
 It is opt-in and changes nothing when the options are absent (#465; the engine part is PR #559).
 
-## Turning it on
+## Configuration
 
-One GPU: add `"parallel": 2` to the model's config (`dacan-<model>.json`) and restart, or run setup with
-`--parallel 2`. Setup recommends it only where it does not cost speed (below); any number you ask for is kept as
-asked, with a note when it is more than setup would recommend.
+For a two-GPU installation, set the top-level field in the model JSON and restart the gateway.
 
+```json
+"parallel": 0
 ```
-"parallel": 2
-```
+
+The engine serves one request at a time. A model split can use both GPUs for that request. The sections below describe the batching interface and earlier measurements for reference.
 
 In the web interface the same setting is the **Users** switch in the page header (1 to 4), and the same key
 (`slots`) sits in ⚙ → **Model settings**; changing either one restarts the model. The page's cache card shows how
@@ -31,7 +34,7 @@ engine's free-memory log before using it on a smaller card. If it cannot run (on
 GPU) the engine says so and batches as usual. RTX PRO 5000 owners measured +31% to +39% total throughput with 2 to 4
 clients on one GPU (a RX R9700 run too).
 
-**With a layer split** (e.g. `"layer_split": "24"` on two GPUs, `"parallel": 2`, `--spec 4 --mtp ...`) it works the
+**Historical two-stage batching example** (e.g. `"layer_split": "24"` on two GPUs, `"parallel": 2`, `--spec 4 --mtp ...`) it works the
 same way, with the slot drafters on the **last stage's GPU** (where the solo drafter and the head are): each slot gets a
 drafter that shares the solo drafter's weights and owns only its K/V ring and buffers (the engine logs `--batch-mtp: N
 slot drafters on CUDAk (X MiB ... each)` at start; the K/V ring of each also keeps a pinned-RAM copy, as the solo
@@ -97,7 +100,7 @@ The engine never refuses a count it cannot run: it says so in its log and runs w
 default (a window holds 8 rows), as many as fit in VRAM, or none (one request at a time) when not two fit. The server reads
 the count the engine reports (`INFO batch_slots=N`), and `GET /v1/status` says it (`concurrency.serving`).
 
-### What a slot costs, and what setup recommends
+### Slot cost and historical setup heuristics
 
 Every slot's session takes VRAM that the expert cache would otherwise hold: 0.56 GiB at a 32K context with 8-bit
 KV, more with a longer context unless the KV cache streams (`--kv-resident`: then only the attention's 32K window
@@ -106,7 +109,7 @@ on the CPU, a batch also reads about as many distinct experts as the requests on
 route to different experts), so the gain is in **latency** (nobody waits for a whole answer), and a request alone
 runs slower (the smaller expert cache): 11-24 % on a 12 GB card, see the measurements below.
 
-So setup recommends `"parallel"` **only where the experts mostly fit in VRAM**: the expert cache (each card's VRAM
+The historical installer heuristic suggested batching where most experts fit in VRAM. It used this test: the expert cache (each card's VRAM
 less ~5 GB, every card of a layer split counted) must still hold at least half of the model's experts beside the
 slots, and the slots may take at most a fifth of it, up to 4 slots. With Q2_0 at 32K that is 3 slots on a 24 GB
 card, 4 from 32 GB or on a split such as 2 x 16 GB; IQ3_S needs 32 GB or a split. Everywhere else (any 12 or 16 GB

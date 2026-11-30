@@ -1,5 +1,8 @@
 # DACAN on two or more GPUs (layer split)
 
+> [!IMPORTANT]
+> **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.** `--layer-split` selects how GPUs share a model. [Launch options](../README.md#engine-options)
+
 One model can run across several NVIDIA cards in one PC. The layers are split into contiguous ranges, one per GPU:
 the first card runs layers 0 to K-1, the next card runs K onward, and so on; the last card also runs the output head
 and the draft (MTP) layer. Each card keeps an expert cache for **its own layers only**, so two cards hold about twice
