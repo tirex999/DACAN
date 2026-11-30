@@ -75,7 +75,11 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 let tab = "chat";
 function showTab(name) {
   tab = ["chat", "monitor", "about"].includes(name) ? name : "chat";
-  for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+  for (const b of document.querySelectorAll(".st-tab")) {
+    const selected = b.dataset.tab === tab;
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = selected ? 0 : -1;
+  }
   for (const v of ["chat", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   if (tab === "chat") $("input").focus();
@@ -83,7 +87,19 @@ function showTab(name) {
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
 }
-for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
+const tabs = Array.from(document.querySelectorAll(".st-tab"));
+for (const [i, button] of tabs.entries()) {
+  button.onclick = () => showTab(button.dataset.tab);
+  button.onkeydown = (event) => {
+    const next = {ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1,
+                  Home: 0, End: tabs.length - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = tabs[(next + tabs.length) % tabs.length];
+    showTab(target.dataset.tab);
+    target.focus();
+  };
+}
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
 // ------------------------------------------------------------------ server access
@@ -134,7 +150,9 @@ let health = {model: "dacan", images: false, max_context: 0}, healthLoaded = fal
 // the texts that come from /health: the attach button's tip, the empty chat's line with the model's name
 function healthTexts() {
   $("attach-btn").title = t(health.images ? "Attach a text file or a picture (or drop it here)" : "Attach a text file (or drop it here)");
-  if (healthLoaded) $("chat-empty-sub").textContent = t("{model} runs on this PC. Nothing leaves it.", {model: health.model});
+  const model = healthLoaded && health.model ? health.model : "—";
+  $("active-model").textContent = model;
+  $("active-model").title = model;
 }
 async function loadHealth() {
   try {
@@ -160,7 +178,7 @@ const METRICS = [
 // the eight cards, in the page's language (built again on a language switch)
 function buildMetricCards() {
   $("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card"><div class="st-metric">
+  <div class="st-card metric-card" data-metric="${m.key}"><div class="st-metric">
     <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
     ${m.key === "speed" ? `<div class="speed-values">
       <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${esc(t("Decode"))}</span></div>
@@ -235,7 +253,7 @@ async function poll() {
     const r = await fetch(reqShowAll ? "metrics?requests=all" : "metrics", {headers: headers()});
     if (r.status === 401) {
       setPill("error", t("API key needed"));
-      if (!keyWarned) { keyWarned = true; toast("warn", t("API key needed"), t("This server needs a key: add it under About > Settings."), 6000); }
+      if (!keyWarned) { keyWarned = true; toast("warn", t("API key needed"), t("This server needs a key: add it under System > Settings."), 6000); }
     } else if (r.ok) {
       lastMetrics = await r.json();
       metricsFailures = 0;
@@ -768,7 +786,8 @@ function msgEl(m, i) {
     meta.textContent = t("You · {time}", {time: timeStr(m.time)});
     el.appendChild(meta);
   } else {
-    el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
+    el.innerHTML = '<div class="answer-author"><img src="web/favicon.svg" width="18" height="18" alt="">DACAN</div>' +
+      `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(t("Copy the answer"))}" title="${esc(t("Copy"))}">${icon("copy")}</button></div>`;
@@ -856,7 +875,8 @@ function renderChat() {
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
   messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
-  scrollDown(true);
+  if (messages.length) scrollDown(true);
+  else $("chat-scroll").scrollTop = 0;
 }
 function nearBottom() { const s = $("chat-scroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 120; }
 function scrollDown(force) { const s = $("chat-scroll"); if (force || nearBottom()) s.scrollTop = s.scrollHeight; }
@@ -985,7 +1005,7 @@ async function send() {
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
-      if (r.status === 401) msg = t("This server needs an API key: add it under About > Settings.");
+      if (r.status === 401) msg = t("This server needs an API key: add it under System > Settings.");
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
@@ -1060,8 +1080,26 @@ $("input").addEventListener("keydown", (e) => {
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
 $("input").addEventListener("input", autosize);
 
+for (const button of document.querySelectorAll("[data-start]")) {
+  button.onclick = () => {
+    if (button.dataset.start === "file") {
+      $("file").click();
+      return;
+    }
+    const input = $("input");
+    const prompt = button.dataset.start === "code"
+      ? t("Review the following code and suggest improvements.")
+      : t("Help me make a step-by-step plan for this task.");
+    input.value += (input.value ? "\n\n" : "") + prompt + "\n\n";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    autosize();
+  };
+}
+
 $("new-btn").onclick = () => {
   if (busy) { toast("warn", t("Still writing"), t("Stop the answer first.")); return; }
+  showTab("chat");
   if (!messages.length) return;
   const backup = messages;
   messages = [];
@@ -1170,10 +1208,15 @@ $("input").addEventListener("paste", (e) => {
 
 // ------------------------------------------------------------------ the sampling drawer
 function openDrawer(open) {
+  $("drawer").inert = !open;
+  $("workspace-nav").inert = open;
+  $("workspace").inert = open;
+  $("sampling-btn").setAttribute("aria-expanded", String(open));
+  if (!open && $("drawer").contains(document.activeElement)) $("sampling-btn").focus();
   $("drawer").dataset.open = String(open);
   $("drawer").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
-  if (open) { loadDrawer(); loadShared(); loadMcp(); loadThreads(); }
+  if (open) { $("drawer-close").focus(); loadDrawer(); loadShared(); loadMcp(); loadThreads(); }
 }
 // 19.10.2026: the CPU threads slider - the run config's cpu_threads (GET / POST /config); the server starts the
 // engine again with them.  21.10.2026 (Vadim: the context size and the KV cache's quant right in the web page): the
@@ -1333,7 +1376,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawe
 
 // ------------------------------------------------------------------ the page's language (web/i18n.js)
 // 26.10.2026 (Vadim: «сделай выбор языка в веб морде, на анг и рус, для совсем глупых»): EN | RU in the header and
-// under About > Settings.  A switch rewrites the fixed texts (applyI18n) and draws again what the page wrote itself;
+// under System > Settings.  A switch rewrites the fixed texts (applyI18n) and draws again what the page wrote itself;
 // an answer being written is drawn again once it ends (its element is the one the stream writes into).
 let chatStale = false;
 function relocalize() {
