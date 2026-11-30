@@ -238,10 +238,20 @@ function journalPrefillRate(r) {
   const fresh = Math.max(0, (r.prompt_tokens || 0) - (r.reused || 0));
   return fresh >= 512 && r.prompt_ms > 0 ? fresh * 1000 / r.prompt_ms : null;
 }
+let traceWindow = Number(store.get("traceWindow", 60));
+if (![15, 30, 60].includes(traceWindow)) traceWindow = 60;
+$("plot-window").value = String(traceWindow);
+$("plot-window").onchange = () => {
+  traceWindow = Number($("plot-window").value);
+  store.set("traceWindow", traceWindow);
+  if (lastMetrics) render(lastMetrics);
+};
+
 function rateTrace(key, series) {
-  const values = Array.isArray(series) ? series : [];
+  const values = Array.isArray(series) ? series.slice(-traceWindow) : [];
   const finite = values.filter(v => Number.isFinite(v) && v >= 0);
   const ceiling = Math.max(1, ...finite);
+  $("axis-" + key).textContent = finite.length ? fmt(ceiling, ceiling < 10 ? 1 : 0) : "—";
   let path = "", connected = false;
   values.forEach((v, i) => {
     if (!Number.isFinite(v) || v < 0) { connected = false; return; }
@@ -255,6 +265,12 @@ function rateTrace(key, series) {
   $("empty-" + key).hidden = finite.length > 0;
   setText("samples-" + key, t("Samples · {n}", {n: finite.length}));
   $("peak-" + key).textContent = finite.length ? t("Peak · {rate} tok/s", {rate: fmt(Math.max(...finite), 1)}) : "";
+}
+for (const button of document.querySelectorAll("[data-system-tab]")) {
+  button.onclick = () => {
+    for (const other of document.querySelectorAll("[data-system-tab]")) other.setAttribute("aria-pressed", String(other === button));
+    for (const page of document.querySelectorAll("[data-system-page]")) page.hidden = page.dataset.systemPage !== button.dataset.systemTab;
+  };
 }
 for (const button of document.querySelectorAll("[data-trace-tab]")) {
   button.onclick = () => {
@@ -1235,6 +1251,7 @@ $("input").addEventListener("paste", (e) => {
 function openDrawer(open) {
   $("drawer").inert = !open;
   $("workspace-nav").inert = open;
+  $("workspace-dock").inert = open;
   $("workspace").inert = open;
   $("sampling-btn").setAttribute("aria-expanded", String(open));
   if (!open && $("drawer").contains(document.activeElement)) $("sampling-btn").focus();

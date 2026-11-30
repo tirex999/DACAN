@@ -23,7 +23,7 @@ On dual-socket **LGA4189 with two RTX 2080 Ti GPUs**, DACAN read **79,317 uncach
 >
 > On the LGA4189 system on 29 November, DACAN restored **174,453 tokens in 267.5 ms**, then read 1,361 new tokens. Time to first output token was **4.365 s**. Another conversation restored **13,646 tokens in 40.5 ms**. At the time of observation, 15 parked conversations occupied **49.5 GiB** of a 90 GiB budget. [Phase counters for the two switches](benchmarks/long-context/ice-lake-conversation-cache.csv)
 
-The web chat includes a model status indicator and a live performance monitor. [Desktop preview](docs/ui/chat-desktop.webp) · [Mobile preview](docs/ui/chat-mobile.webp)
+Use the bottom navigation to switch between the chat, telemetry, request journal and system settings. The web chat includes a model status indicator and a live performance monitor. [Desktop preview](docs/ui/chat-desktop.webp) · [Mobile preview](docs/ui/chat-mobile.webp)
 
 Open `/#monitor` for prefill and decode traces, device inventory, context and cache. The request journal at `/#requests` shows durations and token counts from server metrics. The optional `/api-monitor` also shows captured request bodies when enabled. The previews use sample data. [Engine telemetry](docs/ui/engine-monitor.webp) · [Request journal](docs/ui/request-journal.webp)
 

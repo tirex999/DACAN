@@ -15,6 +15,7 @@ const locale = () => (LANG === "ru" ? "ru-RU" : "en-US");
 
 // the dictionary stays plain JSON between its two marker lines (tools/check of the keys reads it)
 const RU = {
+"Sample window": "Окно замеров",
 "Engine telemetry": "Телеметрия движка",
 "Request journal": "Журнал запросов",
 "Journal": "Журнал",
