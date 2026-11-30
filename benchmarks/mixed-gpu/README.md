@@ -2,6 +2,8 @@
 
 [Русский](README.ru.md)
 
+[Long-context NVFP4 tests on RTX 5080 and RTX 4090 + 5080. Prefill, decode and answer checks](blackwell-sm120/README.md)
+
 ## Five GPU and RAM profiles
 
 One DACAN Linux binary serves all five configurations. The rig has two Xeon E5-2680 v4 CPUs with AVX2 and 251.6 GiB of DDR4. The RTX 4090 has 48 GiB, the RTX 5080 has 24 GiB and each CMP 90HX has 10 GiB. The model uses NVFP4 experts, Q8_0 dense weights and an INT8 active KV cache.
