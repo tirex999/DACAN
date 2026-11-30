@@ -57,6 +57,7 @@ sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a
 from serve.frontend import (THINK_END, ChatTemplate, Event, OutputParser, anthropic_to_messages,  # noqa: E402
                             forced_call, images_of, literal_tags, mark_think_literals, model_format,
                             openai_to_messages, tool_choice_of, unmark_think_literals)
+from serve.workspace_tools import ChatTools, capabilities as chat_capabilities
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve import runconfig  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
@@ -71,6 +72,10 @@ def _conversation_sid(req) -> int:
     no longer conflated."""
     if not isinstance(req, dict):
         return 0
+    web_chat = req.get("dacan_chat_id")
+    if isinstance(web_chat, str) and re.fullmatch(r"[a-f0-9]{32}", web_chat):
+        digest = hashlib.sha256(b"dacan:web-chat:" + bytes.fromhex(web_chat)).digest()
+        return int.from_bytes(digest[:8], "big", signed=True) or 1
     _, conversation = responses_api._codex_turn(req)
     if conversation is None:
         return 0
@@ -5041,7 +5046,10 @@ def make_handler(svc: Service):
             if path == "/mcp":
                 # the MCP servers, their state and tools (the web app's switch and Monitor card)
                 if self._authorized():
-                    self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
+                    status = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0}
+                    if parse_qs(urlsplit(self.path).query).get("chat_access") == ["1"]:
+                        status["chat_access"] = chat_capabilities(getattr(svc, "chat_access", {}))
+                    self._json(200, status)
                 return
             if path == "" or (path == "/api-monitor" and svc.api_monitor):
                 body = (ROOT / "serve" / "web" / ("monitor.html" if path else "index.html")).read_bytes()
@@ -5470,18 +5478,25 @@ def make_handler(svc: Service):
                 tools = None
             force = forced_call(req.get("tool_choice"), tools)      # a bad value is a 400 before anything is sent
             messages, validator = prepare_format(req.get("response_format"), messages)
-            if validator is not None and (tools or req.get("dacan_mcp")):
+            access = req.get("dacan_access")
+            scoped = "dacan_access" in req
+            requested_mcp = req.get("dacan_mcp") is True
+            hub = svc.mcp if requested_mcp else None
+            if scoped:
+                hub = ChatTools(access, getattr(svc, "chat_access", {}), hub, req.get("messages"))
+            if validator is not None and (tools or req.get("dacan_mcp") or (scoped and hub.tools)):
                 raise ValueError("structured response_format with tools/MCP is not supported")
             svc.load()
             max_req = max_new = int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)   # 0/-1: the rest
             bias_api.validate_request(req, svc.engine, len(getattr(svc.tok, "tokens", ())) or None)
-            use_mcp = req.get("dacan_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
+            use_mcp = bool(hub and (not scoped or hub.tools or hub.legacy))
+            use_mcp = use_mcp and tool_choice_of(req.get("tool_choice"))[0] != "none"
             own = {t.get("name") for t in tools or [] if isinstance(t, dict)}   # #592: a second line of defence
             if use_mcp:
                 if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
                     return
-                svc.mcp.wait(10)                                  # servers still starting (only right after start)
-                extra = svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
+                hub.wait(10)                                  # servers still starting (only right after start)
+                extra = hub.template_tools(exclude=own)       # the request's own tools win a name clash
                 use_mcp = bool(extra)
                 tools = (tools or []) + extra or None
             if force and use_mcp:
@@ -5493,7 +5508,7 @@ def make_handler(svc: Service):
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431
-            run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
+            run = run_with_mcp(svc, hub, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if validator is not None:
@@ -6519,6 +6534,7 @@ def main() -> int:
                       ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
         except (OSError, ValueError):
             svc.shared = {}
+    svc.chat_access = cfg.get("chat_access", {})
     if hub is not None:
         import atexit
         svc.mcp = hub

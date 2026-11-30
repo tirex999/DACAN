@@ -57,11 +57,15 @@
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n>System</span></button>
   </nav>
+<div class="conversation-bar" id="conversation-bar">
+  <div id="chat-tabs" class="conversation-tabs" role="tablist" aria-label="Chats" data-i18n-label></div>
+  <button type="button" id="chat-close" title="Close current chat" aria-label="Close current chat" data-i18n-title data-i18n-label>×</button>
+</div>
 <main id="workspace">
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
     <div class="chat-scroll" id="chat-scroll">
-      <div class="chat" id="chat">
+      <div class="chat" id="chat" role="tabpanel">
         <div class="chat-empty" id="chat-empty">
           <div class="launch-copy">
             <h1 data-i18n>What are we working on?</h1>
@@ -76,6 +80,9 @@
             <button type="button" class="starter" data-start="plan">
               <span class="starter-icon"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-layers"/></svg></span><span data-i18n>Make a plan</span>
             </button>
+            <button type="button" class="starter" id="setup-help">
+              <span class="starter-icon"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg></span><span data-i18n>Set up DACAN</span>
+            </button>
           </div>
           </div>
           <div class="welcome-cover launch-art" aria-hidden="true"></div>
@@ -84,6 +91,12 @@
     </div>
     <div class="composer-wrap">
       <form class="st-composer" id="composer">
+        <div class="chat-access">
+          <label><input id="chat-internet" type="checkbox" disabled> <span data-i18n>Internet search</span></label>
+          <label><input id="chat-ssh" type="checkbox" disabled> SSH</label>
+          <select id="chat-host" aria-label="SSH profile" data-i18n-label hidden></select>
+          <span id="access-note" class="muted" hidden></span>
+        </div>
         <div class="attachments" id="attachments" hidden></div>
         <textarea id="input" rows="2" placeholder="Message the model&hellip;" aria-label="Message" data-i18n-placeholder
           data-i18n-label></textarea>
@@ -113,14 +126,15 @@
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
       <div class="telemetry-heading"><h1 class="page-title" data-i18n>Engine telemetry</h1><a class="deck-link" href="#requests" data-i18n>Request journal</a></div>
-      <div class="telemetry-tabs" role="group" aria-label="Telemetry sections" data-i18n-label>
-        <button type="button" data-trace-tab="flow" aria-pressed="true" data-i18n>Throughput</button>
-        <button type="button" data-trace-tab="hardware" aria-pressed="false" data-i18n>Hardware</button>
-        <button type="button" data-trace-tab="memory" aria-pressed="false" data-i18n>Context and cache</button>
+      <nav class="telemetry-tabs" aria-label="Telemetry sections" data-i18n-label>
+        <button type="button" data-trace-tab="flow" aria-controls="monitor-flow" data-i18n>Throughput</button>
+        <button type="button" data-trace-tab="hardware" aria-controls="monitor-hardware" data-i18n>Hardware</button>
+        <button type="button" data-trace-tab="memory" aria-controls="monitor-memory" data-i18n>Context and cache</button>
+        <button type="button" data-trace-tab="ledger" aria-controls="monitor-ledger" data-i18n>Recent requests</button>
         <label class="plot-window"><span data-i18n>Sample window</span>
-            <select id="plot-window"><option value="15">15</option><option value="30">30</option><option value="60" selected>60</option></select></label>
-      </div>
-      <div class="telemetry-panel" data-trace-panel="flow">
+          <select id="plot-window"><option value="15">15</option><option value="30">30</option><option value="60" selected>60</option></select></label>
+      </nav>
+      <div class="telemetry-panel" data-trace-panel="flow" id="monitor-flow" tabindex="-1">
         <div class="trace-board"><article class="trace-channel trace-prefill">
           <h2><i aria-hidden="true"></i><span data-i18n>Prompt prefill</span></h2>
           <div class="trace-value" id="mv-prefill">—</div>
@@ -143,7 +157,16 @@
           </div>
           <div class="trace-axis"><span id="samples-speed"></span><span id="peak-speed"></span></div>
         </article></div>
+        <h2 class="section-title" data-i18n>System readings</h2>
+        <div class="metrics" id="metrics"></div>
         <dl class="dispatch-counts"><div><dt data-i18n>In queue</dt><dd id="flow-queue">—</dd></div><div><dt data-i18n>Reading now</dt><dd id="flow-read">—</dd></div><div><dt data-i18n>Generating now</dt><dd id="flow-write">—</dd></div></dl>
+      <div class="timing-caption" data-i18n>Last completed request</div>
+        <dl class="timing-strip" aria-label="Last completed request" data-i18n-label>
+          <div><dt data-i18n>Time to first token</dt><dd id="timing-ttft">–</dd></div>
+          <div><dt data-i18n>Native decode</dt><dd id="timing-native">–</dd></div>
+          <div><dt data-i18n>Drafts accepted</dt><dd id="timing-drafts">–</dd></div>
+          <div><dt data-i18n>VRAM hit rate</dt><dd id="timing-hit">–</dd></div>
+        </dl>
       <div class="st-card state-card">
         <div class="state-card__head">
           <span class="card-title" data-i18n>Model state</span>
@@ -160,37 +183,17 @@
       </div>
 
 
-        <details class="counter-table"><summary data-i18n>Recent request counters</summary>
-        <div class="st-card req-card">
-          <div class="req-head"><span class="card-title" data-i18n>Recent requests</span>
-            <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n>Show all</button></div>
-          <div class="table-wrap" id="req-wrap">
-            <table class="st-table">
-              <thead><tr><th data-i18n>Time</th><th data-i18n>Status</th><th class="num" data-i18n>Prompt</th><th class="num" data-i18n>Reused</th><th class="num" data-i18n>Output</th>
-                <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)" data-i18n data-i18n-title>Prefill t/s</th><th class="num" data-i18n>Decode t/s</th><th class="num" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)" data-i18n data-i18n-title>VRAM hit rate</th><th class="num" data-i18n>Duration</th></tr></thead>
-              <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n>No requests yet</td></tr></tbody>
-            </table>
-          </div>
-          <p class="muted req-totals" id="req-totals"></p>
-        </div>
-        </details>
+
       </div>
-      <div class="telemetry-panel" data-trace-panel="hardware" hidden>
-        <h2 class="section-title" data-i18n>Compute devices</h2><div class="devices" id="devices" hidden></div>
-        <h2 class="section-title" data-i18n>System readings</h2>
-      <div class="metrics" id="metrics">
-        <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
-      </div>
+      <div class="telemetry-panel" data-trace-panel="hardware" id="monitor-hardware" tabindex="-1">
+        <h2 class="section-title" data-i18n>Compute devices</h2>
+        <div class="devices" id="devices"></div>
+        <p class="muted" id="devices-empty" hidden data-i18n>No device inventory reported</p>
 
 
-      <div class="st-card mcp-card" id="mcp-card" hidden>
-        <div class="req-head"><span class="card-title" data-i18n>MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
-        <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note" data-i18n>Their tools run on this PC with your rights, when the model decides to call them
-          (in this page's chat only; switch it off in Sampling).</p>
+
       </div>
-      </div>
-      <div class="telemetry-panel" data-trace-panel="memory" hidden>
+      <div class="telemetry-panel" data-trace-panel="memory" id="monitor-memory" tabindex="-1">
         <div class="st-card ctx-card">
           <span class="card-title" data-i18n>Context fill</span>
           <div class="ctx-gauge">
@@ -216,6 +219,27 @@
         <p class="muted small cc-note" id="cc-note"></p>
       </div>
 
+      </div>
+      <div class="telemetry-panel" data-trace-panel="ledger" id="monitor-ledger" tabindex="-1">
+        <div class="st-card req-card">
+          <div class="req-head"><span class="card-title" data-i18n>Recent requests</span>
+            <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n>Show all</button></div>
+          <div class="table-wrap" id="req-wrap">
+            <table class="st-table">
+              <thead><tr><th data-i18n>Time</th><th data-i18n>Status</th><th class="num" data-i18n>Prompt</th><th class="num" data-i18n>Reused</th><th class="num" data-i18n>Output</th>
+                <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)" data-i18n data-i18n-title>Prefill t/s</th><th class="num" data-i18n>Decode t/s</th><th class="num" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)" data-i18n data-i18n-title>VRAM hit rate</th><th class="num" data-i18n>Duration</th></tr></thead>
+              <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n>No requests yet</td></tr></tbody>
+            </table>
+          </div>
+          <p class="muted req-totals" id="req-totals"></p>
+        </div>
+
+      <div class="st-card mcp-card" id="mcp-card" hidden>
+        <div class="req-head"><span class="card-title" data-i18n>MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
+        <div class="mcp-list" id="mcp-list"></div>
+        <p class="muted small mcp-note" data-i18n>Their tools run on this PC with your rights, when the model decides to call them
+          (in this page's chat only; switch it off in Sampling).</p>
+      </div>
       </div>
     </div>
   </section>

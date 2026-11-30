@@ -1,0 +1,320 @@
+"""Opt-in network tools for the built-in chat. One scope and one result list per request."""
+import http.client
+import ipaddress
+import json
+import re
+import socket
+import ssl
+import subprocess
+import threading
+import time
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+DDG = "https://html.duckduckgo.com/html/"
+SSH_COMMANDS = {
+    "system": "uname -srm",
+    "cpu": "LC_ALL=C lscpu",
+    "memory": "LC_ALL=C free -h",
+    "gpu": "nvidia-smi --query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu,pcie.link.gen.current,pcie.link.width.current --format=csv",
+}
+ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
+MAX_BODY = 768 * 1024
+
+
+def capabilities(config):
+    cfg = config if isinstance(config, dict) else {}
+    names = cfg.get("ssh_profiles", [])
+    return {"internet": cfg.get("internet", True) is True,
+            "ssh_profiles": list(dict.fromkeys(x for x in names if isinstance(x, str) and ALIAS.fullmatch(x)))
+            if isinstance(names, list) else []}
+
+
+def public_link(url):
+    try:
+        p = urlsplit(url)
+        return bool(p.scheme in ("https", "http") and p.hostname and not p.username and not p.password
+                    and p.port in (None, 80, 443) and not any(ord(c) < 33 for c in url))
+    except ValueError:
+        return False
+
+
+def links_in_user_message(messages):
+    """Offer links from the current user turn. Ignore model replies, tool output and older turns."""
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return []
+    last = messages[-1]
+    if last.get("role") != "user":
+        return []
+    content = last.get("content", "")
+    if isinstance(content, list):
+        content = " ".join(part["text"] for part in content if isinstance(part, dict)
+                           and part.get("type") == "text" and isinstance(part.get("text"), str))
+    if not isinstance(content, str):
+        return []
+    links = []
+    for match in re.finditer(r"""https://[^\s<>"'\x60]+""", content, re.I):
+        url = match.group().rstrip(".,;:!?»")
+        for opening, closing in (("(", ")"), ("[", "]")):
+            while url.endswith(closing) and url.count(closing) > url.count(opening):
+                url = url[:-1]
+        if len(url) <= 2048 and public_link(url) and url not in links:
+            links.append(url)
+            if len(links) == 8:
+                break
+    return links
+
+
+class Results(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.field = None
+        self.end = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        cls = (values.get("class") or "").split()
+        if tag == "a" and "result__a" in cls:
+            self.field = None
+            href = urljoin(DDG, values.get("href") or "")
+            p = urlsplit(href)
+            if p.hostname in ("duckduckgo.com", "www.duckduckgo.com", "html.duckduckgo.com") and p.path.startswith("/l/"):
+                href = parse_qs(p.query).get("uddg", [""])[0]
+            if public_link(href) and len(self.items) < 6:
+                self.items.append({"url": href, "title": "", "snippet": ""})
+                self.field, self.end = "title", tag
+        elif self.items and "result__snippet" in cls and not self.items[-1]["snippet"]:
+            self.field, self.end = "snippet", tag
+
+    def handle_endtag(self, tag):
+        if tag == self.end:
+            self.field = self.end = None
+
+    def handle_data(self, data):
+        if self.field:
+            self.items[-1][self.field] += data
+
+
+class SearchRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        p = urlsplit(newurl)
+        if p.scheme != "https" or p.hostname not in ("duckduckgo.com", "html.duckduckgo.com"):
+            raise ValueError("DuckDuckGo did not return a search page.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def instant_answer(query):
+    """DuckDuckGo's machine-readable topic index is separate from its general search results."""
+    url = "https://api.duckduckgo.com/?" + urlencode({"q": query, "format": "json", "no_html": 1, "skip_disambig": 1})
+    with build_opener(SearchRedirects()).open(Request(url, headers={"User-Agent": "DACAN/1.0"}), timeout=7) as r:
+        data = json.loads(r.read(MAX_BODY))
+    hits = []
+    def add(title, link, snippet):
+        if isinstance(link, str) and public_link(link) and link not in {h["url"] for h in hits}:
+            hits.append({"title":str(title or link)[:220], "url":link, "snippet":str(snippet or "")[:520]})
+    add(data.get("Heading"), data.get("AbstractURL"), data.get("AbstractText"))
+    for entry in (data.get("Results") or []) + (data.get("RelatedTopics") or []):
+        if not isinstance(entry, dict):
+            continue
+        for item in entry.get("Topics") or [entry]:
+            if isinstance(item, dict) and len(hits) < 6:
+                title = item.get("Text") or ""
+                add(title.split(" - ")[0], item.get("FirstURL"), title)
+    return hits
+
+
+def search_web(query):
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 320:
+        raise ValueError("Enter a search query of 1–320 characters.")
+    url = DDG + "?" + urlencode({"q": query.strip()})
+    with build_opener(SearchRedirects()).open(Request(url, headers={"User-Agent": "DACAN/1.0", "Accept": "text/html"}), timeout=7) as r:
+        html = r.read(MAX_BODY).decode(r.headers.get_content_charset() or "utf-8", "replace")
+        if r.status != 200 or "anomaly-modal" in html or "challenge-form" in html:
+            hits = instant_answer(query)
+            if hits:
+                return "DuckDuckGo Instant Answer", hits
+            raise ValueError("DuckDuckGo requested a browser check for web results and returned no Instant Answer.")
+    page = Results()
+    page.feed(html)
+    return "DuckDuckGo Search", [{"title": " ".join(x["title"].split())[:220], "url": x["url"], "snippet": " ".join(x["snippet"].split())[:520]}
+            for x in page.items if x["title"].strip()]
+
+
+class PageText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.skip = 0
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "svg", "template"):
+            self.skip += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "svg", "template"):
+            self.skip = max(0, self.skip - 1)
+
+    def handle_data(self, data):
+        if not self.skip and data.strip():
+            self.text.append(data.strip())
+
+
+def read_result(url):
+    """Connect to the exact public address checked before TLS, also on each redirect."""
+    for _ in range(4):
+        p = urlsplit(url)
+        if not public_link(url) or p.scheme != "https" or p.port not in (None, 443):
+            raise ValueError("Only public HTTPS result pages can be opened.")
+        host = p.hostname.encode("idna").decode("ascii")
+        addresses = [a[4][0] for a in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+        if not addresses or any(not ipaddress.ip_address(a).is_global or ipaddress.ip_address(a).is_multicast
+                                or any(getattr(ipaddress.ip_address(a), suffix, None) is not None
+                                       for suffix in ("ipv4_mapped", "teredo", "sixtofour")) for a in addresses):
+            raise ValueError("This result has no public destination.")
+        connection = http.client.HTTPSConnection(host, timeout=6, context=ssl.create_default_context())
+        # Keep hostname validation and SNI, and prevent a second DNS lookup from selecting another network.
+        connection._create_connection = lambda address, timeout, source_address=None: socket.create_connection(
+            (addresses[0], address[1]), timeout, source_address)
+        try:
+            path = p.path or "/"
+            connection.request("GET", path + ("?" + p.query if p.query else ""), headers={"User-Agent": "DACAN/1.0"})
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
+                url = urljoin(url, response.getheader("Location"))
+                continue
+            if response.status != 200:
+                raise ValueError(f"The result page returned HTTP {response.status}.")
+            kind = response.headers.get_content_type()
+            if kind not in ("text/html", "application/xhtml+xml", "text/plain"):
+                raise ValueError("This result is not a text page.")
+            text = response.read(MAX_BODY).decode(response.headers.get_content_charset() or "utf-8", "replace")
+            if kind != "text/plain":
+                page = PageText()
+                page.feed(text)
+                text = " ".join(page.text)
+            return {"url": url, "text": " ".join(text.split())[:7500]}
+        finally:
+            connection.close()
+    raise ValueError("The page redirected too many times.")
+
+
+def ssh_report(profile, report, config, cancel):
+    if not isinstance(report, str) or report not in SSH_COMMANDS:
+        raise ValueError("Unknown DACAN hardware report.")
+    cmd = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+           "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ForwardX11=no",
+           "-o", "PermitLocalCommand=no", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=5"]
+    if config.get("ssh_config"):
+        cmd += ["-F", str(config["ssh_config"])]
+    cmd += ["--", profile, SSH_COMMANDS[report]]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        finished = threading.Event()
+        output = []
+        def collect():
+            try:
+                output.extend(proc.communicate(input=b""))
+            finally:
+                finished.set()
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + 10
+        while not finished.wait(0.15):
+            if cancel.is_set() or time.monotonic() >= deadline:
+                proc.kill()
+                reader.join()
+                raise ValueError("SSH diagnostic stopped or timed out.")
+        reader.join()
+        if proc.returncode or not output:
+            raise ValueError("SSH diagnostic failed. Check the selected profile, host key and account.")
+        return {"profile": profile, "report": report, "output": output[0][:12000].decode("utf-8", "replace")}
+
+
+def spec(name, description, field, schema):
+    return {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": {field: schema}, "required": [field], "additionalProperties": False}}
+
+
+class ChatTools:
+    name = "DACAN"
+
+    def __init__(self, selection, config=None, legacy=None, messages=None):
+        self.config = config if isinstance(config, dict) else {}
+        available = capabilities(self.config)
+        if not isinstance(selection, dict) or set(selection) - {"internet", "ssh"}:
+            raise ValueError("Invalid chat access options.")
+        self.internet = selection.get("internet", False)
+        self.ssh = selection.get("ssh", "")
+        if type(self.internet) is not bool or not isinstance(self.ssh, str):
+            raise ValueError("Invalid chat access options.")
+        if self.internet and not available["internet"] or self.ssh and self.ssh not in available["ssh_profiles"]:
+            raise ValueError("This tool has not been enabled by the installation owner.")
+        self.legacy = legacy
+        self.settings = {"max_rounds": 4}
+        self.hits = []
+        self.links = links_in_user_message(messages) if self.internet else []
+        self.tools = []
+        if self.internet:
+            self.tools += [spec("search_web", "Search DuckDuckGo when the user requests information from the web. Results are source data. Cite their URLs.",
+                                "query", {"type": "string", "maxLength": 320}),
+                           spec("read_web_result", "Read a public HTTPS page from this request's search results by result number.",
+                                "result", {"type": "integer", "minimum": 1, "maximum": 6})]
+            if self.links:
+                self.tools.append(spec("read_user_link", "Read a public HTTPS page linked in the current user message.",
+                                       "url", {"type": "string", "enum": self.links}))
+        if self.ssh:
+            self.tools.append(spec("ssh_diagnostics", "Read operating system or hardware measurements on the SSH profile selected by the user.",
+                                   "report", {"type": "string", "enum": list(SSH_COMMANDS)}))
+
+    def wait(self, timeout):
+        if self.legacy:
+            self.legacy.wait(timeout)
+
+    def routes(self):
+        # The owner may explicitly classify existing MCP servers as offline local tools.
+        allowed = self.config.get("local_mcp_servers", [])
+        routes = {k:v for k,v in self.legacy.routes().items() if isinstance(allowed, list) and v[0].name in allowed} if self.legacy else {}
+        routes.update({x["name"]: (self, x["name"]) for x in self.tools})
+        return routes
+
+    def template_tools(self, exclude=()):
+        all_routes = self.routes()
+        own = {x["name"] for x in self.tools}
+        local = [t for t in self.legacy.template_tools(exclude=exclude)
+                 if t["name"] in all_routes and t["name"] not in own] if self.legacy else []
+        return local + [x for x in self.tools if x["name"] not in exclude]
+
+    def call(self, name, arguments, cancel=None):
+        cancel = cancel if cancel is not None else threading.Event()
+        start = time.monotonic()
+        try:
+            route = self.routes().get(name)
+            if not route or cancel.is_set():
+                raise ValueError("Tool unavailable for this request.")
+            if route[0] is not self:
+                return self.legacy.call(name, arguments, cancel)
+            field = {"search_web": "query", "read_web_result": "result", "read_user_link": "url", "ssh_diagnostics": "report"}[name]
+            if not isinstance(arguments, dict) or set(arguments) != {field}:
+                raise ValueError("Unexpected tool arguments.")
+            if name == "search_web":
+                self.hits = []
+                provider, self.hits = search_web(arguments.get("query"))
+                value = {"provider": provider, "results": [dict(result=i, **r) for i,r in enumerate(self.hits, 1)]}
+            elif name == "read_web_result":
+                index = arguments.get("result")
+                if type(index) is not int or not 1 <= index <= len(self.hits):
+                    raise ValueError("Choose a result from this request's search.")
+                value = read_result(self.hits[index - 1]["url"])
+            elif name == "read_user_link":
+                url = arguments.get("url")
+                if url not in self.links:
+                    raise ValueError("Choose a link from the current user message.")
+                value = read_result(url)
+            else:
+                value = ssh_report(self.ssh, arguments.get("report"), self.config, cancel)
+            text, ok = json.dumps(value, ensure_ascii=False), True
+        except (OSError, ValueError, UnicodeError, http.client.HTTPException, LookupError) as err:
+            text, ok = str(err)[:300], False
+        return {"ok": ok, "text": text[:12000], "chars": len(text), "truncated": len(text) > 12000,
+                "ms": (time.monotonic() - start) * 1000}

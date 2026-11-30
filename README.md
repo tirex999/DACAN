@@ -27,6 +27,10 @@ Use the bottom navigation to switch between the chat, telemetry, request journal
 
 Open `/#monitor` for prefill and decode traces, device inventory, context and cache. The request journal at `/#requests` shows durations and token counts from server metrics. The optional `/api-monitor` also shows captured request bodies when enabled. The previews use sample data. [Engine telemetry](docs/ui/engine-monitor.webp) · [Request journal](docs/ui/request-journal.webp)
 
+**Multiple chats.** New chat opens a tab. Submit work in another tab while an answer is streaming. Each tab keeps its own history, draft, Stop button and tool permissions. A single-slot engine serves the submitted requests in queue order.
+
+**Setup and tools.** Choose **Set up DACAN** in a new chat for recommendations based on the installation's hardware and supported settings. Review the current and proposed values before saving. **Internet search** uses DuckDuckGo and can open a public HTTPS link in your message. **SSH** enables diagnostics on the owner's selected host profile. Both checkboxes start off in every new chat. [Configure chat access](docs/DETAILS.md#web-chat-access)
+
 ## Which build to use
 
 | Build | Status on 29 November 2026 |

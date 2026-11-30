@@ -1282,6 +1282,27 @@ one the client sent. The author measured, with Codex CLI 0.160.0 and an engine t
 that a compaction after an 85,000-token conversation reused 84,895 of its 84,997 tokens and read 102; without it, 41 of
 80,683.
 
+## Web chat access
+
+Each new conversation starts with Internet search and SSH off. A choice applies to that conversation and is saved in its browser. Turning an active permission off stops that tab's current request. Other tabs keep their own tasks and permissions.
+
+For a new local installation, select **Set up DACAN** in a new chat. The assistant receives the CPU, RAM, reported GPUs and configurable values from this DACAN service. A proposed change shows the current and suggested values. **Save these settings** writes the reviewed values through the normal configuration API. They take effect the next time the model starts.
+
+**Internet search.** Enable it beside the message box to let the model search DuckDuckGo and read public HTTPS pages from its results or from links in your current message. Opening a supplied link goes directly to that site. Search sends the query to DuckDuckGo. The tool result identifies general web results or DuckDuckGo Instant Answer topics. An installation with restricted outbound networking can turn the tool off for all chats in its model run configuration.
+
+**SSH.** The owner sets up a named OpenSSH profile on the machine that runs DACAN, under the operating-system account that runs the server. Test a normal connection to that alias and verify the host key before enabling it. For example, an alias named `my-rig` can be enabled by adding this section to the model's existing run JSON:
+
+```json
+"chat_access": {
+  "internet": true,
+  "ssh_profiles": ["my-rig"]
+}
+```
+
+An optional `ssh_config` in this section points to a dedicated OpenSSH config file. After the server loads the configuration, check **SSH** in the desired chat and select the profile if there are several. The model can ask for fixed system, CPU, memory and NVIDIA GPU reports. Credentials stay with the SSH client on the server. With an empty profile list the SSH control stays disabled. On a shared installation, users with access to the owner's tool-enabled chat can obtain the listed hardware reports.
+
+To enforce a server-wide local-only deployment, use `"chat_access": {"internet": false, "ssh_profiles": []}`. Existing firewalls still govern outgoing connections. Third-party MCP servers can be exposed in these scoped chats by listing specifically offline servers by name in `chat_access.local_mcp_servers` and enabling MCP in chat settings. API clients using the existing `dacan_mcp` protocol keep their configured tools.
+
 ## Tools from MCP servers
 
 The chat page can give the model tools from [MCP](https://modelcontextprotocol.io) servers, as LM Studio and Claude

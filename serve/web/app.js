@@ -82,6 +82,7 @@ function showTab(name) {
   }
   for (const v of ["chat", "monitor", "requests", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  $("conversation-bar").hidden = tab !== "chat";
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();
   if (tab === "about") loadConfig();
@@ -180,6 +181,7 @@ function buildMetricCards() {
     <div class="metric-card resource-row" data-metric="${m.key}">
       <span class="resource-name">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
       <strong class="resource-value" id="mv-${m.key}">–</strong>
+      <div class="reading-scale" id="meter-${m.key}" hidden aria-hidden="true"><i></i></div>
       <span class="resource-note" id="ms-${m.key}"></span>
       <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
         <path class="area" fill="currentColor" opacity=".10"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
@@ -198,22 +200,18 @@ function buildDevices(st) {
   const key = JSON.stringify([LANG, st.cpu_name, gpus.map(g => [g.index, g.bus, g.name, g.numa]), sockets.map(s => [s.node, s.threads])]);
   if (key === devicesKey) return;
   const box = $("devices");
-  const expanded = new Set([...box.querySelectorAll("details[open]")].map(node => node.dataset.device));
-  const firstView = !box.querySelector("details");
   devicesKey = key;
   box.hidden = !gpus.length && !sockets.length;
+  $("devices-empty").hidden = !box.hidden;
   const row = (id, label) => `<div><dt>${esc(t(label))}</dt><dd id="${id}">–</dd></div>`;
   function device(kind, i, identity, label, name, bus, data) {
     const id = `${kind}${i}`;
-    const open = expanded.has(identity) || (firstView && (gpus.length ? kind === "gpu" : kind === "cpu") && i === 0);
-    return `<details class="device-line" data-kind="${kind}" data-device="${esc(identity)}"${open ? " open" : ""}>
-      <summary><span class="device-kind">${icon(kind, "st-icon st-icon--sm")}${esc(label)}</span>
+    return `<article class="device-line" data-kind="${kind}" data-device="${esc(identity)}">
+      <header class="device-head"><span class="device-kind">${icon(kind, "st-icon st-icon--sm")}${esc(label)}</span>
         <span class="device-name"><strong>${esc(name)}</strong><small>${esc(bus)}</small></span>
         ${sparkSvg("sp-" + id, kind === "cpu" ? "info" : "")}
         <span class="device-load"><strong id="dv-${id}">–</strong><small>${esc(t("load"))}</small></span>
-        <span class="device-toggle" aria-hidden="true"></span>
-      </summary><dl class="device-specs">${data.map(([field, title]) => row(`dv-${id}-${field}`, title)).join("")}</dl>
-    </details>`;
+      </header><dl class="device-specs">${data.map(([field, title]) => row(`dv-${id}-${field}`, title)).join("")}</dl></article>`;
   }
   const gpuFields = [["mem","VRAM"], ["pcie","PCIe"], ["power","Power"], ["temp","Temperature"],
     ["smclock","SM clock"], ["memclock","VRAM clock"], ["hotspot","Hot spot"], ["vramtemp","VRAM temp"]];
@@ -226,13 +224,22 @@ function setText(id, text) { const el = $(id); if (el) el.textContent = text == 
 
 function spark(id, values, max) {
   const svg = $(id);
-  const v = (values || []).map((x) => (x == null ? 0 : x));
-  if (v.length < 2) { svg.querySelector(".line").setAttribute("d", ""); svg.querySelector(".area").setAttribute("d", ""); return; }
-  const top = Math.max(max || 0, ...v, 1);
-  const pts = v.map((x, i) => [(i / (v.length - 1)) * 100, 30 - (x / top) * 26]);
-  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(2)},${p[1].toFixed(2)}`).join("");
+  if (!svg) return;
+  const samples = (values || []).slice(-traceWindow);
+  const top = Math.max(max || 0, ...samples.filter(Number.isFinite), 1);
+  let line = "", area = "", segment = "", start = 0, end = 0;
+  function close() {
+    if (segment) { line += segment; area += segment + "L" + end + ",32L" + start + ",32Z"; segment = ""; }
+  }
+  samples.forEach((v, i) => {
+    if (!Number.isFinite(v)) { close(); return; }
+    end = (i * 100 / Math.max(1, samples.length - 1)).toFixed(2);
+    if (!segment) start = end;
+    segment += (segment ? "L" : "M") + end + "," + (30 - 26 * v / top).toFixed(2);
+  });
+  close();
   svg.querySelector(".line").setAttribute("d", line);
-  svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
+  svg.querySelector(".area").setAttribute("d", area);
 }
 function journalPrefillRate(r) {
   const fresh = Math.max(0, (r.prompt_tokens || 0) - (r.reused || 0));
@@ -274,8 +281,9 @@ for (const button of document.querySelectorAll("[data-system-tab]")) {
 }
 for (const button of document.querySelectorAll("[data-trace-tab]")) {
   button.onclick = () => {
-    for (const tabButton of document.querySelectorAll("[data-trace-tab]")) tabButton.setAttribute("aria-pressed", String(tabButton === button));
-    for (const panel of document.querySelectorAll("[data-trace-panel]")) panel.hidden = panel.dataset.tracePanel !== button.dataset.traceTab;
+    const section = $(button.getAttribute("aria-controls"));
+    section.focus({preventScroll: true});
+    section.scrollIntoView({block: "start"});
   };
 }
 
@@ -482,6 +490,21 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   }
   spark("sp-disk", h.disk_read_mb);
 
+  const scales = {gpu: [hw.gpu_util, 100], cpu: [hw.cpu, 100], vram: [hw.gpu_mem_used, hw.gpu_mem_total],
+                  temp: [hw.gpu_temp, 100], power: [hw.gpu_power, hw.gpu_power_limit]};
+  for (const [key, [used, maximum]] of Object.entries(scales)) {
+    const meter = $("meter-" + key);
+    meter.hidden = !Number.isFinite(used) || !(maximum > 0);
+    if (!meter.hidden) meter.style.setProperty("--fill", Math.min(100, Math.max(0, 100 * used / maximum)) + "%");
+  }
+  const done = requests[0];
+  const nativeRate = done && !done.native_counters_partial && done.timing_source !== "observed_batch" ? done.decode_tok_s : null;
+  setText("timing-ttft", done?.first_token_s == null ? null : fmt(done.first_token_s, 2) + " " + t("s"));
+  setText("timing-native", nativeRate == null ? null : fmt(nativeRate, 1) + " " + t("t/s"));
+  setText("timing-drafts", done?.drafts_accepted == null || done?.drafts_offered == null ? null :
+          fmt(done.drafts_accepted) + " / " + fmt(done.drafts_offered));
+  setText("timing-hit", done?.hit_rate == null ? null : fmt(100 * done.hit_rate, 1) + "%");
+
   // DACAN: a card per GPU and per socket
   buildDevices(st);
   const sg = st.gpus || [];
@@ -501,7 +524,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     setText(`dv-gpu${i}-power`, g.power == null ? null : `${fmt(g.power)} ${t("W")}${g.power_limit ? t(" of {x}", {x: fmt(g.power_limit)}) : ""}`);
     const gn = g.pcie_gen;
     setText(`dv-gpu${i}-pcie`, gn ? `Gen${gn} x${g.pcie_width || "?"}${g.pcie_rx_mb == null ? "" :
-            ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb || 0, (g.pcie_tx_mb || 0) < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
+            ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb, g.pcie_tx_mb < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
   });
   (hw.sockets || []).forEach((s, i) => {
     setText(`dv-cpu${i}`, s.cpu == null ? null : `${fmt(s.cpu)}%`);
@@ -614,9 +637,10 @@ $("req-all").addEventListener("click", () => { reqShowAll = !reqShowAll; if (las
 let mcpInfo = {servers: [], tools: 0}, mcpRetry = null;
 async function loadMcp() {
   try {
-    const r = await fetch("mcp", {headers: headers()});
+    const r = await fetch("mcp?chat_access=1", {headers: headers()});
     if (!r.ok) return;
     mcpInfo = await r.json();
+    setChatAccess(mcpInfo.chat_access);
   } catch (e) { return; /* an older server: no MCP */ }
   renderMcp();
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
@@ -626,10 +650,11 @@ const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-
                    failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
-  $("mcp-card").hidden = !servers.length;
+  $("mcp-card").hidden = false;
+  $("mcp-card").querySelector(".mcp-note").hidden = !servers.length;
   $("mcp-row").hidden = !servers.length;
-  const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
-  $("mcp-sum").textContent = servers.length ? t("{n} tools · {a} of {b} servers connected", {n: mcpInfo.tools || 0, a: ready.length, b: servers.length}) : "";
+  const ready = servers.filter((s) => s.status === "ready");
+  $("mcp-sum").textContent = servers.length ? t("{n} tools · {a} of {b} servers connected", {n: mcpInfo.tools || 0, a: ready.length, b: servers.length}) : t("No MCP servers connected");
   $("mcp-row-sub").textContent = mcpInfo.tools ? t("{n} tools from {names}; the model calls them when it decides to",
                                                    {n: mcpInfo.tools, names: ready.map((s) => s.name).join(", ")})
                                                : t("no server is connected yet (see the Monitor)");
@@ -782,14 +807,122 @@ let settings = (() => {
   }
   return {...DEFAULTS, ...s};
 })();
-let messages = store.get("chat", []);
-let attachments = [];                 // {name, url}
-let busy = null;                      // {controller, msg}
-
-function saveChat() {
-  store.set("chat", messages.map((m) => ({...m, images: (m.images || []).map((i) => ({name: i.name})),
-                                           files: (m.files || []).map((f) => ({name: f.name}))})));
+const CHAT_PREFIX = "dacan.conversation.";
+const chatId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join("");
+function newConversation(saved = {}) {
+  const history = Array.isArray(saved.messages) ? saved.messages : [];
+  for (const msg of history) if (msg.inProgress) { delete msg.inProgress; msg.stopped = true; msg.metaInfo = {...msg.metaInfo, stopped:true}; }
+  return {id: saved.id || chatId(), created: saved.created || Date.now(), messages:history, draft:saved.draft || "",
+          attachments:[], busy:null, internet:saved.internet === true, ssh:typeof saved.ssh === "string" ? saved.ssh : ""};
 }
+function loadConversations() {
+  const found = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(CHAT_PREFIX)) continue;
+      try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (saved && /^[a-f0-9]{32}$/.test(saved.id) && key === CHAT_PREFIX + saved.id) found.push(newConversation(saved));
+      } catch (_) { /* A damaged record does not hide the rest of the workspace. */ }
+    }
+  } catch (_) { /* Private browsing can still run multiple chats in memory. */ }
+  if (!found.length) found.push(newConversation({messages:store.get("chat", [])}));
+  return found.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+}
+const conversations = loadConversations();
+let activeChat = conversations.find(c => c.id === store.get("activeConversation", "")) || conversations[0];
+let storageNotice = false;
+function saveChat(chat = activeChat) {
+  if (!conversations.includes(chat)) return;
+  const messages = chat.messages.map(m => ({...m, images:(m.images || []).map(i => ({name:i.name})),
+                                             files:(m.files || []).map(f => ({name:f.name}))}));
+  try {
+    localStorage.setItem(CHAT_PREFIX + chat.id, JSON.stringify({id:chat.id, created:chat.created, draft:chat.draft,
+                         messages, internet:chat.internet, ssh:chat.ssh}));
+  } catch (_) {
+    if (!storageNotice) { storageNotice = true; toast("warn", t("Chat history could not be saved"), t("Export the chat to keep a copy.")); }
+  }
+}
+function tabTitle(chat) {
+  const first = chat.messages.find(m => m.role === "user");
+  const title = first?.text || first?.files?.[0]?.name || first?.images?.[0]?.name;
+  return title?.trim().replace(/\s+/g," ").slice(0,55) || t("Chat {n}", {n:conversations.indexOf(chat) + 1});
+}
+function drawConversationTabs() {
+  const list = $("chat-tabs"), focused = document.activeElement?.dataset.conversation;
+  list.replaceChildren();
+  for (const chat of conversations) {
+    const button = document.createElement("button");
+    button.type = "button"; button.id = "thread-" + chat.id; button.dataset.conversation = chat.id;
+    button.setAttribute("role","tab"); button.setAttribute("aria-controls","chat");
+    button.setAttribute("aria-selected", String(chat === activeChat)); button.tabIndex = chat === activeChat ? 0 : -1;
+    button.dataset.running = String(!!chat.busy);
+    button.textContent = tabTitle(chat); button.title = button.textContent;
+    if (chat.busy) button.setAttribute("aria-label", button.textContent + " · " + t("Request in progress"));
+    button.onclick = () => selectChat(chat);
+    button.onkeydown = (event) => {
+      const i = conversations.indexOf(chat);
+      const n = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:conversations.length-1}[event.key];
+      if (n == null) return;
+      event.preventDefault(); selectChat(conversations[(n + conversations.length) % conversations.length], true);
+    };
+    list.append(button);
+  }
+  $("chat").setAttribute("aria-labelledby","thread-" + activeChat.id);
+  if (focused && $("thread-" + focused)) $("thread-" + focused).focus({preventScroll:true});
+}
+function selectChat(next, tabFocus = false) {
+  if (next !== activeChat) {
+    activeChat.draft = $("input").value; saveChat();
+    activeChat = next;
+  }
+  store.set("activeConversation", next.id);
+  $("input").value = next.draft; autosize(); renderAttachments(); renderChat(); setBusy(!!next.busy);
+  drawConversationTabs(); refreshAccess();
+  const active = $("thread-" + next.id);
+  active.scrollIntoView({block:"nearest", inline:"nearest"});
+  if (tabFocus) active.focus(); else $("input").focus();
+}
+function createChat() {
+  const next = newConversation(); conversations.push(next); saveChat(next); showTab("chat"); selectChat(next);
+}
+$("chat-close").onclick = () => {
+  const removed = activeChat;
+  if (!confirm(t("Close this chat and remove its saved history?"))) return;
+  if (removed.busy) removed.busy.controller.abort();
+  const i = conversations.indexOf(removed);
+  conversations.splice(i,1);
+  try { localStorage.removeItem(CHAT_PREFIX + removed.id); } catch (_) {}
+  if (!conversations.length) conversations.push(newConversation());
+  selectChat(conversations[Math.min(i,conversations.length-1)]); saveChat();
+};
+let accessInfo = {internet:false, ssh_profiles:[], supported:false};
+function refreshAccess() {
+  const internet = $("chat-internet"), ssh = $("chat-ssh"), profiles = $("chat-host");
+  internet.checked = activeChat.internet && accessInfo.internet;
+  $("chat-internet").title = accessInfo.internet ? "DuckDuckGo" : t("Web search is unavailable on this installation.");
+  internet.disabled = !accessInfo.internet;
+  const names = accessInfo.ssh_profiles;
+  ssh.checked = !!activeChat.ssh && names.includes(activeChat.ssh);
+  ssh.disabled = !names.length;
+  profiles.replaceChildren(...names.map(name => new Option(name,name)));
+  profiles.value = ssh.checked ? activeChat.ssh : names[0] || "";
+  profiles.hidden = !ssh.checked || names.length < 2;
+  const note = $("access-note");
+  note.textContent = !accessInfo.supported ? t("This server offers local chat only.") :
+    !accessInfo.internet && !names.length ? t("Network tools are disabled on this server.") :
+    !names.length ? t("SSH needs a profile from the installation owner.") : "";
+  note.hidden = !note.textContent;
+}
+$("chat-internet").onchange = e => { if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort(); activeChat.internet = e.target.checked && accessInfo.internet; saveChat(); refreshAccess(); };
+$("chat-ssh").onchange = e => { if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort(); activeChat.ssh = e.target.checked ? $("chat-host").value : ""; saveChat(); refreshAccess(); };
+$("chat-host").onchange = e => { if (activeChat.busy) activeChat.busy.controller.abort(); activeChat.ssh = e.target.value; saveChat(); };
+function setChatAccess(info) {
+  accessInfo = {internet:info?.internet === true, ssh_profiles:Array.isArray(info?.ssh_profiles) ? info.ssh_profiles : [], supported:!!info};
+  refreshAccess();
+}
+saveChat();
+
 function timeStr(ms) { return new Date(ms).toLocaleTimeString(locale(), {hour: "2-digit", minute: "2-digit"}); }
 
 function msgEl(m, i) {
@@ -832,7 +965,8 @@ function msgEl(m, i) {
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(t("Copy the answer"))}" title="${esc(t("Copy"))}">${icon("copy")}</button></div>`;
-    updateAssistant(el, m, false);
+    updateAssistant(el, m, activeChat.busy?.msg === m);
+    if (m.setup && !m.inProgress && !m.stopped && !m.error) renderSetupProposal(el,m);
   }
   return el;
 }
@@ -914,9 +1048,9 @@ function updateAssistant(el, m, streaming) {
 function renderChat() {
   const chat = $("chat");
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
-  $("chat-empty").hidden = messages.length > 0;
-  messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
-  if (messages.length) scrollDown(true);
+  $("chat-empty").hidden = activeChat.messages.length > 0;
+  activeChat.messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
+  if (activeChat.messages.length) scrollDown(true);
   else $("chat-scroll").scrollTop = 0;
 }
 function nearBottom() { const s = $("chat-scroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 120; }
@@ -926,15 +1060,15 @@ $("chat").addEventListener("click", (e) => {
   const cc = e.target.closest("[data-code-copy]");
   if (cc) { copyText(cc.closest(".st-code").querySelector("pre").textContent, cc); return; }
   const mc = e.target.closest("[data-msg-copy]");
-  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
+  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(activeChat.messages[i].text, mc); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
   const sum = e.target.closest(".tool-call > summary");
   if (sum) {
     e.preventDefault();
-    const el = sum.closest(".st-msg"), m = messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
+    const el = sum.closest(".st-msg"), m = activeChat.messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
     if (!t) return;
     t.open = !t.open;
-    updateAssistant(el, m, !!busy && busy.msg === m);
+    updateAssistant(el, m, activeChat.busy?.msg === m);
   }
 });
 $("chat").addEventListener("toggle", (e) => {
@@ -943,18 +1077,18 @@ $("chat").addEventListener("toggle", (e) => {
   if (d._auto) { d._auto = false; return; }          // our own open/close, not the user's
   d.dataset.touched = "1";
   const body = d.querySelector(".thinking");
-  if (d.open && body.dataset.pending) { body.textContent = messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
+  if (d.open && body.dataset.pending) { body.textContent = activeChat.messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
 }, true);
 
-function apiMessages() {
+function apiMessages(chat) {
   const out = [];
-  for (const m of messages) {
+  for (const m of chat.messages) {
     if (m.role === "user") {
       const imgs = (m.images || []).filter((i) => i.url);
       const text = userText(m);
       out.push({role: "user", content: imgs.length ? [{type: "text", text},
         ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
-    } else if (!(busy && busy.msg === m)) {            // the answer being asked for now is not history yet
+    } else if (chat.busy?.msg !== m) {            // the answer being asked for now is not history yet
       out.push(...assistantMessages(m));
     }
   }
@@ -1010,23 +1144,30 @@ function metaText(m) {
 }
 
 async function send() {
+  const owner = activeChat;
+  const {messages, attachments} = owner;
   const text = $("input").value.trim();
-  if ((!text && !attachments.length) || busy) return;
+  const setup = owner.preparedSetup;
+  delete owner.preparedSetup;
+  if ((!text && !attachments.length) || owner.busy) return;
   messages.push({role: "user", text, images: attachments.filter((a) => a.kind !== "file"),
                  files: attachments.filter((a) => a.kind === "file"), time: Date.now()});
-  attachments = [];
+  owner.attachments = [];
+  owner.draft = "";
   renderAttachments();
   $("input").value = "";
   autosize();
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
+  if (setup) m.setup = setup;
   messages.push(m);
   renderChat();
-  const el = $("chat").lastElementChild;
+  const index = messages.length - 1;
   const controller = new AbortController();
-  busy = {controller, msg: m};
+  owner.busy = {controller, msg: m}; m.inProgress = true;
+  saveChat(owner); drawConversationTabs();
   setBusy(true);
 
-  const body = {model: health.model, messages: apiMessages(), stream: true,
+  const body = {model: health.model, messages: apiMessages(owner), stream: true,
                 reasoning_effort: settings.thinking};
   if (settings.temperature > 0) {
     Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
@@ -1036,10 +1177,20 @@ async function send() {
   if (settings.seed) body.seed = +settings.seed;
   if (settings.max) body.max_tokens = +settings.max;
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) body.dacan_mcp = true;   // this server may run MCP tools for it
+  if (setup) body.messages.unshift({role:"system", content:setupPrompt(setup)});
+  body.dacan_chat_id = owner.id;
+  body.dacan_access = {internet: owner.internet && accessInfo.internet,
+                       ssh: accessInfo.ssh_profiles.includes(owner.ssh) ? owner.ssh : ""};
+  if (settings.mcp !== false && accessInfo.supported && mcpInfo.tools > 0) body.dacan_mcp = true;
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
+  let savedAt = performance.now();
+  const paint = () => {
+    frame = 0;
+    if (activeChat !== owner) return;
+    const el = $("chat").querySelector(`.st-msg[data-i="${index}"]`);
+    if (el) { updateAssistant(el, m, true); scrollDown(); }
+  };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
@@ -1081,7 +1232,8 @@ async function send() {
           if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
           m.text += d.content;
         }
-        if (!frame) frame = requestAnimationFrame(paint);
+        if (performance.now() - savedAt >= 2500) { saveChat(owner); savedAt = performance.now(); }
+        if (activeChat === owner && !frame) frame = requestAnimationFrame(paint);
       }
     }
   } catch (e) {
@@ -1104,22 +1256,83 @@ async function send() {
   if (ran) info.tools = ran;
   if (m.limit) info.limit = m.limit;
   if (Object.keys(info).length) m.metaInfo = info;
-  busy = null;
-  setBusy(false);
+  owner.busy = null; delete m.inProgress;
   if (frame) cancelAnimationFrame(frame);
-  updateAssistant(el, m, false);
-  saveChat();
-  scrollDown();
-  if (chatStale) { chatStale = false; renderChat(); }   // the language changed while it was writing
+  saveChat(owner); drawConversationTabs();
+  if (activeChat === owner) { setBusy(false); renderChat(); }
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
-$("stop-btn").onclick = () => { if (busy) busy.controller.abort(); };
+$("stop-btn").onclick = () => { if (activeChat.busy) activeChat.busy.controller.abort(); };
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
-$("input").addEventListener("input", autosize);
+$("input").addEventListener("input", () => { autosize(); activeChat.draft = $("input").value; });
+window.addEventListener("pagehide", () => { activeChat.draft = $("input").value; saveChat(); for (const chat of conversations) if (chat !== activeChat && chat.busy) saveChat(chat); });
+
+const setupKeys = new Set(["cpu_threads","max_context","kv_cache","slots"]);
+async function setupConfig() {
+  const response = await fetch("config", {headers:headers()});
+  if (!response.ok) throw new Error(t("Could not read the installation settings."));
+  const config = await response.json();
+  return (config.keys || []).filter(k => setupKeys.has(k.key)).map(({key,value,choices,min,max}) => ({key,value,choices,min,max}));
+}
+function setupPrompt(setup) {
+  return "Help the owner configure this local DACAN installation. The measurements and allowed settings follow. Explain your reasoning in the user's language. If a change is justified, end with one fenced dacan-config JSON object containing only the changed keys and values from these choices or ranges. The owner reviews the proposal. Never assume a benchmark or guaranteed speed. " + JSON.stringify(setup);
+}
+$("setup-help").onclick = async () => {
+  const owner = activeChat;
+  if (owner.busy) return;
+  try {
+    const keys = await setupConfig();
+    if (owner !== activeChat || owner.busy) return;
+    const m = lastMetrics || {}, hw = m.hardware || {}, st = m.hardware_static || {}, engine = m.engine || {};
+    owner.preparedSetup = {keys, model:health.model, cpu:st.cpu_name, cores:st.cores, threads:st.threads,
+      ram_bytes:hw.ram_total, gpus:(st.gpus || []).map((g,i) => ({name:g.name, vram_bytes:hw.gpus?.[i]?.mem_total})),
+      context:engine.max_context, kv_resident:engine.kv_resident, slots:engine.batch_slots};
+    const input = $("input"); input.value = (input.value.trim() ? input.value.trim() + "\n" : "") + t("Recommend DACAN settings for this hardware and explain the trade-offs.");
+    send();
+  } catch (e) { toast("error", t("The request failed"), e.message); }
+};
+function renderSetupProposal(el, message) {
+  const match = /\x60{3}dacan-config\s*\n([\s\S]*?)\n\x60{3}/i.exec(message.text || "");
+  if (!match) return;
+  let proposed;
+  try { proposed = JSON.parse(match[1]); } catch (_) { return; }
+  if (!proposed || typeof proposed !== "object" || Array.isArray(proposed)) return;
+  const changes = {}, was = {};
+  for (const [key,value] of Object.entries(proposed)) {
+    const option = message.setup.keys.find(k => k.key === key && setupKeys.has(key));
+    if (!option || value === null || (option.choices?.length ? !option.choices.includes(value) :
+        !Number.isInteger(value) || option.min == null || option.max == null || value < option.min || value > option.max)) return;
+    if (value !== (option.value ?? null)) { changes[key] = value; was[key] = option.value ?? null; }
+  }
+  if (!Object.keys(changes).length) return;
+  const box = document.createElement("section"); box.className = "setup-proposal";
+  const title = document.createElement("h3"); title.textContent = t("Review proposed settings");
+  const list = document.createElement("dl");
+  for (const [key,value] of Object.entries(changes)) {
+    const name = document.createElement("dt"), oldNew = document.createElement("dd");
+    name.textContent = key; oldNew.textContent = String(was[key] ?? t("Automatic")) + " → " + String(value);
+    list.append(name,oldNew);
+  }
+  const button = document.createElement("button");button.type="button";button.className="st-btn st-btn--secondary";
+  button.textContent = t(message.setupSaved ? "Saved for the next model start." : "Save these settings");button.disabled = !!message.setupSaved;
+  const owner=activeChat;
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const current = await setupConfig();
+      if (Object.keys(was).some(key => !current.some(k => k.key === key && (k.value ?? null) === was[key]))) throw new Error(t("Configuration has changed. Request a fresh recommendation."));
+      const response = await fetch("config", {method:"POST", headers:headers(true), body:JSON.stringify({set:changes})});
+      if (!response.ok) throw new Error((await response.json()).error?.message || "HTTP " + response.status);
+      message.setupSaved = true; saveChat(owner); button.textContent = t("Saved for the next model start.");
+    } catch (e) { button.disabled=false; toast("error", t("The request failed"), e.message); }
+  };
+  box.append(title,list,button);el.append(box);
+}
+
 
 for (const button of document.querySelectorAll("[data-start]")) {
   button.onclick = () => {
@@ -1138,17 +1351,9 @@ for (const button of document.querySelectorAll("[data-start]")) {
   };
 }
 
-$("new-btn").onclick = () => {
-  if (busy) { toast("warn", t("Still writing"), t("Stop the answer first.")); return; }
-  showTab("chat");
-  if (!messages.length) return;
-  const backup = messages;
-  messages = [];
-  saveChat();
-  renderChat();
-  toast("info", t("New chat"), t("The last one was cleared."), 6000, {label: t("Undo"), run: () => { messages = backup; saveChat(); renderChat(); }});
-};
+$("new-btn").onclick = createChat;
 $("export-btn").onclick = () => {
+  const messages = activeChat.messages;
   if (!messages.length) { toast("info", t("Nothing to save yet")); return; }
   const tools = (m) => (m.tools || []).filter((tc) => tc.result != null).map((tc) =>
     `<details><summary>${t("Tool")} ${tc.server ? `${tc.server} / ` : ""}${tc.tool || tc.name}${tc.ok ? "" : t(" (error)")}</summary>\n\n` +
@@ -1170,12 +1375,13 @@ function isTextFile(f) {
          TEXT_EXT.test(f.name) || /(^|[\\/])(makefile|dockerfile|readme|license)$/i.test(f.name);
 }
 function addFiles(files) {
+  const owner = activeChat, attachments = owner.attachments;
   for (const f of files) {
     if (f.type.startsWith("image/")) {
       if (!health.images) { toast("warn", t("Pictures are off"), t("This model was set up for text only.")); continue; }
       if (f.size > 20e6) { toast("warn", t("Picture too large"), t("{name} is over 20 MB.", {name: f.name})); continue; }
       const r = new FileReader();
-      r.onload = () => { attachments.push({kind: "image", name: f.name || t("pasted image"), url: r.result}); renderAttachments(); };
+      r.onload = () => { attachments.push({kind: "image", name: f.name || t("pasted image"), url: r.result}); if (owner === activeChat) renderAttachments(); };
       r.readAsDataURL(f);
       continue;
     }
@@ -1190,7 +1396,7 @@ function addFiles(files) {
       const text = String(r.result);
       if (text.includes("\u0000")) { toast("warn", t("Not a text file"), t("{name} looks like a binary file.", {name: f.name})); return; }
       attachments.push({kind: "file", name: f.name, text});
-      renderAttachments();
+      if (owner === activeChat) renderAttachments();
     };
     r.readAsText(f);
   }
@@ -1206,6 +1412,7 @@ function userText(m) {
   return [m.text, ...files.map(fileBlock)].filter((s) => s).join("\n\n");
 }
 function renderAttachments() {
+  const attachments = activeChat.attachments;
   const box = $("attachments");
   box.hidden = !attachments.length;
   box.innerHTML = "";
@@ -1252,6 +1459,7 @@ function openDrawer(open) {
   $("drawer").inert = !open;
   $("workspace-nav").inert = open;
   $("workspace-dock").inert = open;
+  $("conversation-bar").inert = open;
   $("workspace").inert = open;
   $("sampling-btn").setAttribute("aria-expanded", String(open));
   if (!open && $("drawer").contains(document.activeElement)) $("sampling-btn").focus();
@@ -1420,25 +1628,27 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawe
 // 26.10.2026 (Vadim: «сделай выбор языка в веб морде, на анг и рус, для совсем глупых»): EN | RU in the header and
 // under System > Settings.  A switch rewrites the fixed texts (applyI18n) and draws again what the page wrote itself;
 // an answer being written is drawn again once it ends (its element is the one the stream writes into).
-let chatStale = false;
+
 function relocalize() {
   buildMetricCards();
   devicesKey = "";                                  // the GPU / socket cards are built again by the next render
   healthTexts();
-  setBusy(!!busy);
+  setBusy(!!activeChat.busy);
   outputs();
   if (threadsKey) outputThreads();
   if ($("drawer").dataset.open === "true") loadThreads();
   renderMcp();
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
-  if (busy) chatStale = true; else renderChat();
+  drawConversationTabs(); refreshAccess(); renderChat();
 }
 for (const b of document.querySelectorAll("[data-lang]")) {
   b.addEventListener("click", () => { if (b.dataset.lang !== LANG && setLangValue(b.dataset.lang)) relocalize(); });
 }
 
 // ------------------------------------------------------------------ start
+$("input").value = activeChat.draft;
+drawConversationTabs(); refreshAccess(); autosize();
 setBusy(false);
 healthTexts();
 renderChat();
