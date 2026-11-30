@@ -2,6 +2,11 @@
 
 🇬🇧 [English](README.md) | 🇷🇺 **Русский** · [Выпуски](https://github.com/tirex999/DACAN/releases) · [LGA4189](#замеры-на-lga4189-и-двух-rtx-2080-ti) · [Замеры на X99 НА DDR3!](#замеры-на-x99-на-ddr3) · [❤️ Поддержать проект](#поддержать-проект)
 
+**Кванты DACAN на Hugging Face (NVFP4 + Q8)**
+
+- [Qwen3.8-Flash-Next](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) · [Все файлы Qwen](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Qwen в NVFP4](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/blob/main/Qwen3.8-Flash-Next-NVFP4-experts.bin) — исходная модель из замеров LGA4189 и X99 на DDR3.
+- [Swift 1.5](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN) · [Все файлы Swift](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Swift в NVFP4](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/blob/main/Swift-1.5-Qwen3.8-Flash-Next-NVFP4-experts.bin) — дообученная модель для установки с `--dacan-nvfp4`.
+
 **DACAN** — движок для запуска **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** и дообученных моделей того же устройства, например
 [Swift 1.5](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next), на обычном железе: одна-две игровые карты NVIDIA
 и оперативная память ПК. В комплекте установщик, сервер с API, совместимым с OpenAI и Anthropic, и веб-чат.

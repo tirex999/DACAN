@@ -2,6 +2,11 @@
 
 **English** · [Русский](README.ru.md) · [Published releases](https://github.com/tirex999/DACAN/releases) · [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 benchmarks on DDR3!](#x99-benchmarks-on-ddr3) · [Support the project](#support-the-project)
 
+**DACAN quantized weights on Hugging Face (NVFP4 + Q8)**
+
+- [Qwen3.8-Flash-Next](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) · [All Qwen files](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/tree/main) · [Qwen NVFP4 experts](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/blob/main/Qwen3.8-Flash-Next-NVFP4-experts.bin) — the original model used for the LGA4189 and X99 DDR3 benchmarks.
+- [Swift 1.5](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN) · [All Swift files](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/tree/main) · [Swift NVFP4 experts](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/blob/main/Swift-1.5-Qwen3.8-Flash-Next-NVFP4-experts.bin) — the fine-tune installed by `--dacan-nvfp4`.
+
 DACAN runs Qwen3.8-Flash-Next and compatible fine-tunes such as Swift 1.5 on consumer NVIDIA GPUs with system RAM. The main model has 125B parameters and activates 6B per token. Its n-gram embedding table adds 51B parameters and its multi-token prediction layer adds 4B. DACAN includes a web chat, vision, a live monitor, and OpenAI- and Anthropic-compatible APIs. [Original model](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) · [Swift 1.5 by UkisAI](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next)
 
 DACAN grows out of the Strata project and distributes its engine as a compiled executable. The installer and server use the MIT license. [Project history and credits](#project-documentation-and-licenses)
