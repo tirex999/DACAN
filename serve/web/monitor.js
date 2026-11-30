@@ -55,6 +55,20 @@ function content() {
   const note = pane === "output" && detail.error ? t("Raw model output retained for diagnosis. The API returned an error.") : pane === "input" ? t("Original request body.") : pane === "output" ? t("Model answer. JSON is formatted here for readability.") : pane === "reasoning" ? t("Separate reasoning content, when enabled.") : t("API response body.");
   text("content-note", note + (detail[`${pane}_truncated`] ? " " + t("Monitor capture truncated at 256K characters; the API response was not shortened.") : ""));
 }
+function renderTiming(value) {
+  const stages = [...document.querySelectorAll("[data-stage]")];
+  const known = stages.map(row => value[row.dataset.stage]).filter(v => Number.isFinite(v) && v >= 0);
+  $("api-stages").hidden = !known.length;
+  const scale = Math.max(...known, 0.001);
+  for (const row of stages) {
+    const n = value[row.dataset.stage]; row.hidden = !Number.isFinite(n) || n < 0;
+    if (!row.hidden) {
+      row.querySelector("b").style.width = `${100 * n / scale}%`;
+      row.querySelector("output").textContent = seconds(n);
+    }
+  }
+}
+
 async function showDetail() {
   if (!selected) return;
   const id = selected;
@@ -64,8 +78,7 @@ async function showDetail() {
   text("detail-title", `${value.id} · ${value.path}`);
   text("detail-status", t(value.state)); $("detail-status").className = `tag ${value.state}`;
   text("detail-time", new Date(value.started_at * 1000).toLocaleString(LANG));
-  text("detail-wall", seconds(value.wallclock_s ?? ((Date.now() / 1000) - value.started_at)));
-  text("detail-load", seconds(value.load_s)); text("detail-queue", seconds(value.queue_s)); text("detail-first", seconds(value.first_token_s));
+  renderTiming(value);
   text("detail-prompt", value.usage?.prompt_tokens ?? value.usage?.input_tokens ?? "—");
   text("detail-tokens", value.usage?.completion_tokens ?? value.usage?.output_tokens ?? "—");
   text("detail-speed", speed(value.timings?.predicted_per_second)); text("detail-format", value.response_format || "text");

@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
+<link rel="stylesheet" href="web/telemetry.css">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -28,6 +29,8 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n>Chat</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n>Monitor</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-requests" aria-controls="view-requests" aria-selected="false" data-tab="requests">
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n>Journal</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n>System</span></button>
   </nav>
@@ -112,7 +115,34 @@
   <!-- ============================ Monitor ============================ -->
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
-      <h1 class="page-title" data-i18n>Engine monitor</h1>
+      <div class="telemetry-heading"><h1 class="page-title" data-i18n>Engine telemetry</h1><a class="deck-link" href="#requests" data-i18n>Request journal</a></div>
+      <div class="telemetry-tabs" role="group" aria-label="Telemetry sections" data-i18n-label>
+        <button type="button" data-trace-tab="flow" aria-pressed="true" data-i18n>Throughput</button>
+        <button type="button" data-trace-tab="hardware" aria-pressed="false" data-i18n>Hardware</button>
+        <button type="button" data-trace-tab="memory" aria-pressed="false" data-i18n>Context and cache</button>
+      </div>
+      <div class="telemetry-panel" data-trace-panel="flow">
+        <div class="trace-board"><article class="trace-channel trace-prefill">
+          <h2><i aria-hidden="true"></i><span data-i18n>Prompt prefill</span></h2>
+          <div class="trace-value" id="mv-prefill">—</div>
+          <p class="trace-meaning" id="ms-prefill"></p>
+          <div class="trace-plot">
+            <svg id="sp-prefill" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="trace-empty" id="empty-prefill" data-i18n>Waiting for samples</span>
+          </div>
+          <div class="trace-axis"><span id="samples-prefill"></span><span id="peak-prefill"></span></div>
+        </article>
+        <article class="trace-channel trace-speed">
+          <h2><i aria-hidden="true"></i><span data-i18n>Token decode</span></h2>
+          <div class="trace-value" id="mv-speed">—</div>
+          <p class="trace-meaning" id="ms-speed"></p>
+          <div class="trace-plot">
+            <svg id="sp-speed" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="trace-empty" id="empty-speed" data-i18n>Waiting for samples</span>
+          </div>
+          <div class="trace-axis"><span id="samples-speed"></span><span id="peak-speed"></span></div>
+        </article></div>
+        <dl class="dispatch-counts"><div><dt data-i18n>In queue</dt><dd id="flow-queue">—</dd></div><div><dt data-i18n>Reading now</dt><dd id="flow-read">—</dd></div><div><dt data-i18n>Generating now</dt><dd id="flow-write">—</dd></div></dl>
       <div class="st-card state-card">
         <div class="state-card__head">
           <span class="card-title" data-i18n>Model state</span>
@@ -128,30 +158,8 @@
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
       </div>
 
-      <div class="metrics" id="metrics">
-        <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
-      </div>
-      <div class="devices" id="devices" hidden></div>
 
-      <div class="monitor-row">
-        <div class="st-card ctx-card">
-          <span class="card-title" data-i18n>Context fill</span>
-          <div class="ctx-gauge">
-            <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
-              <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round"
-                      stroke-dasharray="235.6 314.2" transform="rotate(135 60 60)"/>
-              <circle class="st-gauge__fill" id="ctx-fill" cx="60" cy="60" r="50" fill="none" stroke-width="10"
-                      stroke-linecap="round" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
-            </svg>
-            <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
-          </div>
-          <div class="bar-row"><span data-i18n>Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
-          <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
-          <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
-          <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
-        </div>
+        <details class="counter-table"><summary data-i18n>Recent request counters</summary>
         <div class="st-card req-card">
           <div class="req-head"><span class="card-title" data-i18n>Recent requests</span>
             <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n>Show all</button></div>
@@ -164,8 +172,37 @@
           </div>
           <p class="muted req-totals" id="req-totals"></p>
         </div>
+        </details>
+      </div>
+      <div class="telemetry-panel" data-trace-panel="hardware" hidden>
+        <h2 class="section-title" data-i18n>Compute devices</h2><div class="devices" id="devices" hidden></div>
+        <h2 class="section-title" data-i18n>System readings</h2>
+      <div class="metrics" id="metrics">
+        <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
       </div>
 
+
+      <div class="st-card mcp-card" id="mcp-card" hidden>
+        <div class="req-head"><span class="card-title" data-i18n>MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
+        <div class="mcp-list" id="mcp-list"></div>
+        <p class="muted small mcp-note" data-i18n>Their tools run on this PC with your rights, when the model decides to call them
+          (in this page's chat only; switch it off in Sampling).</p>
+      </div>
+      </div>
+      <div class="telemetry-panel" data-trace-panel="memory" hidden>
+        <div class="st-card ctx-card">
+          <span class="card-title" data-i18n>Context fill</span>
+          <div class="ctx-gauge">
+            <div class="context-track" aria-hidden="true"><span id="ctx-fill"></span></div>
+            <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
+          </div>
+          <div class="bar-row"><span data-i18n>Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
+          <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
+          <div class="bar-row"><span data-i18n>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
+          <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
+          <div class="bar-row"><span data-i18n>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
+          <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
+        </div>
       <div class="st-card cc-card" id="cc-card">
         <div class="req-head"><span class="card-title" data-i18n>Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
         <div class="cc-bars" id="cc-bars" hidden>
@@ -178,11 +215,35 @@
         <p class="muted small cc-note" id="cc-note"></p>
       </div>
 
-      <div class="st-card mcp-card" id="mcp-card" hidden>
-        <div class="req-head"><span class="card-title" data-i18n>MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
-        <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note" data-i18n>Their tools run on this PC with your rights, when the model decides to call them
-          (in this page's chat only; switch it off in Sampling).</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="view view--requests" id="view-requests" role="tabpanel" aria-labelledby="tab-btn-requests" hidden>
+    <div class="journal">
+      <header class="journal-head">
+        <div class="journal-heading"><h1 data-i18n>Request journal</h1><a href="#monitor" class="journal-back" data-i18n>Engine telemetry</a></div>
+        <div class="journal-sum">
+          <div><span data-i18n>Requests retained</span><strong id="jr-count">—</strong></div>
+          <div><span data-i18n>In queue</span><strong id="jr-queued">—</strong></div>
+          <div><span data-i18n>Reading now</span><strong id="jr-reading">—</strong></div>
+          <div><span data-i18n>Generating now</span><strong id="jr-generating">—</strong></div>
+        </div>
+      </header>
+      <section class="journal-history" aria-labelledby="jr-chart-title">
+        <div class="jr-section-title"><h2 id="jr-chart-title" data-i18n>Duration by request</h2><span id="jr-scale"></span></div>
+        <div id="jr-bars" class="jr-bars"></div><div class="jr-axis"><span data-i18n>Oldest</span><span data-i18n>Newest</span></div>
+      </section>
+      <div class="jr-split">
+        <section class="jr-index"><div class="jr-section-title"><h2 data-i18n>Requests</h2>
+          <select id="jr-filter" aria-label="Request status" data-i18n-label><option value="all" data-i18n>All statuses</option><option value="done" data-i18n>Completed</option><option value="stopped" data-i18n>Stopped</option><option value="error" data-i18n>Errors</option></select>
+        </div><div id="jr-list"></div></section>
+        <section class="jr-detail" aria-labelledby="jr-title"><div class="jr-section-title"><h2 id="jr-title" data-i18n>Request details</h2><time id="jr-time"></time></div>
+          <p id="jr-empty" class="muted" data-i18n>No requests yet</p><div id="jr-data" hidden>
+            <div class="jr-result"><span id="jr-result"></span><strong id="jr-wall"></strong></div>
+            <dl class="jr-facts" id="jr-facts"></dl>
+          </div>
+        </section>
       </div>
     </div>
   </section>
@@ -303,6 +364,7 @@
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
 <script src="web/i18n.js"></script>
+<script src="web/journal.js"></script>
 <script src="web/app.js"></script>
 </body>
 </html>

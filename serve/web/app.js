@@ -74,13 +74,13 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 
 let tab = "chat";
 function showTab(name) {
-  tab = ["chat", "monitor", "about"].includes(name) ? name : "chat";
+  tab = ["chat", "monitor", "requests", "about"].includes(name) ? name : "chat";
   for (const b of document.querySelectorAll(".st-tab")) {
     const selected = b.dataset.tab === tab;
     b.setAttribute("aria-selected", String(selected));
     b.tabIndex = selected ? 0 : -1;
   }
-  for (const v of ["chat", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["chat", "monitor", "requests", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();
@@ -166,7 +166,6 @@ async function loadHealth() {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
   {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100},
   {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
   {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
@@ -177,21 +176,15 @@ const METRICS = [
 ];
 // the eight cards, in the page's language (built again on a language switch)
 function buildMetricCards() {
-  $("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card" data-metric="${m.key}"><div class="st-metric">
-    <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
-    ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${esc(t("Decode"))}</span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">${esc(t("Prefill"))}</span></div>
-    </div>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
-    <span class="st-metric__sub" id="ms-${m.key}"></span>`}
-    <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
-      <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
-      stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-      ${m.key === "speed" ? `<g id="sp-prefill" class="speed-prefill"><path class="area" fill="currentColor" opacity=".12"/>
-        <path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
-        stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>
-  </div></div>`).join("");
+  $("metrics").innerHTML = METRICS.map(m => `
+    <div class="metric-card resource-row" data-metric="${m.key}">
+      <span class="resource-name">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
+      <strong class="resource-value" id="mv-${m.key}">–</strong>
+      <span class="resource-note" id="ms-${m.key}"></span>
+      <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+        <path class="area" fill="currentColor" opacity=".10"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+      </svg>
+    </div>`).join("");
 }
 buildMetricCards();
 
@@ -202,32 +195,32 @@ const sparkSvg = (id, tone) => `<svg class="st-metric__spark" id="${id}" viewBox
 let devicesKey = "";
 function buildDevices(st) {
   const gpus = st.gpus || [], sockets = st.sockets || [];
-  const key = `${gpus.map((g) => `${g.index}:${g.bus}`).join(",")}|${sockets.map((s) => s.node).join(",")}`;
+  const key = JSON.stringify([LANG, st.cpu_name, gpus.map(g => [g.index, g.bus, g.name, g.numa]), sockets.map(s => [s.node, s.threads])]);
   if (key === devicesKey) return;
-  devicesKey = key;
   const box = $("devices");
-  box.hidden = gpus.length < 2 && sockets.length < 2;
-  const row = (id, label) => `<dt>${esc(t(label))}</dt><dd id="${id}">–</dd>`;
-  box.innerHTML = gpus.map((g, i) => `
-    <div class="st-card dev-card" data-kind="gpu">
-      <div class="dev-card__head">${icon("gpu", "st-icon st-icon--sm")}<span>${esc(t("GPU {n}", {n: String(g.index)}))}</span>
-        <span class="dev-card__tag">${g.numa != null ? `NUMA ${g.numa} · ` : ""}${esc((g.bus || "").replace(/^0000:/, ""))}</span></div>
-      <div class="dev-card__name">${esc(g.name || "GPU")}</div>
-      <div class="dev-card__value"><span class="st-metric__value" id="dv-gpu${i}">–</span><span class="muted small">${esc(t("load"))}</span></div>
-      ${sparkSvg(`sp-gpu${i}`)}
-      <dl class="dev-card__rows">${row(`dv-gpu${i}-mem`, "VRAM")}${row(`dv-gpu${i}-temp`, "Temperature")}
-        ${row(`dv-gpu${i}-smclock`, "SM clock")}${row(`dv-gpu${i}-memclock`, "VRAM clock")}
-        ${row(`dv-gpu${i}-hotspot`, "Hot spot")}${row(`dv-gpu${i}-vramtemp`, "VRAM temp")}
-        ${row(`dv-gpu${i}-power`, "Power")}${row(`dv-gpu${i}-pcie`, "PCIe")}</dl>
-    </div>`).join("") + sockets.map((s, i) => `
-    <div class="st-card dev-card" data-kind="cpu">
-      <div class="dev-card__head">${icon("cpu", "st-icon st-icon--sm")}<span>${esc(t("CPU socket {n}", {n: String(i)}))}</span>
-        <span class="dev-card__tag">NUMA ${s.node} · ${esc(t("{n} threads", {n: s.threads}))}</span></div>
-      <div class="dev-card__name">${esc(st.cpu_name || "CPU")}</div>
-      <div class="dev-card__value"><span class="st-metric__value" id="dv-cpu${i}">–</span><span class="muted small">${esc(t("load"))}</span></div>
-      ${sparkSvg(`sp-cpu${i}`, "info")}
-      <dl class="dev-card__rows">${row(`dv-cpu${i}-ram`, "RAM of this node")}${row(`dv-cpu${i}-gpu`, "GPU on this node")}</dl>
-    </div>`).join("");
+  const expanded = new Set([...box.querySelectorAll("details[open]")].map(node => node.dataset.device));
+  const firstView = !box.querySelector("details");
+  devicesKey = key;
+  box.hidden = !gpus.length && !sockets.length;
+  const row = (id, label) => `<div><dt>${esc(t(label))}</dt><dd id="${id}">–</dd></div>`;
+  function device(kind, i, identity, label, name, bus, data) {
+    const id = `${kind}${i}`;
+    const open = expanded.has(identity) || (firstView && (gpus.length ? kind === "gpu" : kind === "cpu") && i === 0);
+    return `<details class="device-line" data-kind="${kind}" data-device="${esc(identity)}"${open ? " open" : ""}>
+      <summary><span class="device-kind">${icon(kind, "st-icon st-icon--sm")}${esc(label)}</span>
+        <span class="device-name"><strong>${esc(name)}</strong><small>${esc(bus)}</small></span>
+        ${sparkSvg("sp-" + id, kind === "cpu" ? "info" : "")}
+        <span class="device-load"><strong id="dv-${id}">–</strong><small>${esc(t("load"))}</small></span>
+        <span class="device-toggle" aria-hidden="true"></span>
+      </summary><dl class="device-specs">${data.map(([field, title]) => row(`dv-${id}-${field}`, title)).join("")}</dl>
+    </details>`;
+  }
+  const gpuFields = [["mem","VRAM"], ["pcie","PCIe"], ["power","Power"], ["temp","Temperature"],
+    ["smclock","SM clock"], ["memclock","VRAM clock"], ["hotspot","Hot spot"], ["vramtemp","VRAM temp"]];
+  box.innerHTML = gpus.map((g, i) => device("gpu", i, "gpu-" + (g.bus || g.index), t("GPU {n}", {n:String(g.index)}),
+    g.name || "GPU", [g.numa != null ? `NUMA ${g.numa}` : "", (g.bus || "").replace(/^0000:/,"")].filter(Boolean).join(" · "), gpuFields)).join("")
+    + sockets.map((s, i) => device("cpu", i, "cpu-" + s.node, t("CPU socket {n}", {n:String(i)}), st.cpu_name || "CPU",
+      `NUMA ${s.node} · ${t("{n} threads", {n:s.threads})}`, [["ram","RAM of this node"],["gpu","GPU on this node"]])).join("");
 }
 function setText(id, text) { const el = $(id); if (el) el.textContent = text == null || text === "" ? "–" : text; }
 
@@ -241,6 +234,35 @@ function spark(id, values, max) {
   svg.querySelector(".line").setAttribute("d", line);
   svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
 }
+function journalPrefillRate(r) {
+  const fresh = Math.max(0, (r.prompt_tokens || 0) - (r.reused || 0));
+  return fresh >= 512 && r.prompt_ms > 0 ? fresh * 1000 / r.prompt_ms : null;
+}
+function rateTrace(key, series) {
+  const values = Array.isArray(series) ? series : [];
+  const finite = values.filter(v => Number.isFinite(v) && v >= 0);
+  const ceiling = Math.max(1, ...finite);
+  let path = "", connected = false;
+  values.forEach((v, i) => {
+    if (!Number.isFinite(v) || v < 0) { connected = false; return; }
+    const x = values.length > 1 ? i / (values.length - 1) * 100 : 50;
+    const y = 30 - 27 * v / ceiling;
+    path += `${connected ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`;
+    if (!connected) path += "l0.08,0";
+    connected = true;
+  });
+  $("sp-" + key).querySelector(".line").setAttribute("d", path);
+  $("empty-" + key).hidden = finite.length > 0;
+  setText("samples-" + key, t("Samples · {n}", {n: finite.length}));
+  $("peak-" + key).textContent = finite.length ? t("Peak · {rate} tok/s", {rate: fmt(Math.max(...finite), 1)}) : "";
+}
+for (const button of document.querySelectorAll("[data-trace-tab]")) {
+  button.onclick = () => {
+    for (const tabButton of document.querySelectorAll("[data-trace-tab]")) tabButton.setAttribute("aria-pressed", String(tabButton === button));
+    for (const panel of document.querySelectorAll("[data-trace-panel]")) panel.hidden = panel.dataset.tracePanel !== button.dataset.traceTab;
+  };
+}
+
 function setMetric(key, value, unit, sub) {
   $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   $(`ms-${key}`).textContent = sub || "";
@@ -289,6 +311,7 @@ function render(m) {
     setPill("idle", t("Idle"));
   }
   if (live.queued > 0) setPill("queued", t("{n} queued", {n: live.queued}));
+  if (tab === "requests") DacanJournal.render(m, journalPrefillRate, r => r.decode_tok_s);
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
@@ -402,8 +425,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setMetric("prefill", prefill == null ? null : fmt(prefill), t("t/s"),
             live.state === "reading" ? t("Prefill now")
             : lastRead ? t("Prefill last read · {n} new tokens", {n: freshOf(lastRead)}) : t("Prefill"));
-  spark("sp-speed", h.tok_s);
-  spark("sp-prefill", h.prefill_tok_s_mean);
+  rateTrace("speed", h.tok_s);
+  rateTrace("prefill", h.prefill_tok_s_mean);
+  setText("flow-queue", live.queued);
+  setText("flow-read", live.reading_count ?? (live.state === "idle" ? 0 : null));
+  setText("flow-write", live.decoding_count ?? (live.state === "idle" ? 0 : null));
   // a model split across several cards (issue #112): the cards show their total / mean / hottest, and each card's own
   const per = (f) => (hw.gpus || []).map((g) => `GPU ${g.index} ${f(g)}`).join(" · ");
   const multi = (hw.gpus || []).length > 1;
@@ -475,8 +501,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   if (live.state !== "idle") used = (live.prompt_tokens || 0) + (live.generated || 0);
   else if (last) used = (last.prompt_tokens || 0) + (last.output_tokens || 0);
   const frac = ctx ? Math.min(1, used / ctx) : 0;
-  $("ctx-fill").setAttribute("stroke-dasharray", `${(235.6 * frac).toFixed(1)} 314.2`);
-  $("ctx-fill").style.opacity = 235.6 * frac >= 3 ? "1" : "0";         // a near-zero arc would draw just its round cap
+  $("ctx-fill").style.width = `${100 * frac}%`;
   $("ctx-pct").textContent = `${Math.round(frac * 100)}%`;
   $("ctx-sub").textContent = ctx ? `${kfmt(used)} / ${ctxfmt(ctx)}` : "–";
   const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
@@ -507,7 +532,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
         (r.pcie_share ? ` <span class="muted" title="${esc(pcieTitle)}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
       // Reused tokens are not prefetched again. Match the Monitor's existing Prefill metric.
       const fresh = r.prompt_tokens == null ? null : Math.max(0, r.prompt_tokens - (r.reused || 0));
-      const prefillRate = fresh >= 512 && r.prompt_ms > 0 ? fresh / (r.prompt_ms / 1000) : null;   // MIN_PREFILL_TOKENS
+      const prefillRate = journalPrefillRate(r);   // MIN_PREFILL_TOKENS
       return `<tr><td>${esc(when)}</td><td><span class="st-badge ${cls}">${esc(text)}</span>${proj}</td><td class="num">${fmt(r.prompt_tokens)}</td>
         <td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(prefillRate)}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td>
         <td class="num">${hit}</td><td class="num">${fmt(r.duration_s, 1)} ${esc(t("s"))}</td></tr>`;

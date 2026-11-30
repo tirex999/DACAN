@@ -25,6 +25,8 @@ On dual-socket **LGA4189 with two RTX 2080 Ti GPUs**, DACAN read **79,317 uncach
 
 The web chat includes a model status indicator and a live performance monitor. [Desktop preview](docs/ui/chat-desktop.webp) · [Mobile preview](docs/ui/chat-mobile.webp)
 
+Open `/#monitor` for prefill and decode traces, device inventory, context and cache. The request journal at `/#requests` shows durations and token counts from server metrics. The optional `/api-monitor` also shows captured request bodies when enabled. The previews use sample data. [Engine telemetry](docs/ui/engine-monitor.webp) · [Request journal](docs/ui/request-journal.webp)
+
 ## Which build to use
 
 | Build | Status on 29 November 2026 |
