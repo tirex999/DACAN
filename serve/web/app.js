@@ -813,7 +813,10 @@ function newConversation(saved = {}) {
   const history = Array.isArray(saved.messages) ? saved.messages : [];
   for (const msg of history) if (msg.inProgress) { delete msg.inProgress; msg.stopped = true; msg.metaInfo = {...msg.metaInfo, stopped:true}; }
   return {id: saved.id || chatId(), created: saved.created || Date.now(), messages:history, draft:saved.draft || "",
-          attachments:[], busy:null, internet:saved.internet === true, ssh:typeof saved.ssh === "string" ? saved.ssh : ""};
+          attachments:[], busy:null, internet:saved.internet === true,
+          reasoningVisible:typeof saved.reasoningVisible === "boolean" ? saved.reasoningVisible : null,
+          sshEnabled:typeof saved.sshEnabled === "boolean" ? saved.sshEnabled : !!saved.ssh,
+          ssh:typeof saved.ssh === "string" ? saved.ssh : ""};
 }
 function loadConversations() {
   const found = [];
@@ -838,7 +841,7 @@ function saveChat(chat = activeChat) {
                                              files:(m.files || []).map(f => ({name:f.name}))}));
   try {
     localStorage.setItem(CHAT_PREFIX + chat.id, JSON.stringify({id:chat.id, created:chat.created, draft:chat.draft,
-                         messages, internet:chat.internet, ssh:chat.ssh}));
+                         messages, reasoningVisible:chat.reasoningVisible, internet:chat.internet, sshEnabled:chat.sshEnabled, ssh:chat.ssh}));
   } catch (_) {
     if (!storageNotice) { storageNotice = true; toast("warn", t("Chat history could not be saved"), t("Export the chat to keep a copy.")); }
   }
@@ -897,26 +900,42 @@ $("chat-close").onclick = () => {
   selectChat(conversations[Math.min(i,conversations.length-1)]); saveChat();
 };
 let accessInfo = {internet:false, ssh_profiles:[], supported:false};
+function unavailableAccess(chat) {
+  const issues = [];
+  if (chat.internet && !accessInfo.internet) issues.push("Search is selected. Enable Internet search on this server to use DuckDuckGo.");
+  if (chat.sshEnabled && !accessInfo.ssh_profiles.length) {
+    issues.push("SSH is selected. The owner must add an OpenSSH profile to chat_access.ssh_profiles in the model configuration.");
+  } else if (chat.sshEnabled && !accessInfo.ssh_profiles.includes(chat.ssh)) {
+    issues.push("SSH is selected. Choose the host profile to connect.");
+  }
+  return issues;
+}
 function refreshAccess() {
   const internet = $("chat-internet"), ssh = $("chat-ssh"), profiles = $("chat-host");
-  internet.checked = activeChat.internet && accessInfo.internet;
-  $("chat-internet").title = accessInfo.internet ? "DuckDuckGo" : t("Web search is unavailable on this installation.");
-  internet.disabled = !accessInfo.internet;
+  internet.checked = activeChat.internet;
+  internet.title = "DuckDuckGo";
+  ssh.checked = activeChat.sshEnabled;
   const names = accessInfo.ssh_profiles;
-  ssh.checked = !!activeChat.ssh && names.includes(activeChat.ssh);
-  ssh.disabled = !names.length;
-  profiles.replaceChildren(...names.map(name => new Option(name,name)));
-  profiles.value = ssh.checked ? activeChat.ssh : names[0] || "";
-  profiles.hidden = !ssh.checked || names.length < 2;
+  if (ssh.checked && !activeChat.ssh && names.length === 1) { activeChat.ssh = names[0]; saveChat(); }
+  profiles.replaceChildren(new Option(t("Choose an SSH profile"),""), ...names.map(name => new Option(name,name)));
+  profiles.value = names.includes(activeChat.ssh) ? activeChat.ssh : "";
+  profiles.hidden = !ssh.checked || !names.length;
   const note = $("access-note");
-  note.textContent = !accessInfo.supported ? t("This server offers local chat only.") :
-    !accessInfo.internet && !names.length ? t("Network tools are disabled on this server.") :
-    !names.length ? t("SSH needs a profile from the installation owner.") : "";
+  note.textContent = unavailableAccess(activeChat).map(key => t(key)).join(" ");
   note.hidden = !note.textContent;
 }
-$("chat-internet").onchange = e => { if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort(); activeChat.internet = e.target.checked && accessInfo.internet; saveChat(); refreshAccess(); };
-$("chat-ssh").onchange = e => { if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort(); activeChat.ssh = e.target.checked ? $("chat-host").value : ""; saveChat(); refreshAccess(); };
-$("chat-host").onchange = e => { if (activeChat.busy) activeChat.busy.controller.abort(); activeChat.ssh = e.target.value; saveChat(); };
+$("chat-internet").onchange = e => {
+  if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.internet = e.target.checked; saveChat(); refreshAccess();
+};
+$("chat-ssh").onchange = e => {
+  if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.sshEnabled = e.target.checked; refreshAccess(); saveChat();
+};
+$("chat-host").onchange = e => {
+  if (activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.ssh = e.target.value; saveChat(); refreshAccess();
+};
 function setChatAccess(info) {
   accessInfo = {internet:info?.internet === true, ssh_profiles:Array.isArray(info?.ssh_profiles) ? info.ssh_profiles : [], supported:!!info};
   refreshAccess();
@@ -1018,20 +1037,22 @@ function onTool(m, x) {
                       state: x.skipped ? "skipped" : x.ok ? "done" : "error"});
   }
 }
-function updateAssistant(el, m, streaming) {
+function updateReasoning(el, m, streaming) {
   const det = el.querySelector("details.think");
-  if (m.reasoning) {
-    det.hidden = false;
+  det.hidden = !m.reasoning || activeChat.reasoningVisible === false;
+  if (!det.hidden) {
     const thinkingNow = streaming && !m.text;
     el.querySelector(".think-title").textContent = thinkingNow ? t("Thinking…") :
       m.thinkSecs != null ? t("Thought for {x} s", {x: fmt(m.thinkSecs, 1)}) : t("Thoughts");
     const body = el.querySelector(".thinking");
-    if (det.open || thinkingNow) body.textContent = m.reasoning;
+    const expand = activeChat.reasoningVisible === true || (thinkingNow && settings.show);
+    if (!det.dataset.touched && det.open !== expand) { det._auto = true; det.open = expand; }
+    if (det.open) { body.textContent = m.reasoning; delete body.dataset.pending; }
     else body.dataset.pending = "1";
-    // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
-    if (thinkingNow && settings.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
-    if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
   }
+}
+function updateAssistant(el, m, streaming) {
+  updateReasoning(el, m, streaming);
   const bubble = el.querySelector(".st-bubble");
   if (m.error) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
@@ -1045,7 +1066,24 @@ function updateAssistant(el, m, streaming) {
   el.querySelector(".meta-text").textContent = metaText(m) || (streaming ? "" : m.stopped ? t("Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
 }
+function syncReasoningButton() {
+  const button = $("chat-reasoning"), shown = activeChat.reasoningVisible !== false;
+  button.setAttribute("aria-pressed", String(shown));
+  button.title = t(shown ? "Hide reasoning in this chat" : "Show reasoning in this chat");
+}
+$("chat-reasoning").onclick = () => {
+  const follow = nearBottom();
+  activeChat.reasoningVisible = activeChat.reasoningVisible === false;
+  for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
+    const m = activeChat.messages[Number(el.dataset.i)];
+    delete el.querySelector("details.think").dataset.touched;
+    updateReasoning(el, m, activeChat.busy?.msg === m);
+  }
+  syncReasoningButton(); saveChat();
+  if (follow) scrollDown(true);
+};
 function renderChat() {
+  syncReasoningButton();
   const chat = $("chat");
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
   $("chat-empty").hidden = activeChat.messages.length > 0;
@@ -1180,7 +1218,13 @@ async function send() {
   if (setup) body.messages.unshift({role:"system", content:setupPrompt(setup)});
   body.dacan_chat_id = owner.id;
   body.dacan_access = {internet: owner.internet && accessInfo.internet,
-                       ssh: accessInfo.ssh_profiles.includes(owner.ssh) ? owner.ssh : ""};
+                       ssh: owner.sshEnabled && accessInfo.ssh_profiles.includes(owner.ssh) ? owner.ssh : ""};
+  const missing = unavailableAccess(owner);
+  if (missing.length) {
+    const note = missing.join(" ") + " Inform the user if a task needs an unavailable tool.";
+    if (body.messages[0]?.role === "system") body.messages[0].content += "\n" + note;
+    else body.messages.unshift({role:"system", content:note});
+  }
   if (settings.mcp !== false && accessInfo.supported && mcpInfo.tools > 0) body.dacan_mcp = true;
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;

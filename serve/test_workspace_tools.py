@@ -58,6 +58,14 @@ class ChatAccessTests(unittest.TestCase):
             self.assertTrue(on.call("read_user_link", {"url": url})["ok"])
             read.assert_called_once_with(url)
 
+    def test_temporary_internet_permission_expires_for_new_requests(self):
+        cfg = {"internet": True, "internet_until": 1500}
+        with patch("serve.workspace_tools.time.time", return_value=1499):
+            self.assertTrue(capabilities(cfg)["internet"])
+        with patch("serve.workspace_tools.time.time", return_value=1500):
+            with self.assertRaises(ValueError):
+                ChatTools({"internet": True}, cfg)
+
     def test_only_selected_ssh_profile_and_fixed_reports(self):
         scope = ChatTools({"ssh":"rig"}, {"ssh_profiles":["rig","second"]})
         with patch("serve.workspace_tools.subprocess.Popen") as popen:

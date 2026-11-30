@@ -1284,6 +1284,8 @@ that a compaction after an 85,000-token conversation reused 84,895 of its 84,997
 
 ## Web chat access
 
+The **Reasoning** button beside the chat tabs shows or hides model reasoning immediately, including while an answer streams. Each conversation remembers its own display choice.
+
 Each new conversation starts with Internet search and SSH off. A choice applies to that conversation and is saved in its browser. Turning an active permission off stops that tab's current request. Other tabs keep their own tasks and permissions.
 
 For a new local installation, select **Set up DACAN** in a new chat. The assistant receives the CPU, RAM, reported GPUs and configurable values from this DACAN service. A proposed change shows the current and suggested values. **Save these settings** writes the reviewed values through the normal configuration API. They take effect the next time the model starts.
@@ -1301,7 +1303,7 @@ For a new local installation, select **Set up DACAN** in a new chat. The assista
 
 An optional `ssh_config` in this section points to a dedicated OpenSSH config file. After the server loads the configuration, check **SSH** in the desired chat and select the profile if there are several. The model can ask for fixed system, CPU, memory and NVIDIA GPU reports. Credentials stay with the SSH client on the server. With an empty profile list the SSH control stays disabled. On a shared installation, users with access to the owner's tool-enabled chat can obtain the listed hardware reports.
 
-To enforce a server-wide local-only deployment, use `"chat_access": {"internet": false, "ssh_profiles": []}`. Existing firewalls still govern outgoing connections. Third-party MCP servers can be exposed in these scoped chats by listing specifically offline servers by name in `chat_access.local_mcp_servers` and enabling MCP in chat settings. API clients using the existing `dacan_mcp` protocol keep their configured tools.
+To enforce a server-wide local-only deployment, use `"chat_access": {"internet": false, "ssh_profiles": []}`. The optional numeric field `chat_access.internet_until` limits Internet access to a Unix timestamp (seconds UTC). The server checks it for each new request. Existing firewalls still govern outgoing connections. Third-party MCP servers can be exposed in these scoped chats by listing specifically offline servers by name in `chat_access.local_mcp_servers` and enabling MCP in chat settings. API clients using the existing `dacan_mcp` protocol keep their configured tools.
 
 ## Tools from MCP servers
 

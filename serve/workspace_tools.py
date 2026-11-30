@@ -26,7 +26,11 @@ MAX_BODY = 768 * 1024
 def capabilities(config):
     cfg = config if isinstance(config, dict) else {}
     names = cfg.get("ssh_profiles", [])
-    return {"internet": cfg.get("internet", True) is True,
+    internet = cfg.get("internet", True) is True
+    if "internet_until" in cfg:
+        until = cfg["internet_until"]
+        internet = internet and type(until) in (int, float) and time.time() < until
+    return {"internet": internet,
             "ssh_profiles": list(dict.fromkeys(x for x in names if isinstance(x, str) and ALIAS.fullmatch(x)))
             if isinstance(names, list) else []}
 
