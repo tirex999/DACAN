@@ -389,6 +389,29 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
                           src/ngram/ple_reader.cpp
                           src/platform/direct_file.cpp)
   target_link_libraries(dacan_kernels PUBLIC dacan_core dacan_artifact)
+  option(DACAN_BUILD_SM120_NVFP4 "Include Blackwell hardware FP4 expert kernels when building for SM120" ON)
+  if(DACAN_BUILD_SM120_NVFP4 AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND
+     CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8 AND
+     "${CMAKE_CUDA_ARCHITECTURES}" MATCHES "(^|;)120(a|f)?(-real|-virtual)?($|;)")
+    # The instruction requires an architecture-specific target. Other translation
+    # units and their fatbinary architectures keep the normal release settings.
+    add_library(dacan_sm120_fp4 OBJECT src/kernels/cuda/sm120_nvfp4.cu)
+    set_target_properties(dacan_sm120_fp4 PROPERTIES CUDA_ARCHITECTURES OFF CUDA_STANDARD 17
+                          CUDA_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(dacan_sm120_fp4 PRIVATE --generate-code=arch=compute_120a,code=sm_120a)
+    target_include_directories(dacan_sm120_fp4 PRIVATE include)
+    target_sources(dacan_kernels PRIVATE $<TARGET_OBJECTS:dacan_sm120_fp4>)
+    set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS DACAN_HAS_SM120_NVFP4=1)
+    option(DACAN_SM120_FP4_PARITY "Build standalone SM120 NVFP4 GPU parity check" OFF)
+    if(DACAN_BUILD_TESTS OR DACAN_SM120_FP4_PARITY)
+      add_executable(sm120_nvfp4_parity tests/prefill/sm120_nvfp4_parity.cpp)
+      target_include_directories(sm120_nvfp4_parity PRIVATE include ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+      target_link_libraries(sm120_nvfp4_parity PRIVATE dacan_kernels CUDA::cudart)
+      add_test(NAME sm120_nvfp4_parity COMMAND sm120_nvfp4_parity)
+      set_tests_properties(sm120_nvfp4_parity PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+  endif()
   # perf-review D-1: the tensor-core prompt attention vs the FP32 kernel and FP64 (GPU, synthetic, no model); with
   # the tests, or alone with -DDACAN_PARITY_PROMPT_ATTN=ON.  CUDA only: HIP compiles the tensor-core kernel out.
   if((DACAN_BUILD_TESTS OR DACAN_PARITY_PROMPT_ATTN) AND DACAN_ENABLE_CUDA)

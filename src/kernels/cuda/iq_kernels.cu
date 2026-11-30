@@ -5,6 +5,9 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "dacan/kernels/iq_kernels.hpp"
+#ifdef DACAN_HAS_SM120_NVFP4
+#include "dacan/kernels/sm120_nvfp4.hpp"
+#endif
 #include "dacan/kernels/dp4a.hpp"
 #include "dacan/kernels/q8_1_finite.hpp"
 #include "s26_tsum.cuh"
@@ -16,6 +19,7 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "ggml-common.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 #include <cstdlib>
@@ -3703,6 +3707,17 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     float* h = (float*) ((uint8_t*) scratch + 2 * fa);
     block_q8_1* hq = (block_q8_1*) ((uint8_t*) scratch + 3 * fa);
     const auto* X = (const block_q8_1*) x_q8_1;
+#ifdef DACAN_HAS_SM120_NVFP4
+    if (L.scaled && L.gu_type == 40 && L.d_type == 40 && sm120_fp4_shape(L.n_embd, L.n_ff) &&
+        4 + 36 * (std::max(L.n_embd, L.n_ff) / 64) <= L.n_ff * int64_t(sizeof(float)) &&
+        cap_entries <= INT32_MAX && sm120_fp4_enabled(Sm120Phase::decode)) {
+        const int64_t groups = grid_groups > 0 && grid_groups < cap_groups ? grid_groups : cap_groups;
+        sm120_fp4_grouped(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, int(std::min<int64_t>(groups,65535)),
+                          int(cap_entries), x_q8_1, gate, h, out, s);
+        check("native_expert_grouped/SM120 NVFP4");
+        return;
+    }
+#endif
     static const bool v2 = [] { const char* v = std::getenv("DACAN_EXPERT_V2"); return v && v[0] == '1'; }();
     if (v2 && L.gu_type == 21 && L.d_type == 20 && L.n_embd == 2560 && L.n_ff == 640) {   // S26: see s26_gu_l_kernel
         // S26 DACAN_TSUM=1: the sums as one transposed butterfly per warp (s26_tsum.cuh; bitwise the same values)

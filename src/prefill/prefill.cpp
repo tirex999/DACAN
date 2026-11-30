@@ -35,6 +35,9 @@
 #include "dacan/kernels/qsa_decode_attn.hpp"
 #include "dacan/kernels/qsa_prompt_attn.hpp"
 #include "dacan/kernels/qsa_select.hpp"
+#ifdef DACAN_HAS_SM120_NVFP4
+#include "dacan/kernels/sm120_nvfp4.hpp"
+#endif
 #include "dacan/prefill/gemm.hpp"
 #include "dacan/prefill/moe_fused.hpp"
 #include "dacan/prefill/moe_fused_iq.hpp"
@@ -783,6 +786,9 @@ struct Prefill::Impl {
     int32_t* grp_host = nullptr;
     int32_t* grp_dev = nullptr;          // its device alias
     size_t grp_n = 0, grp_tk = 0;        // int32s allocated; T_max * K (the offset of slot, and of src past it)
+#ifdef DACAN_HAS_SM120_NVFP4
+    bool sm120_nvfp4 = false;
+#endif
     uint16_t* dq_gu[DQ] = {};
     uint16_t* dq_d[DQ] = {};
     uint8_t* stage_dev[RING_MAX] = {};
@@ -1028,6 +1034,9 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         err = "prefill: geometry differs from the artifact's"; return false;
     }
     cudaGetDevice(&m.device);
+#ifdef DACAN_HAS_SM120_NVFP4
+    m.sm120_nvfp4 = dacan::kernels::sm120_fp4_enabled(dacan::kernels::Sm120Phase::prefill);
+#endif
 #ifdef DACAN_SM75_NVFP4_PREFILL
     int sm_major = 0, sm_minor = 0;
     const char* fused_env = std::getenv("DACAN_SM75_NVFP4_PREFILL");
@@ -3810,6 +3819,30 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 return true;
                             }
                             const int q = (int) (j % DQ);
+#ifdef DACAN_HAS_SM120_NVFP4
+                            if (m.sm120_nvfp4 && lay.native) {
+                                const auto& f = lay.fmt[(size_t) l];
+                                if (f.scaled && f.gu_type == 40 && f.d_type == 40 && f.n_embd == N && f.n_ff == 640 &&
+                                    dacan::kernels::sm120_fp4_shape(f.n_embd, f.n_ff)) {
+                                    auto shape = dacan::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+                                    shape.up_off = f.up_off;
+                                    shape.down_off = f.down_off;
+                                    shape.scale_off = f.scale_off;
+                                    const int64_t o = m.off[(size_t) e];
+                                    pt.mark(kPfGemmGU, cs);
+                                    dacan::kernels::sm120_fp4_prefill(shape, blob_dev, m.Xs + o * N, m.cnt[(size_t) e],
+                                        m.GU + o * 1280, m.Dm + o * N, m.dq_gu[q], size_t(1280) * 2560 * sizeof(uint16_t), m.cs);
+                                    // Both products read the packed expert directly: release streaming slots after down.
+                                    if (slot >= 0) { cudaEventRecord(m.used[slot], m.cs); m.used_of[slot] = slot; }
+                                    const auto status = cudaGetLastError();
+                                    if (status != cudaSuccess) {
+                                        err = std::string("prefill SM120 NVFP4: ") + cudaGetErrorString(status);
+                                        return false;
+                                    }
+                                    return true;
+                                }
+                            }
+#endif
                             if (lay.native) {
                                 // plan v0.3 P6: a native pack's layer, dequantized by llama.cpp's own formulas
                                 const auto& f = lay.fmt[(size_t) l];
