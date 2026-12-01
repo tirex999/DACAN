@@ -29,6 +29,8 @@ Open `/#monitor` for prefill and decode traces, device inventory, context and ca
 
 **Multiple chats.** New chat opens a tab. Submit work in another tab while an answer is streaming. Each tab keeps its own history, draft, Stop button and tool permissions. A single-slot engine serves the submitted requests in queue order.
 
+**API usage.** In **Monitor → Context and cache → Conversation cache**, the server shows uncached input tokens, output tokens and their estimated cost since startup. Open **API rates** to set shared USD prices per million tokens. Both default to zero, and changes immediately reprice that period. [Usage accounting](docs/DETAILS.md#api-usage-estimate)
+
 **Setup and tools.** Choose **Set up DACAN** in a new chat for recommendations based on the installation's hardware and supported settings. Review the current and proposed values before saving. **Internet search** uses DuckDuckGo, opens public HTTPS links in your message and can look up current city weather through Open-Meteo. **SSH** enables diagnostics on the owner's selected host profile. Both checkboxes start off in every new chat. [Configure chat access](docs/DETAILS.md#web-chat-access)
 
 ## Which build to use

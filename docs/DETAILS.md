@@ -1282,6 +1282,12 @@ one the client sent. The author measured, with Codex CLI 0.160.0 and an engine t
 that a compaction after an 85,000-token conversation reused 84,895 of its 84,997 tokens and read 102; without it, 41 of
 80,683.
 
+## API usage estimate
+
+The conversation-cache card in Monitor shows token use across the built-in chat and all API clients since the server process started. Counters update as inference requests finish. Uncached input is the total prompt count minus tokens reused from KV cache. Output is the engine’s completion-token count, including generated reasoning. The estimate in USD is `(uncached input × input rate + output × output rate) / 1,000,000`.
+
+Open **API rates** on the card to save prices in the model run configuration for all clients. Both rates default to zero. For example, 1 million uncached input tokens and 1 million output tokens come to $13 at rates of $3 and $10. Editing the rates immediately recalculates the current period. The rates survive a server restart, and token totals start a new period on restart. `GET /metrics` exposes the same counters, rates, start time and `estimated_usd` under `api_usage`.
+
 ## Web chat access
 
 The **Reasoning** button beside the chat tabs shows or hides model reasoning immediately, including while an answer streams. Each conversation remembers its own display choice.

@@ -579,6 +579,18 @@ class ConvCacheLog:
         return dict(self.state)
 
 
+def api_usage_view(totals: dict, rates: dict, editable: bool) -> dict:
+    """Reprice completed chat and API traffic since startup using the current shared rates."""
+    cached = totals["reused"]
+    uncached = max(0, totals["prompt_tokens"] - cached)
+    output = totals["output_tokens"]
+    cost = (uncached / 1_000_000 * rates["uncached_input_usd_per_million"] +
+            output / 1_000_000 * rates["output_usd_per_million"])
+    return {"since": totals["since"], "cached_input_tokens": cached, "uncached_input_tokens": uncached,
+            "output_tokens": output, "rates": rates, "estimated_usd": cost if math.isfinite(cost) else None,
+            "editable": editable}
+
+
 def conversation_cache_view(info: dict, hist: list, totals: dict, parked: dict) -> dict:
     """#596: the Monitor's Conversation cache card: the parked conversations (the engine's opt-in
     --conversation-cache-mib: budget, slots, what its log says) and how much of the prompts the cache gave back."""
@@ -2900,6 +2912,7 @@ class Service:
         self.effort_end = False
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.config_path = None                         # #564: the run config the web page's Settings view edits
+        self.api_rates = runconfig.api_rates({})
         self.config_lock = threading.Lock()
         # #321: browser pages of these origins may call /v1/* (CORS; "*" = any page - only with an api_key that
         # matters); empty = no CORS headers at all, as before
@@ -3443,6 +3456,7 @@ class Service:
                 s = {**s, **dict(list(self.live_reqs.values())[-1][0]), "queued": s.get("queued", 0)}
             hist = list(self.history)
             totals = dict(self.totals)
+            rates = self.api_rates
         now = time.time()
         progress = getattr(self.engine, "progress", None)
         if s.get("busy") and s.get("first_token") is None:
@@ -3484,7 +3498,8 @@ class Service:
         parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
         return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
-                "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
+                "requests_kept": len(hist), "totals": totals, "api_usage": api_usage_view(totals, rates, bool(self.config_path)),
+                "hardware": tel["now"],
                 "hardware_static":
                 tel["static"], "history": tel["history"], "time": now}
 
@@ -5367,7 +5382,10 @@ def make_handler(svc: Service):
                     cfg = runconfig.load(svc.config_path)
                     new, changed = runconfig.apply(cfg, req.get("set") if isinstance(req, dict) else None)
                     if changed:
+                        rates = runconfig.api_rates(new)
                         bak = runconfig.save(svc.config_path, new)
+                        with svc.status_lock:
+                            svc.api_rates = rates
             except ValueError as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
                 return
@@ -5376,7 +5394,7 @@ def make_handler(svc: Service):
                 return
             if changed:
                 print(f"[dacan] the Settings view changed {', '.join(changed)} in {Path(svc.config_path).name} "
-                      f"(the earlier file: {bak.name}); used from the next start", flush=True)
+                      f"(the earlier file: {bak.name})", flush=True)
             engine = svc.restart_engine(new) if set(changed) & set(runconfig.RESTART_KEYS) else None   # DACAN: now
             self._json(200, {**runconfig.view(new, svc.config_path), "changed": changed,
                              **({"engine": engine} if engine else {})})
@@ -6534,6 +6552,7 @@ def main() -> int:
                       ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
         except (OSError, ValueError):
             svc.shared = {}
+    svc.api_rates = runconfig.api_rates(cfg)
     svc.chat_access = cfg.get("chat_access", {})
     if hub is not None:
         import atexit

@@ -337,7 +337,7 @@ function render(m) {
   if (live.queued > 0) setPill("queued", t("{n} queued", {n: live.queued}));
   if (tab === "requests") DacanJournal.render(m, journalPrefillRate, r => r.decode_tok_s);
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
-  if (tab === "monitor") renderConvCache(m.conversation_cache);
+  if (tab === "monitor") renderConvCache(m.conversation_cache, m.api_usage);
   if (tab === "about") renderAbout(eng, hw, st);
 }
 
@@ -348,7 +348,8 @@ function since(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
   return s < 60 ? tr("just now") : s < 3600 ? tr("{x} min ago", {x: fmt(s / 60)}) : tr("{x} h ago", {x: fmt(s / 3600, 1)});
 }
-function renderConvCache(c) {
+function renderConvCache(c, usage) {
+  renderApiPrices(usage);
   $("cc-card").hidden = !c;
   if (!c) return;                                  // an older server
   const pct = (a, b) => (b ? `${Math.min(100, (100 * a) / b)}%` : "0%");
@@ -366,7 +367,10 @@ function renderConvCache(c) {
                                  {n: c.last_tokens || 0, since: since(c.last_at)}) : null;
   facts($("cc-facts"), [
     [t("Last request"), c.last_prompt != null ? t("{a} of {b} prompt tokens reused", {a: c.last_reused || 0, b: c.last_prompt}) : null],
-    [t("Reused since start"), c.requests ? t("{n} tokens", {n: c.reused_tokens || 0}) + share : null],
+    [t("Reused since start"), usage || c.requests ? t("{n} tokens", {n: usage?.cached_input_tokens ?? c.reused_tokens ?? 0}) + share : null],
+    [t("Uncached input tokens since start"), usage ? fmt(usage.uncached_input_tokens) : null],
+    [t("Output tokens since start"), usage ? fmt(usage.output_tokens) : null],
+    [t("Estimated API cost since start"), usage ? formatApiCost(usage.estimated_usd) : null],
     [t("Parked / restored"), c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? t(" · {n} evicted", {n: c.evictions}) : ""}` : null],
     [t("Last switch"), c.enabled ? event : null],
   ]);
@@ -374,6 +378,53 @@ function renderConvCache(c) {
     ? t("A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
     : t("The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).");
 }
+
+function formatApiCost(amount) {
+  if (!Number.isFinite(amount)) return "—";
+  const minimum = 0.00000001;
+  const money = new Intl.NumberFormat(locale(), {style:"currency", currency:"USD", minimumFractionDigits:2, maximumFractionDigits:8});
+  return amount > 0 && amount < minimum ? "< " + money.format(minimum) : money.format(amount);
+}
+
+const priceForm = $("api-price-form");
+const priceFields = Array.from(priceForm.querySelectorAll("input[name]"));
+function renderApiPrices(usage) {
+  $("api-prices").hidden = !usage;
+  if (!usage) return;
+  for (const field of priceFields) {
+    if (field !== document.activeElement && field.value === field.defaultValue) {
+      const current = String(usage.rates[field.name]);
+      field.defaultValue = current;
+      field.value = current;
+    }
+    field.readOnly = !usage.editable;
+  }
+  $("api-price-save").hidden = !usage.editable;
+}
+
+priceForm.addEventListener("input", () => { $("api-price-status").textContent = ""; });
+priceForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = $("api-price-save"), status = $("api-price-status");
+  if (button.disabled || !lastMetrics?.api_usage?.editable || !priceForm.reportValidity()) return;
+  const changes = {};
+  for (const field of priceFields) {
+    if (field.valueAsNumber !== Number(field.defaultValue)) changes[field.name] = field.valueAsNumber;
+  }
+  if (!Object.keys(changes).length) { status.textContent = t("Nothing changed."); return; }
+  button.disabled = true;
+  try {
+    const response = await fetch("config", {method:"POST", headers:headers(true), body:JSON.stringify({set:changes})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message || `HTTP ${response.status}`);
+    for (const field of priceFields) {
+      if (Object.hasOwn(changes, field.name)) field.defaultValue = String(changes[field.name]);
+    }
+    status.textContent = t("Server rates saved.");
+  } catch (error) {
+    status.textContent = t("Not saved") + " · " + error.message;
+  } finally { button.disabled = false; }
+});
 
 function renderTotals(t) {
   if (!t || !t.requests) return "";
@@ -687,7 +738,7 @@ async function loadConfig() {
   try { r = await fetch("config", {headers: headers()}); } catch (e) { return; }
   if (!r.ok) { $("cfg-card").hidden = true; return; }       // no run config, an older server, or no key yet
   const c = await r.json();
-  cfgKeys = c.keys || [];
+  cfgKeys = (c.keys || []).filter(key => !priceFields.some(field => field.name === key.key));
   $("cfg-file").textContent = c.file || "";
   $("cfg-form").innerHTML = cfgKeys.map((k, i) => {
     const id = `cfg-${i}`, v = k.value;

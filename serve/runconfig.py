@@ -13,12 +13,17 @@ import json
 import mmap
 import os
 import shutil
+import sys
 from pathlib import Path
 
 # (key, kind, help).  kind: "bool", "int>=0", "num>=0", ("enum", values), "names", or ("sampling", check) for a key
 # of the "sampling" block, ("arg", flag) for an engine option kept in "args", ("ctx", flag) / ("kv", flag) for the
 # engine's context size / KV cache storage kept there too (a change restarts the model, as cpu_threads).
+API_RATE_KEYS = ("uncached_input_usd_per_million", "output_usd_per_million")
+
 EDITABLE = [
+    (API_RATE_KEYS[0], "rate", "USD per million uncached input tokens"),
+    (API_RATE_KEYS[1], "rate", "USD per million output tokens"),
     ("sampling.temperature", ("sampling", "num>=0"),
      "Default temperature for requests that send none (0 = greedy, the default without a sampling block)"),
     ("sampling.top_p", ("sampling", "0<x<=1"), "Default top_p for requests that send none"),
@@ -210,10 +215,10 @@ def view(cfg: dict, path: str | Path) -> dict:
         elif k == "slots":
             extra = {"choices": SLOT_CHOICES, "min": SLOT_MIN, "max": SLOT_MAX, "restart": True}
         out.append({"key": key, "value": value_of(cfg, key), "help": help_,
-                    "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0", "threads", "ctx") else
+                    "kind": "number" if k in ("rate", "sampling", "arg", "int>=0", "num>=0", "threads", "ctx") else
                             "enum" if k in ("kv", "slots") else k, **extra})
     return {"file": Path(path).name, "keys": out,
-            "note": "Saved to the run config; used from the next start of the model."}
+            "note": "Saved to the run config. API rates apply immediately. Model startup settings apply on restart."}
 
 
 def _number(key, v, whole=False, lo=0.0, hi=None, lo_open=False):
@@ -248,6 +253,10 @@ def check(key: str, v, cfg: dict):
         if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and len(x) <= 128 for x in v):
             raise ValueError(f"{key}: expected a list of model names, not {v!r}")
         return v or None
+    if k == "rate":
+        if type(v) not in (int, float) or not 0 <= v <= sys.float_info.max:
+            raise ValueError(f"{key}: expected a finite nonnegative USD rate")
+        return v
     if k == "int>=0":
         return _number(key, v, whole=True)
     if k == "num>=0":
@@ -276,6 +285,10 @@ def check(key: str, v, cfg: dict):
     if rule == "0<=x<=1":
         return float(_number(key, v, hi=1))
     return _number(key, v, whole=True, lo=1, hi=64)
+
+
+def api_rates(cfg: dict) -> dict:
+    return {key: check(key, cfg.get(key), cfg) or 0 for key in API_RATE_KEYS}
 
 
 def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
