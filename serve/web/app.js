@@ -976,7 +976,7 @@ function refreshAccess() {
   const internet = $("chat-internet"), ssh = $("chat-ssh"), profiles = $("chat-host");
   internet.checked = activeChat.internet;
   internet.indeterminate = activeChat.internet && !accessInfo.internet;
-  internet.title = internet.indeterminate ? t(unavailableAccess(activeChat)[0]) : "DuckDuckGo";
+  internet.title = internet.indeterminate ? t(unavailableAccess(activeChat)[0]) : "DuckDuckGo · Exa";
   ssh.checked = activeChat.sshEnabled;
   const names = accessInfo.ssh_profiles;
   if (ssh.checked && !activeChat.ssh && names.length === 1) { activeChat.ssh = names[0]; saveChat(); }

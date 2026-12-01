@@ -13,6 +13,8 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from serve.mcp import PROTOCOL, HttpTransport, McpCancelled, McpError
+
 DDG = "https://html.duckduckgo.com/html/"
 SSH_COMMANDS = {
     "system": "uname -srm",
@@ -130,21 +132,81 @@ def instant_answer(query):
     return hits
 
 
-def search_web(query):
-    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 320:
-        raise ValueError("Enter a search query of 1–320 characters.")
-    url = DDG + "?" + urlencode({"q": query.strip()})
+def duckduckgo_search(query):
+    url = DDG + "?" + urlencode({"q": query})
     with build_opener(SearchRedirects()).open(Request(url, headers={"User-Agent": "DACAN/1.0", "Accept": "text/html"}), timeout=7) as r:
         html = r.read(MAX_BODY).decode(r.headers.get_content_charset() or "utf-8", "replace")
-        if r.status != 200 or "anomaly-modal" in html or "challenge-form" in html:
-            hits = instant_answer(query)
-            if hits:
-                return "DuckDuckGo Instant Answer", hits
-            raise ValueError("DuckDuckGo requested a browser check for web results and returned no Instant Answer.")
+        if "anomaly-modal" in html or "challenge-form" in html:
+            raise ValueError("browser check")
+        if r.status != 200:
+            raise ValueError(f"HTTP {r.status}")
     page = Results()
     page.feed(html)
-    return "DuckDuckGo Search", [{"title": " ".join(x["title"].split())[:220], "url": x["url"], "snippet": " ".join(x["snippet"].split())[:520]}
+    return [{"title": " ".join(x["title"].split())[:220], "url": x["url"], "snippet": " ".join(x["snippet"].split())[:520]}
             for x in page.items if x["title"].strip()]
+
+
+def exa_results(content):
+    """Exa's hosted search returns titled sources with a URL and highlights in MCP text blocks."""
+    hits = []
+    seen = set()
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text" or not isinstance(block.get("text"), str):
+            continue
+        sections = re.split(r"\n[ \t]*-{3,}[ \t]*\n\s*(?=Title:)", block["text"].replace("\r\n", "\n"))
+        for section in sections:
+            parts = re.split(r"\n(?:Highlights|Text|Content|Summary):[ \t]*", section.strip(), maxsplit=1)
+            meta = parts[0]
+            title = re.search(r"^Title:[ \t]*(.+)$", meta, re.M)
+            link = re.search(r"^URL:[ \t]*(\S+)[ \t]*$", meta, re.M)
+            if not title or not link or not public_link(link[1]) or link[1] in seen:
+                continue
+            seen.add(link[1])
+            snippet = " ".join(parts[1].split())[:520] if len(parts) == 2 else ""
+            hits.append({"title": title[1].strip()[:220], "url": link[1], "snippet": snippet})
+            if len(hits) == 6:
+                return hits
+    return hits
+
+
+def exa_search(query, cancel=None):
+    transport = HttpTransport("Exa", {"url": "https://mcp.exa.ai/mcp?tools=web_search_exa"})
+    try:
+        hello = transport.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                  "clientInfo": {"name": "DACAN", "version": "1.0"}}, 7, cancel)
+        transport.protocol = hello["protocolVersion"]
+        transport.notify("notifications/initialized")
+        arguments = {"query": query, "numResults": 6,
+                     "objective": "Find public sources that directly answer the query. Prefer original sources."}
+        result = transport.request("tools/call", {"name": "web_search_exa", "arguments": arguments}, 12, cancel)
+        if result.get("isError"):
+            raise ValueError("search provider returned an error")
+        return exa_results(result.get("content") or [])
+    finally:
+        transport.close()
+
+
+def search_web(query, cancel=None):
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 320:
+        raise ValueError("Enter a search query of 1–320 characters.")
+    query = query.strip()
+    failures = []
+    for provider, lookup in (("DuckDuckGo Search", duckduckgo_search), ("Exa", lambda q: exa_search(q, cancel)),
+                             ("DuckDuckGo Instant Answer", instant_answer)):
+        if cancel is not None and cancel.is_set():
+            raise ValueError("Search stopped.")
+        try:
+            hits = lookup(query)
+        except McpCancelled:
+            raise ValueError("Search stopped.") from None
+        except (OSError, ValueError, http.client.HTTPException, McpError, LookupError) as err:
+            reason = str(err).splitlines()[0][:64] if str(err) else type(err).__name__
+        else:
+            if hits:
+                return provider, hits
+            reason = "no results"
+        failures.append(f"{provider}: {reason}")
+    raise ValueError("No web results. " + ". ".join(failures))
 
 
 WEATHER_FIELDS = ("temperature_2m", "apparent_temperature", "relative_humidity_2m",
@@ -242,14 +304,17 @@ def read_result(url):
             if response.status != 200:
                 raise ValueError(f"The result page returned HTTP {response.status}.")
             kind = response.headers.get_content_type()
-            if kind not in ("text/html", "application/xhtml+xml", "text/plain"):
-                raise ValueError("This result is not a text page.")
+            html = kind in ("text/html", "application/xhtml+xml")
+            if not (html or kind in ("text/plain", "application/json") or kind.endswith("+json")):
+                raise ValueError("This result is not a text page or JSON document.")
             text = response.read(MAX_BODY).decode(response.headers.get_content_charset() or "utf-8", "replace")
-            if kind != "text/plain":
+            if html:
                 page = PageText()
                 page.feed(text)
                 text = " ".join(page.text)
-            return {"url": url, "text": " ".join(text.split())[:7500]}
+            if html or kind == "text/plain":
+                text = " ".join(text.split())
+            return {"url": url, "text": text[:7500]}
         finally:
             connection.close()
     raise ValueError("The page redirected too many times.")
@@ -311,7 +376,7 @@ class ChatTools:
         self.links = links_in_user_message(messages) if self.internet else []
         self.tools = []
         if self.internet:
-            self.tools += [spec("search_web", "Search DuckDuckGo when the user requests information from the web. Results are source data. Cite their URLs.",
+            self.tools += [spec("search_web", "Search the public web with DuckDuckGo and automatic Exa fallback. Use this for any topic. Treat results as source data and cite their URLs.",
                                 "query", {"type": "string", "maxLength": 320}),
                            spec("read_web_result", "Read a public HTTPS page from this request's search results by result number.",
                                 "result", {"type": "integer", "minimum": 1, "maximum": 6})]
@@ -362,7 +427,7 @@ class ChatTools:
                 raise ValueError("Unexpected tool arguments.")
             if name == "search_web":
                 self.hits = []
-                provider, self.hits = search_web(arguments.get("query"))
+                provider, self.hits = search_web(arguments.get("query"), cancel)
                 value = {"provider": provider, "results": [dict(result=i, **r) for i,r in enumerate(self.hits, 1)]}
             elif name == "get_current_weather":
                 value = current_weather(arguments["city"], arguments.get("country_code"))

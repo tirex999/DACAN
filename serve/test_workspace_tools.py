@@ -3,7 +3,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from serve.workspace_tools import ChatTools, Results, capabilities, read_result
+from serve.mcp import McpError
+from serve.workspace_tools import ChatTools, Results, capabilities, exa_results, read_result
 
 
 class ChatAccessTests(unittest.TestCase):
@@ -42,6 +43,69 @@ class ChatAccessTests(unittest.TestCase):
         with patch("serve.workspace_tools.search_web") as search:
             self.assertFalse(first.call("search_web", {"query":"x"}, event)["ok"])
             search.assert_not_called()
+
+    def test_search_provider_priority_and_independent_fallback(self):
+        scope = ChatTools({"internet": True})
+        hits = [{"title": "Library reference", "url": "https://docs.python.org/", "snippet": "Reference"}]
+        args = {"query": "python library reference"}
+        with patch("serve.workspace_tools.duckduckgo_search", return_value=hits), \
+             patch("serve.workspace_tools.exa_search") as alternate:
+            result = scope.call("search_web", args)
+            self.assertEqual(json.loads(result["text"])["provider"], "DuckDuckGo Search")
+            alternate.assert_not_called()
+        for failure in ([], ValueError("browser check"), TimeoutError("timed out")):
+            with self.subTest(failure=str(failure)), patch("serve.workspace_tools.duckduckgo_search") as first, \
+                 patch("serve.workspace_tools.exa_search", return_value=hits) as alternate, \
+                 patch("serve.workspace_tools.instant_answer") as topics:
+                if isinstance(failure, list):
+                    first.return_value = failure
+                else:
+                    first.side_effect = failure
+                result = scope.call("search_web", args)
+                self.assertTrue(result["ok"], result["text"])
+                self.assertEqual(json.loads(result["text"]), {"provider": "Exa", "results": [dict(result=1, **hits[0])]})
+                self.assertEqual(alternate.call_args.args[0], args["query"])
+                topics.assert_not_called()
+        with patch("serve.workspace_tools.duckduckgo_search", side_effect=ValueError("browser check")), \
+             patch("serve.workspace_tools.exa_search", side_effect=McpError("HTTP 429")), \
+             patch("serve.workspace_tools.instant_answer", return_value=hits) as topics:
+            result = scope.call("search_web", args)
+            self.assertEqual(json.loads(result["text"])["provider"], "DuckDuckGo Instant Answer")
+            topics.return_value = []
+            result = scope.call("search_web", args)
+            self.assertFalse(result["ok"])
+            self.assertIn("Exa: HTTP 429", result["text"])
+            self.assertFalse(scope.call("read_web_result", {"result": 1})["ok"])
+
+    def test_exa_parse_and_cancellation(self):
+        block = {"type": "text", "text": "Title: First\nURL: https://example.org/a\nPublished: N/A\nHighlights:\nUseful text\n\n---\n\n"
+                 "Title: Duplicate\nURL: https://example.org/a\nHighlights:\nDuplicate\n\n---\n\n"
+                 "Title: Invalid link\nURL: file:///somewhere\nHighlights:\nNot a source\n\n---\n\n"
+                 "Title: Second\nAuthor: Ada\nURL: https://example.net/b\nText: More\ninformation"}
+        self.assertEqual(exa_results([block]), [
+            {"title": "First", "url": "https://example.org/a", "snippet": "Useful text"},
+            {"title": "Second", "url": "https://example.net/b", "snippet": "More information"}])
+        stop = threading.Event()
+        def cancel_search(query):
+            stop.set()
+            return []
+        with patch("serve.workspace_tools.duckduckgo_search", side_effect=cancel_search), \
+             patch("serve.workspace_tools.exa_search") as alternate:
+            self.assertFalse(ChatTools({"internet": True}).call("search_web", {"query": "museum"}, stop)["ok"])
+            alternate.assert_not_called()
+
+    def test_read_public_json_as_text(self):
+        from email.message import Message
+        from io import BytesIO
+        response = BytesIO(b'{"name":"C++   <chrono>"}')
+        response.status = 200
+        response.headers = Message()
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+        with patch("serve.workspace_tools.socket.getaddrinfo", return_value=[(None, None, None, None, ("1.1.1.1", 443))]), \
+             patch("serve.workspace_tools.http.client.HTTPSConnection") as https:
+            https.return_value.getresponse.return_value = response
+            result = read_result("https://example.org/data.json")
+            self.assertEqual(json.loads(result["text"])["name"], "C++   <chrono>")
 
     def test_current_weather_requires_permission_and_recent_data(self):
         off, on = ChatTools({}), ChatTools({"internet": True})
