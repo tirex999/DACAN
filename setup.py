@@ -178,9 +178,9 @@ PREBUILT_URL = "https://github.com/tirex999/DACAN/releases/latest/download/"
 # when --prebuilt points the download somewhere else, because the hash is only worth having if it comes
 # from somewhere the download does not.
 REPO = "tirex999/DACAN"
-DACAN_RELEASE_TAG = "v0.1.42-build6"                 # current engine snapshot + matching server/UI
+DACAN_RELEASE_TAG = "v0.46"
 PREBUILT_TAG_URL = f"https://github.com/tirex999/DACAN/releases/download/{DACAN_RELEASE_TAG}/"
-ENGINE_VERSION = "0.1.42"                       # the DACAN engine version of this release
+ENGINE_VERSION = "0.46"
 PREBUILT_ASSET = "dacan-windows-x64.zip" if WIN else "dacan-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
@@ -192,7 +192,7 @@ MIN_DRIVER = 580                       # CUDA 13.0
 CUDA13_MIN_ARCH = 75                   # the oldest compute capability CUDA 13 compiles for (sm_75, RTX 20)
 CUDA12_ASSET = "dacan-windows-x64-cuda12.zip" if WIN else "dacan-linux-x64-cuda12.zip"
 DACAN_ASSETS = ("dacan-windows-x64.zip", "dacan-linux-x64.zip")   # DACAN's own ready-made engines
-DACAN_BUILD = 6                 # BUILD.json "dacan" of the current DACAN engine; a lower one (true = 1) is replaced
+DACAN_BUILD = 8                 # BUILD.json revision of the portable CUDA packages
                       # 2: scaled (NVFP4) packs load on Windows
                       # 3: the engine named dacan / dacan-vision, the Linux x64 engine
                       # 4: on two cards the engine sets its own PCIe share per card (Linux 12.10, Windows 13.10)
@@ -3001,6 +3001,13 @@ def rollback_engine(toolkit=13) -> int:
     return 0
 
 
+def accepts_prebuilt(meta, asset):
+    version = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())
+    if asset in DACAN_ASSETS:
+        return version >= tuple(map(int, ENGINE_VERSION.split("."))) and int(meta.get("dacan") or 0) >= DACAN_BUILD
+    return version >= MIN_ENGINE
+
+
 def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | None:
     """The ready-made engine in engine/ (kept between runs), or None when there is none for this PC.
     updating: called to replace an installed engine, which starts instead when this fails (no compile).
@@ -3010,7 +3017,6 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
     info = eng / "BUILD.json"
     if info.exists() and (eng / EXE).exists() and json.loads(info.read_text(encoding="utf-8")).get("backend") != "hip":
         meta = json.loads(info.read_text(encoding="utf-8"))
-        ver = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())
         if meta.get("source") == "local":              # compiled here: build_engine checks its source and cards
             return None
         have = [int(a) for a in meta.get("archs", [])]
@@ -3020,10 +3026,10 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
             warn(f"the installed engine is built for {', '.join(str(a) for a in have)}; your GPU is "
                  f"{', '.join(str(x) for x in miss)}: compiling instead")
             return None
-        if ver >= MIN_ENGINE and (int(meta.get("dacan") or 0) >= DACAN_BUILD or asset not in DACAN_ASSETS):
+        if accepts_prebuilt(meta, asset):
             ok("ready-made engine already installed")
             return eng
-        say(f"  Updating the ready-made engine ({meta.get('version')} -> {'.'.join(map(str, MIN_ENGINE))} or newer) ...")
+        say(f"  Updating the ready-made engine ({meta.get('version')} -> {ENGINE_VERSION}) ...")
         info.replace(eng / "BUILD.json.prev")   # kept for the .previous copy
     if not url_base:
         return None
@@ -3059,8 +3065,8 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
         drop_archive(z)                                # every later run fail on it instead of downloading it again
         raise
     meta = json.loads((tmp / "BUILD.json").read_text(encoding="utf-8"))
-    if tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit()) < MIN_ENGINE:
-        need = ".".join(map(str, MIN_ENGINE))
+    if not accepts_prebuilt(meta, asset):
+        need = ENGINE_VERSION if asset in DACAN_ASSETS else ".".join(map(str, MIN_ENGINE))
         if updating:                                   # these files are newer than the published release (#58)
             warn(f"engine {need} is not published yet (the release may still be uploading): run this again "
                  f"in a few minutes to update it")
@@ -3162,16 +3168,13 @@ def update_installed_engine(url_base, toolkit=None) -> None:
                 warn(f"could not compile the updated engine{'' if isinstance(e, SystemExit) else f' ({e})'}: "
                      "starting the installed one")
         return
-    ver = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())
     local = meta.get("source") == "local"
     vision = meta.get("vision") or "none"
     if local:                                          # compiled here: is it older than the source (a git pull)?
         if meta.get("src") == source_hash(ENGINE_SOURCES) and \
                 (vision == "none" or meta.get("vision_src") == source_hash(VISION_SOURCES)):
             return
-    elif ver >= MIN_ENGINE and (int(meta.get("dacan") or 0) >= DACAN_BUILD or
-                                (CUDA12_ASSET if int(toolkit) == 12 else PREBUILT_ASSET)
-                                not in DACAN_ASSETS):
+    elif accepts_prebuilt(meta, CUDA12_ASSET if int(toolkit) == 12 else PREBUILT_ASSET):
         return                                         # an engine of an earlier DACAN build is replaced
     try:                                               # a running engine cannot be replaced (Windows keeps it locked)
         for x in (EXE, VEXE):
@@ -4165,7 +4168,7 @@ def engine_version(exe: Path) -> tuple:
     v = str(meta.get("version") or "")
     if not v:                                          # the version compiled into the binary: 0.1.13 and newer
         try:                                           # carry it, so a binary without it is older
-            m = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)\n", Path(exe).read_bytes())
+            m = re.search(rb"engine=(\d+(?:\.\d+){1,3})\n", Path(exe).read_bytes())
             v = m.group(1).decode() if m else "0.1.12"
         except OSError:
             v = "0"

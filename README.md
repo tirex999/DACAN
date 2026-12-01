@@ -2,6 +2,8 @@
 
 **English** · [Русский](README.ru.md) · [Published releases](https://github.com/tirex999/DACAN/releases) · [LGA4189 results](#lga4189-and-two-rtx-2080-ti-gpus) · [X99 benchmarks on DDR3!](#x99-benchmarks-on-ddr3) · [Support the project](#support-the-project)
 
+**[DACAN 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)** selects native NVFP4 for prefill on the RTX 5080. This release adds expert placement based on available VRAM, concurrent chat tabs, search with provider fallback and token accounting. In one pre-release Linux run on RTX 4090 + RTX 5080, `auto` read 101,128 uncached tokens at **4,436.7 tok/s** and generated 2,766 tokens at **105.3 tok/s**. [All changes and RTX 5080 comparisons](docs/RELEASE_046.md)
+
 > [!IMPORTANT]
 > **ON TWO GPUS ALWAYS SET `"parallel": 0`. ONLY EXPERIMENT WITH REQUEST BATCHING ON SYSTEMS WITH FOUR OR MORE GPUS. WE HAVE NOT TESTED REQUEST BATCHING ON FOUR OR MORE GPUS.**
 >
@@ -35,12 +37,13 @@ Open `/#monitor` for prefill and decode traces, device inventory, context and ca
 
 ## Which build to use
 
-| Build | Status on 29 November 2026 |
+| Build | Status on 1 December 2026 |
 |---|---|
-| `v0.1.42-build6` | **Standard Windows x64 and Linux x86-64 installer.** Setup downloads the engine, image encoder and build metadata for the platform. The server and web UI come from the checkout. The portable CUDA 13 engines include SM75, 80, 86, 89 and 120. [Published build 6](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-build6) · [Package manifest](RELEASE.json) |
+| **`v0.46`** | Recommended portable engine and image encoder. CUDA 13, SM75/80/86/89/120 and dedicated SM120a Blackwell kernels. [Download](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Manifest](RELEASE.json) · [Changes](docs/RELEASE_046.md) |
+| `v0.1.42-build6` | **Previous portable Windows and Linux packages.** Setup downloads the engine, image encoder and build metadata for the platform. The server and web UI come from the checkout. The portable CUDA 13 engines include SM75, 80, 86, 89 and 120. [Published build 6](https://github.com/tirex999/DACAN/releases/tag/v0.1.42-build6) · [Package manifest](https://github.com/tirex999/DACAN/blob/d9ea9807baf986fdcb83d312fbd82f03995e25b3/RELEASE.json) |
 | `v0.43.3` | **Previous Linux SM75 release**, published 26 November, with a fix for subagents evicting their parent’s conversation cache. A user with dual AVX2-only Xeon E5-2678 v3 CPUs reported a successful model load and health check, followed by an illegal AVX-512 instruction (SIGILL) on the first request. The crash also occurred with forced AVX2. Build 6 worked on that machine. [Release](https://github.com/tirex999/DACAN/releases/tag/v0.43.3) · [Manifest](https://github.com/tirex999/DACAN/blob/6a15846848ab1298b648d7c8e8ad9d6c3b92d6d2/RELEASE.sm75.json) · [Issue #4](https://github.com/tirex999/DACAN/issues/4) |
 | `0.43.4` | **Unpublished build measured on physical X99.** The four 29 November model runs used an AVX2 Xeon E5-2698B v3 and two RTX 2080 Ti cards. [X99 benchmarks on DDR3!](#x99-benchmarks-on-ddr3) |
-| `v0.43.5` | **Latest public Linux SM75 release.** One executable selected AVX-512 on physical Ice Lake, ran in forced AVX2 mode on that same CPU, and selected AVX2 automatically under QEMU Haswell. Full-model validation of this release on physical X99 remains pending. [Download v0.43.5 and verify its checksum](https://github.com/tirex999/DACAN/releases/tag/v0.43.5) |
+| `v0.43.5` | **Previous dedicated Linux SM75 release.** One executable selected AVX-512 on physical Ice Lake, ran in forced AVX2 mode on that same CPU, and selected AVX2 automatically under QEMU Haswell. On 30 November, two physical Xeon E5-2678 v3 CPUs with DDR3 ran Swift 1.5 on this release. [X99 workload and results](#swift-15-on-x99-with-two-rtx-2080-ti-gpus) [Download v0.43.5 and verify its checksum](https://github.com/tirex999/DACAN/releases/tag/v0.43.5) |
 
 The **v0.43.5 release** uses one Linux x86-64 executable. It selects AVX2 on Haswell and specialized AVX-512 kernels when the CPU and operating system support them. On physical Ice Lake the same executable reported `nvfp4=avx512-vnni-vbmi` and `iq_multi=avx512` in automatic mode, then `nvfp4=ggml` and `iq_multi=avx2` with `DACAN_FORCE_ISA=avx2`. Haswell under QEMU selected the AVX2 path. In the numerical tests, 128 Q8_0 rows matched the reference byte for byte, and the emulated Haswell and forced physical AVX2 runs produced byte-identical NVFP4 expert outputs. For this release the runtime requirements are glibc 2.35+, CUDA Runtime 13 and cuBLAS 13. Once installed, these commands show the choice without loading weights.
 
@@ -283,7 +286,7 @@ The 19 November 2026 SM75 package retained completed prompt work after interrupt
 
 For three 1,024-token, temperature-zero responses, decode reached 77.8–78.5 tok/s for code, 66.5–67.6 for Russian and 64.5–66.4 for English. In a separate 12 October test of **Swift Q8_0** on that hardware, forcing `--pcie-frac 0` gave 72.4, 58.6 and 54.9 tok/s respectively. Build 4 with automatic selection gave 59.3/65.6, 56.7/58.5 and 53.9/56.0 for the first/second requests. Using `--peer-device 1` gave 21.3, 20.8 and 19.6 tok/s for the same code, Russian and English prompts. A separate default two-card split generated 25,132 code tokens at 26.3 tok/s with temperature 0.6. The other quants used default settings.
 
-Build 4 introduced automatic PCIe allocation on 12 October for Linux and 13 October for Windows. To reproduce the older manual configuration, add `"--pcie-frac", "0"` to the model config’s `args` and restart the model. Today’s standard update scripts install the pinned **build 6**. During the 13 October NVFP4 test, assigning the container 72 or 128 logical CPU threads gave the same decode rates. The web **Monitor** tab reports progress while reading a prompt, for example `Reading prompt · 58% · 1,448 tok/s`. [Multi-GPU configuration](docs/MULTI_GPU.md)
+Build 4 introduced automatic PCIe allocation on 12 October for Linux and 13 October for Windows. To reproduce the older manual configuration, add `"--pcie-frac", "0"` to the model config’s `args` and restart the model. The standard update scripts now install **0.46**. During the 13 October NVFP4 test, assigning the container 72 or 128 logical CPU threads gave the same decode rates. The web **Monitor** tab reports progress while reading a prompt, for example `Reading prompt · 58% · 1,448 tok/s`. [Multi-GPU configuration](docs/MULTI_GPU.md)
 
 ### CMP 170HX 64 GB
 
@@ -301,18 +304,18 @@ Setup and operations guides cover the API, images, multiple GPUs, MCP integratio
 
 ## Download and verify release files
 
-Choose a package from a specific tag and use its release asset URL. The ZIP filename may be shared by several tags. For example, a manual build 6 installation can resume its Linux download and check the asset’s published SHA-256 as follows.
+For a manual Linux x86-64 installation, download the 0.46 archive and verify its SHA-256.
 
 ```sh
-tag=v0.1.42-build6
+tag=v0.46
 asset=dacan-linux-x64.zip
 base="https://github.com/tirex999/DACAN/releases/download/$tag"
 curl -fL -C - -O "$base/$asset"
 curl -fL -o SHA256SUMS.txt "$base/SHA256SUMS.txt"
-awk -v asset="$asset" '$1 == asset { print $2 "  " $1 }' SHA256SUMS.txt | sha256sum -c -
+sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
-The build 6 checksum file lists the filename before the digest. The command above selects the chosen asset and puts its digest first for `sha256sum -c`. The SM75 v0.43.3 checksum file already lists the digest first. A semantic version sort can place `v0.1.42` ahead of the suffixed `v0.1.42-build6`. Use the tag from the relevant manifest to select the intended download. [Build 6 manifest](RELEASE.json) · [Linux SM75 manifest](RELEASE.sm75.json)
+The 0.46 checksums use the `sha256sum` format. A successful check prints `dacan-linux-x64.zip: OK`. [0.46 manifest](RELEASE.json)
 
 ## Support the project
 

@@ -39,8 +39,20 @@ class ReleaseContext(unittest.TestCase):
         self.assertIn(1048576, FALLBACK_CONTEXTS)
         install = next(t for t in tool_defs(setup.MODELS, setup.FAMILIES, setup.CONTEXTS) if t["name"] == "dacan_install")
         self.assertIn(1048576, install["inputSchema"]["properties"]["context"]["enum"])
-        self.assertIn("v0.1.42-build6", setup.prebuilt_bases(setup.PREBUILT_URL, setup.PREBUILT_ASSET)[0])
-        self.assertEqual(setup.DACAN_BUILD, 6)
+        self.assertEqual(setup.prebuilt_bases(setup.PREBUILT_URL, setup.PREBUILT_ASSET)[0],
+                         "https://github.com/tirex999/DACAN/releases/download/v0.46/")
+        self.assertEqual(setup.DACAN_BUILD, 8)
+
+    def test_native_version_without_manifest(self):
+        for value in ("0.46", "0.43.5", "0.1.40.1"):
+            with self.subTest(value=value):
+                self.exe.write_bytes(b"engine=" + value.encode() + b"\n")
+                self.assertEqual(setup.engine_version(self.exe), tuple(map(int, value.split("."))))
+
+    def test_portable_package_requires_current_version_and_build(self):
+        self.assertTrue(setup.accepts_prebuilt({"version": "0.46", "dacan": 8}, setup.PREBUILT_ASSET))
+        self.assertFalse(setup.accepts_prebuilt({"version": "0.1.42", "dacan": 8}, setup.PREBUILT_ASSET))
+        self.assertFalse(setup.accepts_prebuilt({"version": "0.46", "dacan": 6}, setup.PREBUILT_ASSET))
 
     def test_1m_round_trip_preserves_unrelated_settings(self):
         before = copy.deepcopy(self.cfg)

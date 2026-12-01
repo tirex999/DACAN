@@ -14,3 +14,5 @@ The profile uses a 1M context limit; the benchmark prompts were short. These fig
 Update with `UPDATE.bat` / `./update.sh`. Existing model paths, chosen context and settings are preserved.
 Hardware-specific tuning is documented as an optional measured profile, not imposed on every installation.
 `RELEASE.json` records asset and server/UI hashes. Engine implementation source remains private.
+
+[Build 6 package manifest](https://github.com/tirex999/DACAN/blob/v0.1.42-build6/RELEASE.json)

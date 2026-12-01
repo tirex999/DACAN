@@ -13,7 +13,7 @@ contains the exact Linux executable from the reference machine; its newer system
 in that archive's `BUILD.json`. The installer uses the portable archive.
 
 The public release contains executables, the installer and the server/UI. Engine source stays private.
-`RELEASE.json` records the binaries and the matching product-file hashes so the delivered version can be checked.
+`RELEASE.json` records the binaries and the matching product-file hashes so the delivered version can be checked. [Build 5 manifest](https://github.com/tirex999/DACAN/blob/v0.1.42-build5/RELEASE.json)
 
 Update with `UPDATE.bat` / `./update.sh`. The build number causes build 4 to be replaced. Updating keeps an
 existing model's selected context. For a new installation, choose 1M explicitly when the machine has sufficient
