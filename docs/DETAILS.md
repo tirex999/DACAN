@@ -1290,7 +1290,11 @@ Each new conversation starts with Internet search and SSH off. A choice applies 
 
 For a new local installation, select **Set up DACAN** in a new chat. The assistant receives the CPU, RAM, reported GPUs and configurable values from this DACAN service. A proposed change shows the current and suggested values. **Save these settings** writes the reviewed values through the normal configuration API. They take effect the next time the model starts.
 
-**Internet search.** Enable it beside the message box to let the model search DuckDuckGo and read public HTTPS pages from its results or from links in your current message. Opening a supplied link goes directly to that site. Search sends the query to DuckDuckGo. The tool result identifies general web results or DuckDuckGo Instant Answer topics. An installation with restricted outbound networking can turn the tool off for all chats in its model run configuration.
+**Internet search.** Enable it beside the message box to let the model search DuckDuckGo and read public HTTPS pages from its results or from links in your current message. Opening a supplied link goes directly to that site. Search sends the query to DuckDuckGo. The tool result identifies general web results or DuckDuckGo Instant Answer topics. DuckDuckGo can request a browser check, and some queries have no Instant Answer. The chat checks the server permission before sending a message with search selected. If the permission is off or the check fails, the draft stays in the composer. You can retry or turn search off for that chat.
+
+For current weather, the model can call `get_current_weather` under the same Internet checkbox. It sends the city name and optional country code to Open-Meteo's geocoding service and the matched coordinates to its forecast API. The result includes the location, local time, units and source URL. Open-Meteo derives current conditions from weather model data. [Open-Meteo weather API](https://open-meteo.com/en/docs) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api)
+
+The installation owner can disable these Internet tools for every chat in the model run configuration.
 
 **SSH.** The owner sets up a named OpenSSH profile on the machine that runs DACAN, under the operating-system account that runs the server. Test a normal connection to that alias and verify the host key before enabling it. For example, an alias named `my-rig` can be enabled by adding this section to the model's existing run JSON:
 

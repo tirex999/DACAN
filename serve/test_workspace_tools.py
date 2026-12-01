@@ -15,7 +15,7 @@ class ChatAccessTests(unittest.TestCase):
         for internet in (True, False):
             for ssh in ("", "my-rig"):
                 scope = ChatTools({"internet": internet, "ssh": ssh}, cfg)
-                self.assertEqual(self.names(scope), ({"search_web", "read_web_result"} if internet else set()) |
+                self.assertEqual(self.names(scope), ({"search_web", "read_web_result", "get_current_weather"} if internet else set()) |
                                  ({"ssh_diagnostics"} if ssh else set()))
         with patch("serve.workspace_tools.search_web") as outbound, patch("serve.workspace_tools.ssh_report") as report:
             scope = ChatTools({}, cfg)
@@ -42,6 +42,27 @@ class ChatAccessTests(unittest.TestCase):
         with patch("serve.workspace_tools.search_web") as search:
             self.assertFalse(first.call("search_web", {"query":"x"}, event)["ok"])
             search.assert_not_called()
+
+    def test_current_weather_requires_permission_and_recent_data(self):
+        off, on = ChatTools({}), ChatTools({"internet": True})
+        geo = {"results": [{"name": "London", "latitude": 51.5, "longitude": -0.12, "country_code": "GB"}]}
+        current = {"current": {"time": 100000, "temperature_2m": 0.0, "wind_speed_10m": 2.5},
+                   "current_units": {"temperature_2m": "°C", "wind_speed_10m": "m/s"}, "timezone": "GMT", "utc_offset_seconds": 0}
+        args = {"city": "London", "country_code": "gb"}
+        with patch("serve.workspace_tools.weather_json", side_effect=[geo, current]) as get, patch("serve.workspace_tools.time.time", return_value=100001):
+            self.assertFalse(off.call("get_current_weather", args)["ok"])
+            self.assertFalse(on.call("get_current_weather", dict(args, url="https://example.net"))["ok"])
+            get.assert_not_called()
+            result = on.call("get_current_weather", args)
+            self.assertTrue(result["ok"], result["text"])
+            data = json.loads(result["text"])
+            self.assertEqual((data["country"], data["current"]["temperature_2m"]), ("GB", 0.0))
+            self.assertIn("countryCode=GB", get.call_args_list[0].args[0])
+            self.assertEqual(data["url"], get.call_args_list[1].args[0])
+        with patch("serve.workspace_tools.weather_json", side_effect=[geo, current]), patch("serve.workspace_tools.time.time", return_value=120000):
+            self.assertFalse(on.call("get_current_weather", args)["ok"])
+        with patch("serve.workspace_tools.weather_json", return_value={}):
+            self.assertFalse(on.call("get_current_weather", args)["ok"])
 
     def test_only_links_in_the_current_user_message_can_be_opened(self):
         old = {"role": "user", "content": "https://example.net/"}

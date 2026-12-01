@@ -634,14 +634,23 @@ $("req-all").addEventListener("click", () => { reqShowAll = !reqShowAll; if (las
 // ------------------------------------------------------------------ MCP servers (GET /mcp)
 // Tools from the MCP servers in the run config: the chat offers them to the model (opt-in per request,
 // "dacan_mcp": true, which only this page sends); the Monitor lists the servers and what they offer.
-let mcpInfo = {servers: [], tools: 0}, mcpRetry = null;
-async function loadMcp() {
+let mcpInfo = {servers: [], tools: 0}, mcpRetry = null, mcpPending = null;
+function loadMcp() {
+  if (!mcpPending) mcpPending = fetchMcp().finally(() => { mcpPending = null; });
+  return mcpPending;
+}
+async function fetchMcp() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const r = await fetch("mcp?chat_access=1", {headers: headers()});
-    if (!r.ok) return;
+    const r = await fetch("mcp?chat_access=1", {headers: headers(), cache:"no-store", signal:controller.signal});
+    if (!r.ok) throw new Error(String(r.status));
     mcpInfo = await r.json();
     setChatAccess(mcpInfo.chat_access);
-  } catch (e) { return; /* an older server: no MCP */ }
+  } catch (_) {
+    setChatAccess(null);
+    return;
+  } finally { clearTimeout(timeout); }
   renderMcp();
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
@@ -902,7 +911,9 @@ $("chat-close").onclick = () => {
 let accessInfo = {internet:false, ssh_profiles:[], supported:false};
 function unavailableAccess(chat) {
   const issues = [];
-  if (chat.internet && !accessInfo.internet) issues.push("Search is selected. Enable Internet search on this server to use DuckDuckGo.");
+  if (chat.internet && !accessInfo.internet) {
+    issues.push(accessInfo.supported ? "Internet search is disabled on this server. Retry after it is enabled or turn off search to send offline." : "Could not verify Internet search. Retry or turn off search to send offline.");
+  }
   if (chat.sshEnabled && !accessInfo.ssh_profiles.length) {
     issues.push("SSH is selected. The owner must add an OpenSSH profile to chat_access.ssh_profiles in the model configuration.");
   } else if (chat.sshEnabled && !accessInfo.ssh_profiles.includes(chat.ssh)) {
@@ -913,7 +924,8 @@ function unavailableAccess(chat) {
 function refreshAccess() {
   const internet = $("chat-internet"), ssh = $("chat-ssh"), profiles = $("chat-host");
   internet.checked = activeChat.internet;
-  internet.title = "DuckDuckGo";
+  internet.indeterminate = activeChat.internet && !accessInfo.internet;
+  internet.title = internet.indeterminate ? t(unavailableAccess(activeChat)[0]) : "DuckDuckGo";
   ssh.checked = activeChat.sshEnabled;
   const names = accessInfo.ssh_profiles;
   if (ssh.checked && !activeChat.ssh && names.length === 1) { activeChat.ssh = names[0]; saveChat(); }
@@ -927,7 +939,11 @@ function refreshAccess() {
 $("chat-internet").onchange = e => {
   if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
   activeChat.internet = e.target.checked; saveChat(); refreshAccess();
+  if (activeChat.internet) loadMcp();
 };
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && activeChat.internet) loadMcp();
+});
 $("chat-ssh").onchange = e => {
   if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
   activeChat.sshEnabled = e.target.checked; refreshAccess(); saveChat();
@@ -1181,29 +1197,42 @@ function metaText(m) {
   return s;
 }
 
+const checkingSearch = new WeakSet();
 async function send() {
   const owner = activeChat;
   const {messages, attachments} = owner;
   const text = $("input").value.trim();
+  if ((!text && !attachments.length) || owner.busy || checkingSearch.has(owner)) return;
+  if (owner.internet) {
+    checkingSearch.add(owner);
+    try { await loadMcp(); } finally { checkingSearch.delete(owner); }
+    const draft = activeChat === owner ? $("input").value : owner.draft;
+    if (!conversations.includes(owner) || !owner.internet || draft.trim() !== text) return;
+    if (!accessInfo.internet) {
+      if (activeChat === owner) toast("warn", t("Message not sent"), t(unavailableAccess(owner)[0]));
+      return;
+    }
+  }
   const setup = owner.preparedSetup;
   delete owner.preparedSetup;
-  if ((!text && !attachments.length) || owner.busy) return;
   messages.push({role: "user", text, images: attachments.filter((a) => a.kind !== "file"),
                  files: attachments.filter((a) => a.kind === "file"), time: Date.now()});
   owner.attachments = [];
   owner.draft = "";
-  renderAttachments();
-  $("input").value = "";
-  autosize();
+  if (owner === activeChat) {
+    renderAttachments();
+    $("input").value = "";
+    autosize();
+  }
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
   if (setup) m.setup = setup;
   messages.push(m);
-  renderChat();
+  if (owner === activeChat) renderChat();
   const index = messages.length - 1;
   const controller = new AbortController();
   owner.busy = {controller, msg: m}; m.inProgress = true;
   saveChat(owner); drawConversationTabs();
-  setBusy(true);
+  if (owner === activeChat) setBusy(true);
 
   const body = {model: health.model, messages: apiMessages(owner), stream: true,
                 reasoning_effort: settings.thinking};
@@ -1217,7 +1246,7 @@ async function send() {
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (setup) body.messages.unshift({role:"system", content:setupPrompt(setup)});
   body.dacan_chat_id = owner.id;
-  body.dacan_access = {internet: owner.internet && accessInfo.internet,
+  body.dacan_access = {internet: owner.internet,
                        ssh: owner.sshEnabled && accessInfo.ssh_profiles.includes(owner.ssh) ? owner.ssh : ""};
   const missing = unavailableAccess(owner);
   if (missing.length) {

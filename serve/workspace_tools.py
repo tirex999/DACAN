@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -146,6 +147,56 @@ def search_web(query):
             for x in page.items if x["title"].strip()]
 
 
+WEATHER_FIELDS = ("temperature_2m", "apparent_temperature", "relative_humidity_2m",
+                  "wind_speed_10m", "precipitation", "weather_code")
+
+
+class WeatherRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Open-Meteo redirected its API request.")
+
+
+def weather_json(url):
+    request = Request(url, headers={"User-Agent": "DACAN/1.0", "Accept": "application/json"})
+    with build_opener(WeatherRedirects()).open(request, timeout=7) as reply:
+        raw = reply.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Open-Meteo response exceeded the size limit.")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("error"):
+        raise ValueError("Open-Meteo did not return weather data.")
+    return data
+
+
+def current_weather(city, country_code=None):
+    if not isinstance(city, str) or not 1 <= len(city.strip()) <= 120:
+        raise ValueError("Enter a city name of 1–120 characters.")
+    query = {"name": city.strip(), "count": 1}
+    if country_code is not None:
+        if not isinstance(country_code, str) or not re.fullmatch(r"[A-Za-z]{2}", country_code):
+            raise ValueError("Use a two-letter country code.")
+        query["countryCode"] = country_code.upper()
+    places = weather_json("https://geocoding-api.open-meteo.com/v1/search?" + urlencode(query)).get("results")
+    if not places:
+        raise ValueError("City not found. Use its full name and specify the country if known.")
+    place = places[0]
+    params = {"latitude": place["latitude"], "longitude": place["longitude"], "current": ",".join(WEATHER_FIELDS),
+              "timezone": "auto", "timeformat": "unixtime", "wind_speed_unit": "ms"}
+    url = "https://api.open-meteo.com/v1/forecast?" + urlencode(params)
+    data = weather_json(url)
+    current = data.get("current") or {}
+    stamp = current.get("time")
+    if type(stamp) not in (int, float) or not -900 <= time.time() - stamp <= 7200:
+        raise ValueError("Open-Meteo did not return a recent weather update.")
+    if type(current.get("temperature_2m")) not in (int, float):
+        raise ValueError("Open-Meteo has no current temperature for this location.")
+    zone = timezone(timedelta(seconds=data["utc_offset_seconds"]))
+    return {"provider": "Open-Meteo", "url": url, "city": place["name"], "region": place.get("admin1"),
+            "country": place.get("country_code"), "local_time": datetime.fromtimestamp(stamp, zone).isoformat(timespec="minutes"),
+            "timezone": data["timezone"], "current": {k: current[k] for k in WEATHER_FIELDS if current.get(k) is not None},
+            "units": {k: v for k, v in data["current_units"].items() if k in WEATHER_FIELDS}}
+
+
 class PageText(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -264,6 +315,12 @@ class ChatTools:
                                 "query", {"type": "string", "maxLength": 320}),
                            spec("read_web_result", "Read a public HTTPS page from this request's search results by result number.",
                                 "result", {"type": "integer", "minimum": 1, "maximum": 6})]
+            weather = spec("get_current_weather",
+                           "Get current weather for a city from Open-Meteo. Use this for current conditions. "
+                           "Report the matched place, local data time, units and source URL.",
+                           "city", {"type": "string", "description": "Full city name without the country.", "maxLength": 120})
+            weather["parameters"]["properties"]["country_code"] = {"type": "string", "description": "Optional ISO two-letter country code."}
+            self.tools.append(weather)
             if self.links:
                 self.tools.append(spec("read_user_link", "Read a public HTTPS page linked in the current user message.",
                                        "url", {"type": "string", "enum": self.links}))
@@ -298,13 +355,17 @@ class ChatTools:
                 raise ValueError("Tool unavailable for this request.")
             if route[0] is not self:
                 return self.legacy.call(name, arguments, cancel)
-            field = {"search_web": "query", "read_web_result": "result", "read_user_link": "url", "ssh_diagnostics": "report"}[name]
-            if not isinstance(arguments, dict) or set(arguments) != {field}:
+            field = {"search_web": "query", "read_web_result": "result", "read_user_link": "url",
+                     "get_current_weather": "city", "ssh_diagnostics": "report"}[name]
+            allowed = {field, "country_code"} if name == "get_current_weather" else {field}
+            if not isinstance(arguments, dict) or field not in arguments or set(arguments) - allowed:
                 raise ValueError("Unexpected tool arguments.")
             if name == "search_web":
                 self.hits = []
                 provider, self.hits = search_web(arguments.get("query"))
                 value = {"provider": provider, "results": [dict(result=i, **r) for i,r in enumerate(self.hits, 1)]}
+            elif name == "get_current_weather":
+                value = current_weather(arguments["city"], arguments.get("country_code"))
             elif name == "read_web_result":
                 index = arguments.get("result")
                 if type(index) is not int or not 1 <= index <= len(self.hits):
