@@ -7198,7 +7198,15 @@ int main(int argc, char** argv) {
             sm.avail_ram = hm.available;
             sm.avail_commit = hm.commit == ~uint64_t{0} ? dacan::prefill::share_rules::kUnknown : hm.commit;
         }
-        sm.buffer_bytes = (uint64_t) (1024 + 8 * g.n_expert) * (uint64_t) g.n_embd * 4 + (256ull << 20);
+        const int job_width = dacan::kernels::cpu::MAXT;
+        const int group_width = dacan::prefill::share_rules::expert_token_limit(
+            std::getenv("DACAN_PREFILL_CPU_SHARE_NT"), job_width);
+        const int64_t rows = dacan::prefill::share_rules::cpu_row_budget(
+            (int64_t) group_width * g.n_expert, g.n_expert, group_width, job_width);
+        const int64_t stage_limit = dacan::prefill::share_rules::staged_chunk_limit(
+            std::getenv("DACAN_PREFILL_CPU_SHARE_MAX"), std::getenv("DACAN_PREFILL_CPU_SHARE") != nullptr);
+        const int64_t activation_rows = std::clamp<int64_t>(o.prefill_chunk, 1024, stage_limit);
+        sm.buffer_bytes = (uint64_t) (activation_rows + rows) * (uint64_t) g.n_embd * 4 + (256ull << 20);
         if (srcp == &src) {
             const auto& lay = dacan::kernels::cpu::expert_layout();
             for (int64_t l = 0; l < g.n_layers; ++l)

@@ -1,5 +1,6 @@
 // src/prefill/prefill.cpp - see include/dacan/prefill/prefill.hpp.
 #include "dacan/prefill/prefill.hpp"
+#include "dacan/prefill/share_rules.hpp"
 #include "dacan/program/split_rules.hpp"
 #include <charconv>
 #include <cstring>
@@ -185,17 +186,18 @@ inline double cpu_share_env() {   // -1: measured
     return v == -2.0 ? (g_share_default ? -1.0 : 0.0) : v;
 }
 inline bool cpu_share_on() { return cpu_share_env() != 0.0; }
+inline int cpu_expert_token_limit() {
+    static const int limit = dacan::prefill::share_rules::expert_token_limit(
+        std::getenv("DACAN_PREFILL_CPU_SHARE_NT"), dacan::kernels::cpu::MAXT);
+    return limit;
+}
 // DACAN_PREFILL_CPU_SHARE_MAX (default 3072, at least 1024): with the share on, chunks below it are staged after their
 // routing - so they can hand the CPU its share - instead of streaming every expert the cards do not hold.  The share pays
 // on chunks up to ~3K tokens, where few tokens route to many of the streamed experts; 1024 keeps the old limit.
 inline int64_t cpu_share_max() {
-    static const int64_t v = [] {
-        const char* e = std::getenv("DACAN_PREFILL_CPU_SHARE_MAX");
-        return e ? std::max<int64_t>(1024, (int64_t) std::atoll(e)) : (int64_t) 3072;
-    }();
-    static const bool explicit_max = std::getenv("DACAN_PREFILL_CPU_SHARE_MAX") != nullptr;
-    if (g_share_default && cpu_share_explicit() == -2.0 && !explicit_max) return 1024;   // the default's measured range
-    return v;
+    static const int64_t limit = dacan::prefill::share_rules::staged_chunk_limit(
+        std::getenv("DACAN_PREFILL_CPU_SHARE_MAX"), cpu_share_explicit() != -2.0);
+    return limit;
 }
 // On a layer split every stage may have the pool (set_cpu_pool), and the stages read different chunks at the same time:
 // one stage at a time takes it for a chunk, the other reads its chunk with the GPU alone.
@@ -2026,6 +2028,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     core::SessionState& ss = *m.ss;
     const auto t_start = Clock::now();
     const int64_t LB = stage_lb_, LE = stage_le_;
+    int64_t cpu_rows_run = 0, cpu_jobs_run = 0;
+    double cpu_worker_ms = 0.0;
+    static const bool trace_cpu = [] {
+        const char* setting = std::getenv("DACAN_TRACE_PREFILL_CPU");
+        return setting && std::strcmp(setting, "1") == 0;
+    }();
     static const bool trace_experts = [] {
         const char* setting = std::getenv("DACAN_TRACE_EXPERT_RESIDENCY");
         return setting && std::strcmp(setting, "1") == 0;
@@ -3089,7 +3097,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         else cudaMemcpyAsync(m.ids_host.data(), m.ids, (size_t) T * K * 4, cudaMemcpyDeviceToHost, m.cs);
                         bool cpu_maybe = pool_hold.held && !stream_all && m.src != nullptr && !m.cpu_dead &&
                                          lay.native && !m.pp && !lay.fmt.empty();
-                        // The share's two pinned buffers are small (~50 MB) but are had mid-request, when the host may have
+                        const auto cpu_row_limit = share_rules::cpu_row_budget(
+                            T * K, m.g->n_expert, cpu_expert_token_limit(), dacan::kernels::cpu::MAXT);
+                        // The share's two pinned buffers are allocated mid-request, when the host may have
                         // nothing left (0.1.41 report: tight RAM, chats failing).  A buffer that cannot be had ends the share
                         // for this engine - the GPU takes every expert, as with DACAN_PREFILL_CPU_SHARE=0 - instead of
                         // failing the request.
@@ -3141,8 +3151,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                           l, p0);
                         cudaStreamSynchronize(m.cs);
                         core::progress_at("reading the prompt (batched): layer", l, p0);
-                        if (cpu_maybe) {   // the rows buffer, once, at its largest (an expert takes at most MAXT tokens' rows)
-                            const size_t cap = (size_t) std::min<int64_t>(T * K, (int64_t) dacan::kernels::cpu::MAXT * m.g->n_expert) * N;
+                        if (cpu_maybe) {
+                            const size_t cap = (size_t) cpu_row_limit * N;
                             if (m.cpu_rows_n < cap) {
                                 if (m.cpu_rows) cudaFreeHost(m.cpu_rows);
                                 m.cpu_rows = nullptr;
@@ -3216,7 +3226,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 ++nstream;
                                 // a blob the CPU reads from RAM: page-locked, or any other that is not assembled into a
                                 // short-lived buffer (the arena's unpinned part, the mapped experts.bin's pages)
-                                if (c <= dacan::kernels::cpu::MAXT && (m.src->pinned(l, e) || !m.src->transient(l, e)))
+                                if (c <= cpu_expert_token_limit() && (m.src->pinned(l, e) || !m.src->transient(l, e)))
                                     cand.emplace_back(c, e);
                             }
                             std::sort(cand.begin(), cand.end());
@@ -3227,6 +3237,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             // calls race with this thread's own blob_stable()/pinned() ones): the pointers are taken
                             // here, and an expert without a stable blob stays on the GPU.
                             for (size_t i = 0; i < cand.size() && n_cpu < (int64_t) take; ++i) {
+                                if (rows_cpu + cand[i].first > cpu_row_limit) break;
                                 const int32_t e = cand[i].second;
                                 const uint8_t* b = m.src->blob_stable(l, e);
                                 if (b == nullptr) continue;
@@ -3352,16 +3363,19 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_jobs.clear();
                                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
                                     if (!on_cpu[(size_t) e]) continue;
-                                    dacan::kernels::cpu::ExpertJobMulti j;
-                                    j.blob = cpu_blob[(size_t) e];
-                                    j.nt = m.cnt[(size_t) e];
-                                    for (int r = 0; r < j.nt; ++r) {
-                                        const int64_t p = (int64_t) m.off[(size_t) e] + r;
-                                        if (q2) j.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
-                                        else j.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
-                                        j.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
-                                    }
-                                    m.cpu_jobs.push_back(j);
+                                    share_rules::for_each_expert_job<dacan::kernels::cpu::MAXT>(m.cnt[(size_t) e],
+                                        [&](int first, int count) {
+                                            dacan::kernels::cpu::ExpertJobMulti job{};
+                                            job.blob = cpu_blob[(size_t) e];
+                                            job.nt = count;
+                                            for (int r = 0; r < count; ++r) {
+                                                const int64_t p = (int64_t) m.off[(size_t) e] + first + r;
+                                                if (q2) job.act[r] = &m.cpu_actq[(size_t) src_h[(size_t) p]];
+                                                else job.nact[r] = m.cpu_nact.data() + (size_t) src_h[(size_t) p] * AB;
+                                                job.out[r] = m.cpu_rows + (size_t) (p - r0c) * N;
+                                            }
+                                            m.cpu_jobs.push_back(job);
+                                        });
                                 }
                                 cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
                                 cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -3961,6 +3975,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         cudaMemcpyAsync(m.Dm + (size_t) r0c * N, m.cpu_rows, (size_t) rows_cpu * N * sizeof(float),
                                         cudaMemcpyHostToDevice, m.cs);
                         stats_.experts_cpu += n_cpu;
+                        cpu_rows_run += rows_cpu;
+                        cpu_jobs_run += (int64_t) m.cpu_jobs.size();
+                        cpu_worker_ms += cpu_ms;
                     }
                     // no reading from a layer the share could not change (nothing taken) or with one-time costs
                     if (cpu_set >= 0 && n_stream > 0 && (!cpu_arm || n_cpu > 0) && !cpu_cold) {
@@ -4199,6 +4216,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                      (long long) (stats_.experts_streamed-streamed_before),
                      (unsigned long long) expert_h2d_bytes, (unsigned long long) peer_expert_h2d_bytes);
     stats_.ms_total += ms_since(t_start);
+    if (trace_cpu)
+        std::fprintf(stderr, "PREFILL_CPU device=%d pos=%lld tokens=%lld rows=%lld jobs=%lld pool_wall_ms=%.3f expert_width=%d\n",
+                     m.device, (long long) pos0, (long long) n, (long long) cpu_rows_run,
+                     (long long) cpu_jobs_run, cpu_worker_ms, cpu_expert_token_limit());
     if (pt.on) {
         pt.fold();
         double total = 0.0;

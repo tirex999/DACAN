@@ -6,11 +6,40 @@
 // honoured by Prefill::arm_cpu_share whatever this says.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 
 namespace dacan::prefill::share_rules {
+
+inline int64_t staged_chunk_limit(const char* override_limit, bool explicit_share) {
+    if (override_limit) return std::max<int64_t>(1024, std::atoll(override_limit));
+    return explicit_share ? 3072 : 1024;
+}
+
+// Width of a routed expert group admitted to the CPU. The per-job kernel width stays fixed.
+inline int expert_token_limit(const char* setting, int job_width) {
+    if (!setting || !*setting) return job_width;
+    char* end = nullptr;
+    const long value = std::strtol(setting, &end, 10);
+    if (*end || value <= job_width) return job_width;
+    return static_cast<int>(std::min(value, 256L));
+}
+
+// A 16,384-row buffer holds 160 MiB for a 2,560-wide model. Keep the existing budget for narrow jobs.
+inline int64_t cpu_row_budget(int64_t routed, int64_t experts, int expert_width, int job_width) {
+    const int64_t rows = std::min(routed, experts * expert_width);
+    return expert_width > job_width ? std::min<int64_t>(rows, 16384) : rows;
+}
+
+template<int JobWidth, class Emit>
+inline void for_each_expert_job(int count, Emit emit) {
+    static_assert(JobWidth > 0);
+    for (int first = 0; first < count; first += JobWidth)
+        emit(first, std::min(JobWidth, count - first));
+}
 
 /// resident_slots: the expert cache's live slots; total_pairs: layers x routed experts per layer (<= 0: unknown, arm).
 constexpr bool default_share_has_work(int64_t resident_slots, int64_t total_pairs) {
