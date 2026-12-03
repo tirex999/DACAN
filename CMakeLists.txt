@@ -69,12 +69,19 @@ if(DACAN_HIP_GFX906)
   set(DACAN_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(DACAN_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
-option(DACAN_SM75_NVFP4_PREFILL "Build the opt-in SM75 scaled NVFP4 prefill unpack kernel" OFF)
+# Packages that advertise Turing support must contain its runtime-selectable prefill kernels.
+# Their dispatch still checks the GPU and the corresponding DACAN_SM75_* environment setting.
+set(_dacan_sm75_prefill_default OFF)
+if(DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND NOT DACAN_HIP_GFX906
+   AND "${CMAKE_CUDA_ARCHITECTURES}" MATCHES "(^|;)75(-real|-virtual)?($|;)")
+  set(_dacan_sm75_prefill_default ON)
+endif()
+option(DACAN_SM75_NVFP4_PREFILL "Build the opt-in SM75 scaled NVFP4 prefill unpack kernel" ${_dacan_sm75_prefill_default})
 if(DACAN_SM75_NVFP4_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND NOT DACAN_HIP_GFX906)
   set_property(SOURCE src/kernels/cuda/iq_kernels.cu src/prefill/prefill.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS DACAN_SM75_NVFP4_PREFILL=1)
 endif()
-option(DACAN_SM75_QSA_PREFILL "Build the opt-in Turing tensor-core QSA prefilter with exact selection" OFF)
+option(DACAN_SM75_QSA_PREFILL "Build the opt-in Turing tensor-core QSA prefilter with exact selection" ${_dacan_sm75_prefill_default})
 if(DACAN_SM75_QSA_PREFILL AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND NOT DACAN_HIP_GFX906)
   set_property(SOURCE src/kernels/cuda/qsa_select.cu src/prefill/prefill.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS DACAN_SM75_QSA_PREFILL=1)
