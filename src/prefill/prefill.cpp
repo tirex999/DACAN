@@ -2030,6 +2030,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     const int64_t LB = stage_lb_, LE = stage_le_;
     int64_t cpu_rows_run = 0, cpu_jobs_run = 0;
     double cpu_worker_ms = 0.0;
+    uint64_t full_activation_bytes = 0, sent_activation_bytes = 0;
+    int64_t compact_layers = 0;
+    static const bool pack_cpu_f32 = [] {
+        const char* setting = std::getenv("DACAN_PREFILL_CPU_PACK_F32");
+        return setting && std::strcmp(setting, "1") == 0;
+    }();
     static const bool trace_cpu = [] {
         const char* setting = std::getenv("DACAN_TRACE_PREFILL_CPU");
         return setting && std::strcmp(setting, "1") == 0;
@@ -3143,7 +3149,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     m.cpu_x_n = want;
                                 }
                             }
-                            if (cpu_maybe) cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cs);
+                            if (cpu_maybe) {
+                                full_activation_bytes += want * sizeof(float);
+                                if (!pack_cpu_f32) {
+                                    cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cs);
+                                    sent_activation_bytes += want * sizeof(float);
+                                }
+                            }
                         }
                         // #579: a stall here is the GPU (this layer's attention and router, or the previous layer's
                         // work), not the host: the watchdog's report says so (only its text changes)
@@ -3337,29 +3349,55 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 m.cpu_rows_n = cap_rows * N;
                             }
                             const int64_t r0c = T * K - rows_cpu;
+                            // The CPU owns the tail of Dm until its expert results are copied back.
+                            // The source indices for the same tail were just uploaded on m.cs.
+                            const bool compact = pack_cpu_f32 && rows_cpu <= T / 2 && N % 4 == 0;
+                            if (pack_cpu_f32) {
+                                const float* source = m.mixed;
+                                size_t bytes = (size_t) T * N * sizeof(float);
+                                if (compact) {
+                                    float* packed = m.Dm + (size_t) r0c * N;
+                                    dacan::kernels::gather_rows(reinterpret_cast<const uint8_t*>(m.mixed),
+                                        N * sizeof(float), m.src_dev + r0c, rows_cpu,
+                                        reinterpret_cast<uint8_t*>(packed), m.cs);
+                                    source = packed;
+                                    bytes = (size_t) rows_cpu * N * sizeof(float);
+                                    ++compact_layers;
+                                }
+                                const cudaError_t copied = cudaMemcpyAsync(m.cpu_x, source, bytes, cudaMemcpyDeviceToHost, m.cs);
+                                if (copied != cudaSuccess || cudaStreamSynchronize(m.cs) != cudaSuccess) {
+                                    err = "prefill: CPU activation transfer failed";
+                                    return false;
+                                }
+                                sent_activation_bytes += bytes;
+                            }
                             const dacan::kernels::cpu::NativeFmt& cf = lay.fmt[(size_t) l];
                             if (cpu_share_env() < 0.0) {
                                 if (m.cpu_ev[0] == nullptr) { cudaEventCreate(&m.cpu_ev[0]); cudaEventCreate(&m.cpu_ev[1]); }
                                 cudaEventRecord(m.cpu_ev[0], m.cs);
                             }
-                            cpu_fut = std::async(std::launch::async, [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, src_h, l, T, r0c, this]() -> bool {
+                            cpu_fut = std::async(std::launch::async, [&m, &on_cpu, &cpu_blob, &cf, &cpu_ms, src_h, l, T, r0c, rows_cpu, compact, this]() -> bool {
                                 const auto t0 = std::chrono::steady_clock::now();
                                 constexpr size_t AB = dacan::kernels::cpu::kNativeActBytes;
                                 // a Q2_0 layer (gate/up on the pool's Q2_0 kernels): ActQ activations, as decode's
                                 const bool q2 = dacan::kernels::cpu::q2_native_kernels(cf.gu_type);
                                 if (q2 && m.cpu_actq.size() < (size_t) T) m.cpu_actq.resize((size_t) T);
                                 if (!q2 && m.cpu_nact.size() < (size_t) T * AB) m.cpu_nact.resize((size_t) T * AB);
+                                // Quantize a token once even when several experts selected it.
                                 std::vector<char> need((size_t) T, 0);
-                                for (int32_t e = 0; e < m.g->n_expert; ++e)   // the tokens the CPU's experts read
-                                    if (on_cpu[(size_t) e])
-                                        for (int32_t r = 0; r < m.cnt[(size_t) e]; ++r)
-                                            need[(size_t) src_h[(size_t) m.off[(size_t) e] + (size_t) r]] = 1;
-                                for (int64_t t = 0; t < T; ++t)
-                                    if (need[(size_t) t] && q2)
-                                        dacan::kernels::cpu::act_quant_any(m.cpu_x + (size_t) t * N, (int) N, m.cpu_actq[(size_t) t]);
-                                    else if (need[(size_t) t])
-                                        dacan::kernels::cpu::native_quant_act(cf, m.cpu_x + (size_t) t * N,
-                                                                               m.cpu_nact.data() + (size_t) t * AB);
+                                auto quantize = [&](size_t token, size_t source_row) {
+                                    const float* x = m.cpu_x + source_row * N;
+                                    if (q2) dacan::kernels::cpu::act_quant_any(x, (int) N, m.cpu_actq[token]);
+                                    else dacan::kernels::cpu::native_quant_act(cf, x, m.cpu_nact.data() + token * AB);
+                                };
+                                for (int64_t offset = 0; offset < rows_cpu; ++offset) {
+                                    const size_t token = (size_t) src_h[(size_t) (r0c + offset)];
+                                    if (compact && !need[token]) quantize(token, (size_t) offset);
+                                    need[token] = 1;
+                                }
+                                if (!compact)
+                                    for (size_t t = 0; t < (size_t) T; ++t)
+                                        if (need[t]) quantize(t, t);
                                 m.cpu_jobs.clear();
                                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
                                     if (!on_cpu[(size_t) e]) continue;
@@ -4216,6 +4254,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                      (long long) (stats_.experts_streamed-streamed_before),
                      (unsigned long long) expert_h2d_bytes, (unsigned long long) peer_expert_h2d_bytes);
     stats_.ms_total += ms_since(t_start);
+    if (trace_cpu)
+        std::fprintf(stderr, "PREFILL_F32 device=%d tokens=%lld full_bytes=%llu sent_bytes=%llu compact_layers=%lld\n",
+                     m.device, (long long) n, (unsigned long long) full_activation_bytes,
+                     (unsigned long long) sent_activation_bytes, (long long) compact_layers);
     if (trace_cpu)
         std::fprintf(stderr, "PREFILL_CPU device=%d pos=%lld tokens=%lld rows=%lld jobs=%lld pool_wall_ms=%.3f expert_width=%d\n",
                      m.device, (long long) pos0, (long long) n, (long long) cpu_rows_run,
