@@ -11,6 +11,16 @@ static int failed = 0;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); ++failed; } } while (0)
 
 int main() {
+    constexpr uint64_t gib = 1ull << 30;
+    const GpuIdentity rtx5080{"NVIDIA GeForce RTX 5080", 24 * gib - (64ull << 20)};
+    const GpuIdentity rtx4090{"NVIDIA GeForce RTX 4090", 48 * gib - (64ull << 20)};
+    CHECK(flash_next_prefill_cut(rtx5080, rtx4090) == 12);
+    CHECK(flash_next_prefill_cut(rtx4090, rtx5080) == 36);
+    CHECK(flash_next_prefill_cut(rtx5080, rtx5080) == 0);
+    CHECK(flash_next_prefill_cut({rtx5080.name, 16 * gib}, rtx4090) == 0);
+    CHECK(flash_next_prefill_cut(rtx5080, {rtx4090.name, 24 * gib}) == 0);
+    CHECK(flash_next_prefill_cut(rtx5080, {"NVIDIA GeForce RTX 4090 D", 48 * gib}) == 0);
+    CHECK(flash_next_prefill_cut({"NVIDIA GeForce RTX 2080 Ti", 22 * gib}, rtx4090) == 0);
     // the reporter's 4-GPU pick on a 48-layer model: layers 0-1, 2, 3-19, 20-47 -> cuts 2,3,20
     CHECK(smallest_stage({2, 3, 20}, 48) == 1);
     CHECK(has_tiny_stage({2, 3, 20}, 48));

@@ -4393,6 +4393,37 @@ int main(int argc, char** argv) {
                          ns, (long long) g.n_layers);
             return 2;
         }
+        // The decode cost model can leave the 5080 only three layers and limit every prompt chunk.
+        if (ns == 2 && gate_on && native_pack && g.n_layers == 48 && g.n_embd == 2560 && g.n_expert == 512 &&
+            lay.fmt.size() == 48 && std::all_of(lay.fmt.begin(), lay.fmt.end(), [](const auto& f) {
+                return f.gu_type == 40 && f.d_type == 40 && f.n_ff == 640;  // NVFP4 experts
+            })) {
+            cudaDeviceProp first{}, second{};
+            if (cudaGetDeviceProperties(&first, 0) == cudaSuccess &&
+                cudaGetDeviceProperties(&second, stages[0]->dev) == cudaSuccess) {
+                const int64_t cut = dacan::program::split_rules::flash_next_prefill_cut(
+                    {first.name, first.totalGlobalMem}, {second.name, second.totalGlobalMem});
+                if (cut > 0) {
+                    const std::vector<int64_t> candidate{cut};
+                    double mass = 0;
+                    int64_t held = 0;
+                    const double ms = predict(candidate, mass, held);
+                    if (stage_left(0, 0, cut) > 0 && stage_left(1, cut, g.n_layers) > 0 &&
+                        can_start(parts_of(candidate))) {
+                        best = candidate;
+                        best_ms = ms;
+                        best_mass = mass;
+                        best_held = held;
+                        std::fprintf(stderr, "dacan generate: paired GPU prefill profile: %s %lld layers, %s %lld layers\n",
+                                     first.name, (long long) cut, second.name, (long long) (g.n_layers - cut));
+                    } else {
+                        std::fprintf(stderr, "dacan generate: paired GPU prefill profile needs more free VRAM; keeping searched split\n");
+                    }
+                }
+            } else {
+                (void) cudaGetLastError();
+            }
+        }
         // A dense prompt uses even very rarely routed experts. A decode profile can
         // cover almost all routed mass while still moving GiB from RAM per chunk.
         // Use the true byte size of every expert, including alignment, for this

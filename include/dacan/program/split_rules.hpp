@@ -9,11 +9,31 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 namespace dacan::program::split_rules {
 
 constexpr int64_t kMinStageLayers = 3;
+
+// The 48-layer Flash-Next prefill was measured on the 24 GiB 5080 and 48 GiB 4090.
+struct GpuIdentity {
+    std::string_view name;
+    uint64_t bytes;
+};
+
+inline int64_t flash_next_prefill_cut(GpuIdentity first, GpuIdentity second) {
+    constexpr uint64_t gib = 1ull << 30;
+    auto is_card = [=](GpuIdentity gpu, std::string_view name, unsigned nominal_gib) {
+        return gpu.name == name && gpu.bytes >= (nominal_gib - 1) * gib &&
+               gpu.bytes <= (nominal_gib + 1) * gib;
+    };
+    constexpr auto small = "NVIDIA GeForce RTX 5080";
+    constexpr auto large = "NVIDIA GeForce RTX 4090";
+    if (is_card(first, small, 24) && is_card(second, large, 48)) return 12;
+    if (is_card(second, small, 24) && is_card(first, large, 48)) return 36;
+    return 0;
+}
 
 /// CUDA0 owns the input. Choose its partners by measured throughput and put the
 /// fastest partner last, where the language-model head and draft model run.
