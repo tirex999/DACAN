@@ -1,5 +1,6 @@
 // src/kernels/cpu/expert_layout.cpp - plan v0.3 P6: the per-layer expert table.  See the header.
 #include "dacan/kernels/cpu/expert_layout.hpp"
+#include "canonical_q2_impl.hpp"
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 
 #include <atomic>
@@ -19,9 +20,43 @@
 namespace dacan::kernels::cpu {
 namespace {
 ExpertLayout g_layout;
+bool allow_expert_avx512 = true;
 }
 
 const ExpertLayout& expert_layout() { return g_layout; }
+
+bool set_expert_avx512_mode(const char* mode) {
+    if (std::strcmp(mode, "auto") == 0) allow_expert_avx512 = true;
+    else if (std::strcmp(mode, "off") == 0) allow_expert_avx512 = false;
+    else return false;
+    return true;
+}
+
+void print_cpu_isa() {
+    const auto hw = cpu_features();
+    const char* caps[] = {"sse", "avx", "avx2", "auto"};
+    const char* legacy = std::getenv("DACAN_FORCE_AVX2");
+    const int cap = cpu_isa_cap();
+    std::printf("hw_avx2=%d hw_fma_f16c=%d hw_avx512f=%d hw_avx512dq=%d hw_avx512bw=%d "
+                "hw_avx512vl=%d hw_vnni=%d hw_vbmi=%d os_zmm=%d cap=%s avx2=%d avx512_mode=%s\n",
+                hw.avx2, hw.fma_f16c, hw.avx512f, hw.avx512dq, hw.avx512bw, hw.avx512vl,
+                hw.avx512_vnni, hw.avx512_vbmi, hw.zmm_state,
+                cap == 3 && legacy && legacy[0] == '1' ? "avx2" : caps[cap], cpu_avx2_ok(), allow_expert_avx512 ? "auto" : "off");
+#if defined(DACAN_NATIVE_EXPERTS)
+    const char* nvfp4 = "ggml";
+    if (nvfp4_avx512_ok() && !std::getenv("DACAN_NO_NVFP4_512"))
+        nvfp4 = nvfp4_avx512_vbmi_ok() ? "avx512-vnni-vbmi" : "avx512-vnni";
+    const char* iq = "ggml";
+    if (cpu_avx512_ok() && !std::getenv("DACAN_NO_IQ512")) iq = "avx512";
+    else if (cpu_avx2_ok() && !std::getenv("DACAN_NO_IQ256")) iq = "avx2";
+    else if (!cpu_avx2_ok() && cpu_avx1_ok() && !std::getenv("DACAN_NO_IQ128")) iq = "avx";
+#else
+    const char* nvfp4 = "not-built";
+    const char* iq = "not-built";
+#endif
+    const char* canonical_q2 = cpu_avx512_ok() ? "avx512" : cpu_avx2_ok() ? "avx2" : "unavailable";
+    std::printf("nvfp4=%s iq_multi=%s canonical_q2=%s\n", nvfp4, iq, canonical_q2);
+}
 
 int cpu_isa_cap() {
     // DACAN_FORCE_ISA (tests, the experimental older-CPU builds): the engine's own dispatch acts as if this CPU
@@ -47,7 +82,7 @@ bool cpu_avx512_ok() {
 bool cpu_avx512bw_ok() {
     static const bool ok = [] {
         const char* force = std::getenv("DACAN_FORCE_AVX2");
-        if (cpu_isa_cap() < 3 || (force && force[0] == '1')) return false;
+        if (!allow_expert_avx512 || cpu_isa_cap() < 3 || (force && force[0] == '1')) return false;
         const auto f = cpu_features();
         return f.zmm_state && f.avx512f && f.avx512dq && f.avx512bw && f.avx512vl;
     }();
@@ -312,18 +347,52 @@ CpuFeatures cpu_features() {
 }
 
 void cpu_require_expert_support() {
-    const CpuFeatures f = cpu_features();
-    if (cpu_avx512_ok()) return;
-    if (f.usable()) {
-        std::fprintf(stderr, "dacan: the selected ISA cap disables the AVX-512 expert kernel required by this pack.\n");
-        std::exit(1);
-    }
-    std::fprintf(stderr,
-                 "dacan: this CPU cannot run the expert kernel: %s.\n"
-                 "        The engine needs AVX512-VNNI and AVX512-VBMI (Intel Ice Lake / AMD Zen 4 or newer).\n"
-                 "        The scalar fallback exists for tests only and is far too slow to decode with.\n",
-                 f.reason());
+    if (cpu_avx2_ok()) return;
+    std::fprintf(stderr, "dacan: the canonical Q2_0 pack needs AVX2 with FMA and F16C. Use a native pack on an older CPU.\n");
     std::exit(1);
+}
+
+void act_quant_q8_1(const float* x, int n, ActQ& a) {
+    if (cpu_avx512_ok()) act_quant_q8_1_wide(x, n, a);
+    else if (expert_oracle_q8_0_enabled()) quantize_oracle_q8_0_avx2(x, n, a);
+    else act_quant_q8_1_avx2(x, n, a);
+}
+
+void s2_expert_vnni(const uint8_t* blob, const float* x, float* out, ExpertScratch& ws) {
+    act_quant_q8_1(x, H, ws.a1);
+    s2_expert_vnni_q(blob, ws.a1, out, ws);
+}
+
+void s2_expert_vnni_q(const uint8_t* blob, const ActQ& a, float* out, ExpertScratch& ws) {
+    if (cpu_avx512_ok()) return s2_expert_vnni_q_wide(blob, a, out, ws);
+    canonical_gu_avx2(blob, a, ws.ff, 0, FF);
+    act_quant_q8_1(ws.ff, FF, ws.a2);
+    canonical_down_avx2(blob, ws.a2, out, 0, H);
+}
+
+void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a, int nt, float* const* out, ExpertScratchMulti& ws) {
+    if (cpu_avx512_ok()) return s2_expert_vnni_multi_wide(blob, a, nt, out, ws);
+    for (int t = 0; t < nt; ++t) s2_expert_vnni_q(blob, *a[t], out[t], ws.single);
+}
+
+void s2_expert_gu_rows(const uint8_t* blob, const ActQ& a, float* out, int r0, int r1) {
+    if (cpu_avx512_ok()) s2_expert_gu_rows_wide(blob, a, out, r0, r1);
+    else canonical_gu_avx2(blob, a, out, r0, r1);
+}
+
+void s2_expert_gu_rows_multi(const uint8_t* blob, const ActQ* const* a, int nt, float* const* out, int r0, int r1) {
+    if (cpu_avx512_ok()) return s2_expert_gu_rows_multi_wide(blob, a, nt, out, r0, r1);
+    for (int t = 0; t < nt; ++t) canonical_gu_avx2(blob, *a[t], out[t], r0, r1);
+}
+
+void s2_expert_down_rows(const uint8_t* blob, const ActQ& a, float* out, int r0, int r1) {
+    if (cpu_avx512_ok()) s2_expert_down_rows_wide(blob, a, out, r0, r1);
+    else canonical_down_avx2(blob, a, out, r0, r1);
+}
+
+void s2_expert_down_rows_multi(const uint8_t* blob, const ActQ* const* a, int nt, float* const* out, int r0, int r1) {
+    if (cpu_avx512_ok()) return s2_expert_down_rows_multi_wide(blob, a, nt, out, r0, r1);
+    for (int t = 0; t < nt; ++t) canonical_down_avx2(blob, *a[t], out[t], r0, r1);
 }
 
 void q2_rows_any(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,

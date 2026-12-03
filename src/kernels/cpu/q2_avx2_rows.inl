@@ -13,16 +13,16 @@ DACAN_ROWS_FN inline __m256i dot4(__m256i codes, __m256i act) {
 #endif
 }
 
-template <int NT> DACAN_ROWS_FN
-inline void row_multi(const uint8_t* row, const ActQ* const* a, int nblocks, float* res) {
+template <int NT, bool Planar = false> DACAN_ROWS_FN
+inline void row_multi(const uint8_t* row, const ActQ* const* a, int nblocks, float* res, const uint8_t* scales = nullptr) {
     __m256 acc[NT];
     float corr[NT];
     for (int t = 0; t < NT; ++t) { acc[t] = _mm256_setzero_ps(); corr[t] = 0.f; }
     for (int b = 0; b < nblocks; ++b) {
-        const uint8_t* blk = row + (size_t) b * 18;
-        const float d = h2f(blk);
+        const uint8_t* codes = Planar ? row + 16 * b : row + BB * b + 2;
+        const float d = h2f(Planar ? scales + 2 * b : row + BB * b);
         __m256i lo, hi;
-        unpack64(blk + 2, lo, hi);
+        unpack64(codes, lo, hi);
         for (int t = 0; t < NT; ++t) {
             const int8_t* q = a[t]->q + b * 64;
             const __m256i s0 = dot4(lo, _mm256_loadu_si256((const __m256i*) q));

@@ -136,6 +136,18 @@ The same idea, in a container (NVIDIA cards).
    Docker's default 10 s; give it time, or `docker stop` kills it (exit 137):
    `docker run --stop-timeout 60 ...`, `docker stop -t 60 <name>`, or `stop_grace_period: 60s` in Compose.
 
+## CPU expert instructions (portable NVIDIA engine)
+
+By default (`--avx512 auto`), the engine checks the CPU features and the OS vector-state support at startup.
+On an AVX2-only EPYC such as Rome (SP3), NVFP4 experts use ggml and supported IQ formats use the AVX2 path.
+The same native GGUF weights and previously converted Q2_0 packs work on both machines: the engine switches
+kernels rather than rewriting the weights. Use a portable engine build (`-DDACAN_PORTABLE=ON`) when moving between CPUs.
+
+Run `dacan --cpu-isa` to see the selected kernels without loading a model. To compare on an AVX-512 CPU, run
+`dacan --avx512 off --cpu-isa`, then use `--avx512 off` on the normal engine command line (or append
+`"--avx512", "off"` to the server profile's `args` array). This disables the wide expert path, not AVX2.
+Existing ISA caps still apply in auto mode.
+
 ## Older CPUs (experimental)
 
 DACAN's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). Since 0.1.39 an older CPU - AVX
@@ -149,7 +161,7 @@ What differs in that build (`DACAN_ISA_FLOOR=avx` or `none`, chosen from the CPU
 
 - ggml-cpu is compiled for AVX or SSE4.2 instead of AVX2, and the CPU's share of the experts runs on its kernels.
   DACAN's own AVX2 / AVX-512 kernels stay in the program but are used only on a CPU that has them.
-- Only the i-quant models' packs run (every model setup installs on such a CPU); the AVX-512 Q2_0 pack does not.
+- Only the i-quant models' packs run (every model setup installs on such a CPU); the converted Q2_0 pack needs at least AVX2, FMA and F16C.
 - Speed: the GPU part is unchanged and the CPU part is slower, so a GPU with more VRAM (more experts cached there)
   helps most. With the older paths forced on a Ryzen 5 7600 + RTX 5070 and the expert cache held at 1500 slots, greedy
   decode went from 26 to 11-17 tok/s with the AVX build and to 3.5-3.8 tok/s with the SSE4.2 build (Coder and IQ3_XXS,

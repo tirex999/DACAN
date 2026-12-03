@@ -27,6 +27,7 @@
 
 #include "dacan/artifact/gguf_reader.hpp"
 #include "dacan/artifact/gguf_split.hpp"
+#include "dacan/kernels/cpu/expert_layout.hpp"
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 #include "dacan/kernels/cpu/pool.hpp"
 #include "dacan/spec/draft_policy.hpp"
@@ -109,6 +110,47 @@ size_t nv_row(int64_t n) { return (size_t) (n / 64) * 36; }      // block_nvfp4:
 ggml_vec_dot_t g_q8_dot = nullptr;
 ggml_from_float_t g_q8_quant = nullptr;
 ggml_to_float_t g_q8_deq = nullptr;
+
+// Selected once at startup. A null fallback means the multi-token AVX-512 kernel.
+ggml_vec_dot_t g_nvfp4_fallback = nullptr;
+
+class ExpertActivations {
+public:
+    void reset(const uint8_t* q8, int n, size_t count) {
+        q8_ = q8;
+        width_ = n;
+        stride_ = q8_row(n);
+        if (!g_nvfp4_fallback && prepared_.size() < count) prepared_.resize(count);
+    }
+
+    void prepare(size_t i) {
+        if (!g_nvfp4_fallback)
+            dacan::kernels::cpu::nvfp4_prepare(q8_ + i * stride_, width_, &prepared_[i]);
+    }
+
+    // Both projections use the same token mapping: routed token indices for gate/up,
+    // contiguous expert-local indices for the two adjacent down rows.
+    template<class RowIndex>
+    void dots2(const uint8_t* w0, const uint8_t* w1, int nt, RowIndex index, float* o0, float* o1) const {
+        if (g_nvfp4_fallback) {
+            for (int j = 0; j < nt; ++j) {
+                const uint8_t* x = q8_ + index(j) * stride_;
+                g_nvfp4_fallback(width_, &o0[j], 0, w0, 0, x, 0, 1);
+                g_nvfp4_fallback(width_, &o1[j], 0, w1, 0, x, 0, 1);
+            }
+        } else {
+            const Nvfp4Act* a[8];
+            for (int j = 0; j < nt; ++j) a[j] = &prepared_[index(j)];
+            dacan::kernels::cpu::nvfp4_dots2(w0, w1, width_, a, nt, o0, o1);
+        }
+    }
+
+private:
+    const uint8_t* q8_ = nullptr;
+    int width_ = 0;
+    size_t stride_ = 0;
+    std::vector<Nvfp4Act> prepared_;
+};
 
 /// The path's threads: the caller and n - 1 workers, each pinned to its own physical core (DACAN's topology), one
 /// static range of the items each per call - a GEMV's rows stay contiguous per thread.  A worker spins for a while
@@ -457,7 +499,7 @@ __attribute__((target("avx512f,fma"))) double dot_f32_avx512(const float* a, con
     for (int j = 0; j < 64; ++j) d += (double) lane[j];
     return d;
 }
-const bool g_avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("fma");
+bool g_avx512 = false;  // set after parsing the CPU policy, before starting the pool
 /// 26.10.2026: [p, p + n) read with 64-byte loads and folded together (Engine::bench_experts' memory ceiling)
 __attribute__((target("avx512f"))) uint64_t read_stream_avx512(const uint8_t* p, size_t n) {
     __m512i acc = _mm512_setzero_si512();
@@ -947,9 +989,12 @@ public:
         std::vector<uint8_t> xq(q8_row(E)), hq(q8_row(F));
         g_q8_quant(xf.data(), xq.data(), E);
         g_q8_quant(hf.data(), hq.data(), F);
-        std::vector<Nvfp4Act> act(2);
-        dacan::kernels::cpu::nvfp4_prepare(xq.data(), (int) E, &act[0]);
-        dacan::kernels::cpu::nvfp4_prepare(hq.data(), (int) F, &act[1]);
+        ExpertActivations gate_act, down_act;
+        gate_act.reset(xq.data(), (int) E, 1);
+        down_act.reset(hq.data(), (int) F, 1);
+        gate_act.prepare(0);
+        down_act.prepare(0);
+        const auto first_row = [](int) { return 0; };
         std::vector<int64_t> moel;
         for (int64_t l = 0; l < g.n_layer; ++l)
             if (m_.layers[(size_t) l].moe) moel.push_back(l);
@@ -962,12 +1007,11 @@ public:
             const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
             const int64_t r0 = blk * kRows, r1 = std::min(Fh, r0 + kRows);
             const size_t o = ((size_t) pe[(size_t) pk] * Fh + (size_t) r0) * gr;
-            const Nvfp4Act* a[1] = {&act[0]};
             float s = 0.0f;
             for (int64_t r = r0; r < r1; ++r) {
                 float go, uo;
-                dacan::kernels::cpu::nvfp4_dots2(A.g[nd] + o + (size_t) (r - r0) * gr, A.u[nd] + o + (size_t) (r - r0) * gr,
-                                                 (int) E, a, 1, &go, &uo);
+                gate_act.dots2(A.g[nd] + o + (size_t) (r - r0) * gr, A.u[nd] + o + (size_t) (r - r0) * gr,
+                               1, first_row, &go, &uo);
                 s += go + uo;
             }
             keep(s);
@@ -976,12 +1020,11 @@ public:
             const Arena& A = arena_[(size_t) moel[(size_t) (pk / KE)]];
             const int64_t q0 = blk * (kRows / 2), q1 = std::min(ph, q0 + kRows / 2);
             const uint8_t* d0 = A.d[nd] + ((size_t) pe[(size_t) pk] * Eh + (size_t) (2 * q0)) * dr;
-            const Nvfp4Act* a[1] = {&act[1]};
             float s = 0.0f;
             for (int64_t q = q0; q < q1; ++q) {
                 const uint8_t* rp = d0 + (size_t) (2 * (q - q0)) * dr;
                 float o0, o1;
-                dacan::kernels::cpu::nvfp4_dots2(rp, rp + dr, (int) F, a, 1, &o0, &o1);
+                down_act.dots2(rp, rp + dr, 1, first_row, &o0, &o1);
                 s += o0 + o1;
             }
             keep(s);
@@ -4564,11 +4607,12 @@ private:
                 }
         }
         // the activations, prepared once per token for the gate/up rows
-        if ((int) actx_.size() < T) actx_.resize((size_t) T);
-        par(T, [&](int64_t b, int64_t e) {
-            for (int64_t t = b; t < e; ++t)
-                dacan::kernels::cpu::nvfp4_prepare(xq_.data() + (size_t) t * q8_row(E), (int) E, &actx_[(size_t) t]);
-        });
+        actx_.reset(xq_.data(), (int) E, (size_t) T);
+        if (!g_nvfp4_fallback) {
+            par(T, [&](int64_t b, int64_t e) {
+                for (int64_t t = b; t < e; ++t) actx_.prepare((size_t) t);
+            });
+        }
         double t1 = now_s();
         prof_.router += t1 - tp;
         tp = t1;
@@ -4601,10 +4645,8 @@ private:
                 const uint8_t* urow = u0 + (size_t) (r - r0) * gr;
                 for (size_t c = 0; c < tk.size(); c += 8) {
                     const int nt = (int) std::min<size_t>(8, tk.size() - c);
-                    const Nvfp4Act* a[8];
-                    for (int j = 0; j < nt; ++j) a[j] = &actx_[(size_t) tk[c + (size_t) j]];
                     float go[8], uo[8];
-                    dacan::kernels::cpu::nvfp4_dots2(grow, urow, (int) E, a, nt, go, uo);
+                    actx_.dots2(grow, urow, nt, [&](int j) { return tk[c + j]; }, go, uo);
                     for (int j = 0; j < nt; ++j)
                         hf_[(size_t) (base[(size_t) e] + (int) c + j) * F + r] =
                             swigluoai(go[j] * L.s_gate[e], uo[j] * L.s_up[e], g.alpha, g.limit);
@@ -4619,11 +4661,11 @@ private:
         tp = t1;
         // the down activations
         hq_.resize((size_t) np * q8_row(F));
-        if ((int) acth_.size() < np) acth_.resize((size_t) np);
+        acth_.reset(hq_.data(), (int) F, (size_t) np);
         par(np, [&](int64_t b, int64_t e) {
             for (int64_t p = b; p < e; ++p) {
                 g_q8_quant(&hf_[(size_t) p * F], hq_.data() + (size_t) p * q8_row(F), F);
-                dacan::kernels::cpu::nvfp4_prepare(hq_.data() + (size_t) p * q8_row(F), (int) F, &acth_[(size_t) p]);
+                acth_.prepare((size_t) p);
             }
         });
         yd_.resize((size_t) np * E);
@@ -4642,10 +4684,8 @@ private:
                 const uint8_t* r1 = r0 + dr;
                 for (size_t c = 0; c < cnt; c += 8) {
                     const int nt = (int) std::min<size_t>(8, cnt - c);
-                    const Nvfp4Act* a[8];
-                    for (int j = 0; j < nt; ++j) a[j] = &acth_[(size_t) (base[(size_t) e] + (int) c + j)];
                     float o0[8], o1[8];
-                    dacan::kernels::cpu::nvfp4_dots2(r0, r1, (int) F, a, nt, o0, o1);
+                    acth_.dots2(r0, r1, nt, [&](int j) { return base[(size_t) e] + c + j; }, o0, o1);
                     for (int j = 0; j < nt; ++j) {
                         float* y = &yd_[(size_t) (base[(size_t) e] + (int) c + j) * E];
                         y[r] = o0[j] * L.s_down[e];
@@ -4852,7 +4892,7 @@ private:
     std::vector<int32_t> sel_;                           // the CPU path's selected blocks [T][idx_heads][idx_topk]
     std::vector<float> x_, xn_, q_, k_, v_, att_, o_, gt_, ut_, hf_, yd_;
     std::vector<uint8_t> xq_, hq_;
-    std::vector<Nvfp4Act> actx_, acth_;
+    ExpertActivations actx_, acth_;
 };
 
 /// One request's sampling: the keys serve/server.py's sampling_keys() writes after `GEN <max_new>`.  No temperature =
@@ -5452,6 +5492,7 @@ int dacan::m3::run(int argc, char** argv) {
     int n_gen = 1, threads = 0, chunk = 64, top = 8;
     int64_t ctx = 4096, vram_reserve_mib = 700, layers = 0;
     bool verbose = false, serve_mode = false, cpu_only = false, dense_attn = false, ignore_eos = false;
+    bool show_cpu_isa = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto val = [&]() -> std::string {
@@ -5460,7 +5501,12 @@ int dacan::m3::run(int argc, char** argv) {
         };
         if (a == "--native" || a == "--model") model_path = val();
         else if (a == "--serve") serve_mode = true;
+        else if (a == "--cpu-isa") show_cpu_isa = true;
         else if (a == "--threads") threads = std::stoi(val());
+        else if (a == "--avx512") {
+            if (!dacan::kernels::cpu::set_expert_avx512_mode(val().c_str()))
+                die("--avx512 expects auto or off");
+        }
         else if (a == "--max-context" || a == "--ctx") ctx = std::stoll(val());
         else if (a == "--chunk") chunk = std::max(1, std::stoi(val()));
         else if (a == "--vram-reserve-mib") vram_reserve_mib = std::max<int64_t>(0, std::stoll(val()));
@@ -5481,11 +5527,23 @@ int dacan::m3::run(int argc, char** argv) {
             if (takes_value) ++i;
         }
     }
+    if (show_cpu_isa) {
+        dacan::kernels::cpu::print_cpu_isa();
+        return 0;
+    }
     if (model_path.empty() || (ids_s.empty() && !serve_mode))
         die("usage: dacan --native <shard of a minimax_m3 GGUF> (--serve | --ids 1,2,3 [--n N] [--dump f]) [--max-context C] "
-            "[--threads T] [--chunk N]");
-    if (!dacan::kernels::cpu::nvfp4_avx512_ok()) die("this path needs AVX-512 VNNI (the NVFP4 expert rows)");
+            "[--threads T] [--chunk N] [--avx512 auto|off]");
     ggml_cpu_init();
+    const bool wide = dacan::kernels::cpu::nvfp4_avx512_ok() && !std::getenv("DACAN_NO_NVFP4_512");
+    const auto* nv = ggml_get_type_traits_cpu(GGML_TYPE_NVFP4);
+    if (!wide && (!nv || !nv->vec_dot || nv->vec_dot_type != GGML_TYPE_Q8_0))
+        die("ggml lacks NVFP4 x Q8_0 CPU expert dots");
+    g_nvfp4_fallback = wide ? nullptr : nv->vec_dot;
+    std::fprintf(stderr, "dacan (minimax_m3): CPU experts nvfp4=%s\n", wide ? "avx512-vnni" : "ggml");
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    g_avx512 = dacan::kernels::cpu::cpu_avx512bw_ok() && __builtin_cpu_supports("fma");
+#endif
     g_q8_dot = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->vec_dot;
     g_q8_quant = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
     g_q8_deq = ggml_get_type_traits(GGML_TYPE_Q8_0)->to_float;

@@ -32,6 +32,7 @@ endif()
 # instead of this machine's (DACAN's own AVX-512 kernels are per-file and chosen at run time either way), and
 # the MSVC runtime linked in, so no Visual C++ redistributable is needed.
 option(DACAN_PORTABLE "build for other PCs: AVX2 baseline, static MSVC runtime" OFF)
+option(DACAN_NATIVE_EXPERTS "Native (IQ) expert support through ggml-cpu" ON)
 # EXPERIMENTAL, opt-in: an engine for CPUs without AVX2 (#394, #595, #623), compiled on that PC.  ggml-cpu, which then
 # computes every CPU expert row, is built for this floor instead of AVX2 or the build host: "avx" (Sandy/Ivy Bridge:
 # AVX, no FMA/F16C/AVX2) or "none" (SSE4.2 + POPCNT: Nehalem/Westmere).  DACAN's own AVX2/AVX-512 kernels stay in the
@@ -1156,10 +1157,8 @@ endif()
 #
 #   * the CPU expert kernel uses `_mm256_dpbusd_epi32` (AVX512-VNNI) and `_mm256_multishift_epi64_epi8`
 #     (AVX512-VBMI); without the flag MSVC reports undeclared intrinsics and never mentions AVX-512;
-#   * a TU compiled WITH `/arch:AVX512` may use AVX-512 in ANY of its code, so the scalar fallback and the
-#     test drivers must NOT be in it - otherwise the fallback is not a fallback, it is the same bet with
-#     worse opt-out.  `cpu_require_expert_support()` therefore refuses at startup on a CPU without the
-#     features, and the fallback exists for tests, exactly as P2.S3 specifies.
+#   * a TU compiled WITH `/arch:AVX512` may use AVX-512 in ANY of its code, so the runtime dispatcher
+#     and the canonical Q2_0 AVX2 fallback must remain in separate translation units.
 # Plan v0.3 P6: speculation components that need no GPU.
 add_library(dacan_spec STATIC src/spec/suffix_drafter.cpp src/spec/controller.cpp src/spec/draft_policy.cpp
             src/spec/draft_source.cpp)
@@ -1266,7 +1265,6 @@ target_link_libraries(dacan_kernels_cpu PUBLIC Threads::Threads)
 # The CPU computes a native expert with ggml-cpu's own dot products (`ggml_get_type_traits_cpu`), so an IQ
 # weight means exactly what it means in llama.cpp.  ggml is built static from a llama.cpp checkout: a local one
 # with -DDACAN_GGML_DIR=..., otherwise the pinned upstream commit (third_party/ggml/VERSION.txt).
-option(DACAN_NATIVE_EXPERTS "Native (IQ) expert support through ggml-cpu" ON)
 set(DACAN_GGML_DIR "" CACHE PATH "llama.cpp checkout to take ggml from (empty: fetch the pinned commit)")
 if(DACAN_PREFILL_MMQ AND NOT DACAN_NATIVE_EXPERTS)
   message(FATAL_ERROR "DACAN_PREFILL_MMQ requires DACAN_NATIVE_EXPERTS=ON for GGML sources")
@@ -1633,7 +1631,9 @@ if(DACAN_BUILD_TESTS)
   add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
   target_link_libraries(expert_multi_test PRIVATE dacan_kernels_cpu)
   add_test(NAME expert_multi_test COMMAND expert_multi_test)
-  set_tests_properties(expert_multi_test PROPERTIES SKIP_RETURN_CODE 77)   # no AVX-512: skipped
+  add_test(NAME canonical_q2_avx2 COMMAND expert_multi_test)
+  set_tests_properties(canonical_q2_avx2 PROPERTIES ENVIRONMENT "DACAN_FORCE_ISA=avx2")
+  set_tests_properties(expert_multi_test canonical_q2_avx2 PROPERTIES SKIP_RETURN_CODE 77)  # needs AVX2, FMA, F16C
 
   # PR #706: the opt-in AVX-2 Q2_0 bit-plane kernel (DACAN_Q2_BITPLANE=1) against the legacy one, bitwise alone/window
   if(DACAN_BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64|X86")
@@ -1644,6 +1644,18 @@ if(DACAN_BUILD_TESTS)
   endif()
 
   if(TARGET dacan AND DACAN_NATIVE_EXPERTS AND DACAN_PORTABLE)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME m3_expert_isa COMMAND ${Python3_EXECUTABLE}
+               ${CMAKE_CURRENT_SOURCE_DIR}/tests/m3/expert_isa.py $<TARGET_FILE:dacan>)
+    endif()
+    add_test(NAME native_cpu_isa_avx512_off COMMAND dacan --avx512 off --cpu-isa)
+    set_tests_properties(native_cpu_isa_avx512_off PROPERTIES PASS_REGULAR_EXPRESSION "nvfp4=ggml iq_multi=avx2 canonical_q2=avx2")
+    add_test(NAME native_cpu_isa_auto_capped COMMAND dacan generate --cpu-isa --avx512 auto)
+    set_tests_properties(native_cpu_isa_auto_capped PROPERTIES ENVIRONMENT "DACAN_FORCE_ISA=avx2"
+                         PASS_REGULAR_EXPRESSION "nvfp4=ggml iq_multi=avx2")
+    add_test(NAME native_cpu_isa_invalid_mode COMMAND dacan --cpu-isa --avx512 force)
+    set_tests_properties(native_cpu_isa_invalid_mode PROPERTIES WILL_FAIL TRUE)
     add_test(NAME native_cpu_isa_avx2_cap COMMAND dacan --cpu-isa)
     set_tests_properties(native_cpu_isa_avx2_cap PROPERTIES ENVIRONMENT "DACAN_FORCE_ISA=avx2"
                          PASS_REGULAR_EXPRESSION "nvfp4=ggml iq_multi=avx2")

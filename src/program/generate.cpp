@@ -797,6 +797,7 @@ void usage() {
     std::fprintf(stderr,
                  "dacan generate --pack DIR --tokens \"1,2,3\" [options]\n"
                  "\n"
+                 "  --avx512 auto|off    CPU experts: detect usable AVX-512 (default), or use the fallback kernels\n"
                  "  --cpu-isa            report CPU features and native expert kernel selection, then exit\n"
                  "  --blackwell MODE     NVFP4 experts per GPU: auto (default), off, prefill, decode, on\n"
                  "                       auto uses native prefill on SM120 and standard decode; overrides DACAN_SM120_NVFP4\n"
@@ -1863,32 +1864,6 @@ int main(int argc, char** argv) {
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if ((argc == 2 && std::strcmp(argv[1], "--cpu-isa") == 0) ||
-        (argc == 3 && std::strcmp(argv[1], "generate") == 0 && std::strcmp(argv[2], "--cpu-isa") == 0)) {
-        using namespace dacan::kernels::cpu;
-        const auto hw = cpu_features();
-        const char* caps[] = {"sse", "avx", "avx2", "auto"};
-        const char* legacy = std::getenv("DACAN_FORCE_AVX2");
-        const int cap = cpu_isa_cap();
-        std::printf("hw_avx2=%d hw_fma_f16c=%d hw_avx512f=%d hw_avx512dq=%d hw_avx512bw=%d "
-                    "hw_avx512vl=%d hw_vnni=%d hw_vbmi=%d os_zmm=%d cap=%s avx2=%d\n",
-                    hw.avx2, hw.fma_f16c, hw.avx512f, hw.avx512dq, hw.avx512bw, hw.avx512vl,
-                    hw.avx512_vnni, hw.avx512_vbmi, hw.zmm_state,
-                    cap == 3 && legacy && legacy[0] == '1' ? "avx2" : caps[cap], cpu_avx2_ok());
-#if defined(DACAN_NATIVE_EXPERTS)
-        const char* nvfp4 = "ggml";
-        if (nvfp4_avx512_ok() && !std::getenv("DACAN_NO_NVFP4_512"))
-            nvfp4 = nvfp4_avx512_vbmi_ok() ? "avx512-vnni-vbmi" : "avx512-vnni";
-        const char* iq = "ggml";
-        if (cpu_avx512_ok() && !std::getenv("DACAN_NO_IQ512")) iq = "avx512";
-        else if (cpu_avx2_ok() && !std::getenv("DACAN_NO_IQ256")) iq = "avx2";
-        else if (!cpu_avx2_ok() && cpu_avx1_ok() && !std::getenv("DACAN_NO_IQ128")) iq = "avx";
-        std::printf("nvfp4=%s iq_multi=%s\n", nvfp4, iq);
-#else
-        std::printf("nvfp4=not-built iq_multi=not-built\n");
-#endif
-        return 0;
-    }
     // `dacan --version` / `-V` (also `dacan generate --version`): the version and nothing else, before any GPU is touched
     for (int i = 1; i < argc && i < 3; ++i) {
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-V") == 0) {
@@ -1955,10 +1930,12 @@ int main(int argc, char** argv) {
     }
     Options o;
     const char* blackwell_option = nullptr;
+    bool show_cpu_isa = false;
     bool show_blackwell_info = false;
     bool have_tokens = false;
     bool have_logits_stride = false;
-    for (int i = 1; i < argc; ++i) {
+    const int first_option = argc > 1 && std::strcmp(argv[1], "generate") == 0 ? 2 : 1;
+    for (int i = first_option; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&](const char* what) -> const char* {
             if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", what); std::exit(2); }
@@ -1966,6 +1943,13 @@ int main(int argc, char** argv) {
         };
         bool parsed = true;
         if (a == "--help" || a == "-h") { usage(); return 0; }
+        else if (a == "--cpu-isa") show_cpu_isa = true;
+        else if (a == "--avx512") {
+            if (!dacan::kernels::cpu::set_expert_avx512_mode(next("--avx512"))) {
+                std::fprintf(stderr, "--avx512 expects auto or off\n");
+                return 2;
+            }
+        }
         else if (a == "--blackwell") {
             blackwell_option = next("--blackwell");
             if (dacan::kernels::parse_blackwell_mode(blackwell_option) == BlackwellMode::invalid) {
@@ -2346,6 +2330,10 @@ int main(int argc, char** argv) {
             return 2;
         }
         }
+    }
+    if (show_cpu_isa) {
+        dacan::kernels::cpu::print_cpu_isa();
+        return 0;
     }
     // Kernel dispatch reads this once, at first use. Set an explicit CLI override before any engine work.
     if (blackwell_option) {
@@ -2994,10 +2982,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "dacan generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
         }
     }
-    // the canonical Q2_0 pack's CPU kernels are AVX-512 only; a native pack runs on AVX2 CPUs as well
-    if (!native_pack) dacan::kernels::cpu::cpu_require_expert_support();
-    else if (!dacan::kernels::cpu::cpu_avx512_ok())
-        std::fprintf(stderr, "dacan generate: this CPU has no AVX-512: the expert kernels run on %s "
+    if (!native_pack) {
+        dacan::kernels::cpu::cpu_require_expert_support();
+        if (!dacan::kernels::cpu::cpu_avx512_ok())
+            std::fprintf(stderr, "dacan generate: canonical Q2_0 experts: AVX2 (existing pack, no conversion)\n");
+    } else if (!dacan::kernels::cpu::cpu_avx512_ok())
+        std::fprintf(stderr, "dacan generate: AVX-512 fast path not selected: i-quant expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)\n",
                      !dacan::kernels::cpu::cpu_avx2_ok()
                          ? (dacan::kernels::cpu::cpu_avx1_ok() && std::getenv("DACAN_NO_IQ128") == nullptr

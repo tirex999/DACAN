@@ -6,7 +6,7 @@
 // the AVX-512 kernels': codes 0..3 against the int8 activation per 32-value chunk, times the weight scale and the
 // chunk scale, minus the weight scale times the chunk's `hx` (the -1 code offset); the quantizer is the scalar rule,
 // bit for bit.
-#include "dacan/kernels/cpu/expert.hpp"
+#include "canonical_q2_impl.hpp"
 #include "dacan/kernels/cpu/expert_layout.hpp"
 
 #include <immintrin.h>
@@ -266,6 +266,171 @@ void act_quant_q8_1_avx2(const float* x, int n, ActQ& a) {
     }
     if (kBitplane) bitplane_image(a);   // the image costs a pass per token: only when its kernel will read it
     else a.bp_pairs = 0;
+}
+
+namespace {
+// Planar packs keep all scales after the code planes. Reuse the GGUF AVX2 dot without
+// repacking a block or touching the on-disk blob. The opt-in oracle instead removes
+// the code offset in integers before scaling each 32-value activation chunk.
+float canonical_dot(const uint8_t* codes, const uint8_t* scales, const ActQ& a, int blocks, bool oracle) {
+    if (!oracle) {
+        const ActQ* act = &a;
+        float result;
+        plain::row_multi<1, true>(codes, &act, blocks, &result, scales);
+        return result;
+    }
+    float result = 0.f;
+    for (int b = 0; b < blocks; ++b) {
+        __m256i unpacked[2];
+        unpack64(codes + 16 * b, unpacked[0], unpacked[1]);
+        float block = 0.f;
+        for (int half = 0; half < 2; ++half) {
+            const int k = 2 * b + half;
+            const __m256i dot = plain::dot4(unpacked[half], _mm256_load_si256((const __m256i*)(a.q + k * QKA)));
+            const __m128i halves = _mm_add_epi32(_mm256_castsi256_si128(dot), _mm256_extracti128_si256(dot, 1));
+            const __m128i pairs = _mm_hadd_epi32(halves, halves);
+            const int sum = _mm_cvtsi128_si32(_mm_hadd_epi32(pairs, pairs)) - a.sum[k];
+            block += a.scale[k] * float(sum);
+        }
+        result += h2f(scales + 2 * b) * block;
+    }
+    return result;
+}
+}  // namespace
+
+void canonical_gu_avx2(const uint8_t* blob, const ActQ& a, float* ff, int r0, int r1) {
+    const bool oracle = expert_oracle_q8_0_enabled();
+    for (int r = r0; r < r1; ++r) {
+        const uint8_t* codes = blob + O_GU_CODES + size_t(2 * r) * ROW_GU;
+        const uint8_t* scales = blob + O_GU_SCALES + size_t(2 * r) * SC_GU * 2;
+        const float gate = canonical_dot(codes, scales, a, SC_GU, oracle);
+        const float up = canonical_dot(codes + ROW_GU, scales + 2 * SC_GU, a, SC_GU, oracle);
+        ff[r] = (gate / (1.f + std::exp(-gate))) * up;
+    }
+}
+
+void canonical_down_avx2(const uint8_t* blob, const ActQ& a, float* out, int r0, int r1) {
+    const bool oracle = expert_oracle_q8_0_enabled();
+    for (int r = r0; r < r1; ++r)
+        out[r] = canonical_dot(blob + O_D_CODES + size_t(r) * ROW_D,
+                               blob + O_D_SCALES + size_t(r) * SC_D * 2, a, SC_D, oracle);
+}
+
+// The x86 Q8_0 quantization and generic Q2_0 dot sequences are adapted from llama.cpp
+// 3cf03257f219afbe7334045ff7c6a06ac68c627d,
+// ggml/src/ggml-cpu/arch/x86/quants.c: quantize_row_q8_0 and
+// ggml/src/ggml-cpu/quants.c: ggml_vec_dot_q2_0_q8_0_generic.
+//
+// MIT License
+// Copyright (c) 2023-2026 The ggml authors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+void quantize_oracle_q8_0_avx2(const float* x, int n, ActQ& a) {
+    a.nchunks = n / QKA;
+    for (int chunk = 0; chunk < a.nchunks; ++chunk) {
+        const float* xb = x + chunk * QKA;
+        __m256 v0 = _mm256_loadu_ps(xb);
+        __m256 v1 = _mm256_loadu_ps(xb + 8);
+        __m256 v2 = _mm256_loadu_ps(xb + 16);
+        __m256 v3 = _mm256_loadu_ps(xb + 24);
+        const __m256 sign = _mm256_set1_ps(-0.0f);
+        __m256 maximum = _mm256_andnot_ps(sign, v0);
+        maximum = _mm256_max_ps(maximum, _mm256_andnot_ps(sign, v1));
+        maximum = _mm256_max_ps(maximum, _mm256_andnot_ps(sign, v2));
+        maximum = _mm256_max_ps(maximum, _mm256_andnot_ps(sign, v3));
+        __m128 max4 = _mm_max_ps(_mm256_extractf128_ps(maximum, 1), _mm256_castps256_ps128(maximum));
+        max4 = _mm_max_ps(max4, _mm_movehl_ps(max4, max4));
+        max4 = _mm_max_ss(max4, _mm_movehdup_ps(max4));
+        const float amax = _mm_cvtss_f32(max4);
+        const float d = amax / 127.0f;
+        const uint16_t half_d = (uint16_t) _mm_cvtsi128_si32(_mm_cvtps_ph(_mm_set_ss(d), 0));
+        const __m256 inverse = _mm256_set1_ps(amax != 0.0f ? 127.0f / amax : 0.0f);
+        v0 = _mm256_round_ps(_mm256_mul_ps(v0, inverse), _MM_FROUND_TO_NEAREST_INT);
+        v1 = _mm256_round_ps(_mm256_mul_ps(v1, inverse), _MM_FROUND_TO_NEAREST_INT);
+        v2 = _mm256_round_ps(_mm256_mul_ps(v2, inverse), _MM_FROUND_TO_NEAREST_INT);
+        v3 = _mm256_round_ps(_mm256_mul_ps(v3, inverse), _MM_FROUND_TO_NEAREST_INT);
+        __m256i i0 = _mm256_packs_epi32(_mm256_cvtps_epi32(v0), _mm256_cvtps_epi32(v1));
+        const __m256i i2 = _mm256_packs_epi32(_mm256_cvtps_epi32(v2), _mm256_cvtps_epi32(v3));
+        i0 = _mm256_packs_epi16(i0, i2);
+        i0 = _mm256_permutevar8x32_epi32(i0, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+        int8_t* q = a.q + chunk * QKA;
+        _mm256_storeu_si256((__m256i*) q, i0);
+        int32_t sum = 0;
+        for (int j = 0; j < QKA; ++j) sum += q[j];
+        a.scale[chunk] = h2f((const uint8_t*) &half_d);
+        a.sum[chunk] = sum;
+        a.hx[chunk] = a.scale[chunk] * float(sum);
+    }
+}
+
+void s2_expert_scalar(const uint8_t* blob, const float* x_in, float* out, bool quant_acts) {
+    // BOTH STAGES, which is what `quant_acts` promises and what `bench/micro/cpu_s2.cpp` does NOT do.
+    //
+    // The original's comment says the oracle "consume[s] the SAME INT8 activation values the VNNI path uses,
+    // at both stages", but its code quantizes only the INTERMEDIATE - the gate/up projections still see raw
+    // f32 `x`.  Feeding it an already-quantized input (which is what the engine does) makes the two coincide
+    // and hides the discrepancy entirely; feeding it a raw f32 input makes the comparison one between two
+    // DIFFERENT computations, and the gap measured here was 1.19e-02 - three times P2.S3's tolerance, and
+    // read as a kernel bug when it was a fixture bug.
+    float xq[H];
+    const float* x = x_in;
+    if (quant_acts) {
+        ActQ a1;
+        act_quant_q8_1(x_in, H, a1);
+        for (int i = 0; i < H; ++i) xq[i] = a1.scale[i / QKA] * (float) a1.q[i];
+        x = xq;
+    }
+    float ff[FF];
+    for (int r = 0; r < FF; ++r) {
+        const uint8_t* gc = blob + O_GU_CODES + (size_t) (2 * r) * ROW_GU;
+        const uint8_t* gs = blob + O_GU_SCALES + (size_t) (2 * r) * SC_GU * 2;
+        const uint8_t* uc = blob + O_GU_CODES + (size_t) (2 * r + 1) * ROW_GU;
+        const uint8_t* us = blob + O_GU_SCALES + (size_t) (2 * r + 1) * SC_GU * 2;
+        float sg = 0.f, su = 0.f;
+        for (int b = 0; b < SC_GU; ++b) {
+            const float dg = h2f(gs + 2 * b), du = h2f(us + 2 * b);
+            for (int j = 0; j < QK; ++j) {
+                const int o = b * QK + j;
+                sg += (float) (((gc[b * 16 + (j >> 2)] >> (2 * (j & 3))) & 3) - 1) * dg * x[o];
+                su += (float) (((uc[b * 16 + (j >> 2)] >> (2 * (j & 3))) & 3) - 1) * du * x[o];
+            }
+        }
+        ff[r] = (sg / (1.f + std::exp(-sg))) * su;
+    }
+    if (quant_acts) {
+        // Replace the exact intermediate with the INT8 values the VNNI path actually sees, so the two differ
+        // only by FP32 evaluation order.
+        ActQ a2;
+        act_quant_q8_1(ff, FF, a2);
+        for (int i = 0; i < FF; ++i) ff[i] = a2.scale[i / QKA] * (float) a2.q[i];
+    }
+    for (int r = 0; r < H; ++r) {
+        const uint8_t* dc = blob + O_D_CODES + (size_t) r * ROW_D;
+        const uint8_t* ds = blob + O_D_SCALES + (size_t) r * SC_D * 2;
+        float acc = 0.f;
+        for (int b = 0; b < SC_D; ++b) {
+            const float d = h2f(ds + 2 * b);
+            for (int j = 0; j < QK; ++j)
+                acc += (float) (((dc[b * 16 + (j >> 2)] >> (2 * (j & 3))) & 3) - 1) * d * ff[b * QK + j];
+        }
+        out[r] = acc;
+    }
 }
 
 }  // namespace dacan::kernels::cpu

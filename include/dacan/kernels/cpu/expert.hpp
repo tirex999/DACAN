@@ -87,7 +87,7 @@ struct ExpertScratch {
 
 /// Runtime CPU feature check.  The kernel uses AVX512-VNNI + AVX512-VBMI + AVX512VL, and code compiled with
 /// `/arch:AVX512` can emit AVX-512 anywhere in its translation unit, so a machine without them must be
-/// REFUSED rather than silently run.  `s2_expert_scalar` is the fallback and exists for tests.
+/// dispatched to the AVX2 implementation rather than entering that translation unit.
 struct CpuFeatures {
     bool avx2 = false;
     bool fma_f16c = false;
@@ -104,7 +104,7 @@ struct CpuFeatures {
 };
 CpuFeatures cpu_features();
 
-/// Exits with a clear message if the CPU cannot run `s2_expert_vnni`.  Called once at startup, so a user on an
+/// Exits with a clear message below the canonical Q2_0 minimum (AVX2/FMA/F16C).  Called once at startup, so a user on an
 /// older CPU learns why at second zero instead of seeing an illegal instruction at token 4000.
 void cpu_require_expert_support();
 
@@ -165,7 +165,7 @@ void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_toke
                           ExpertScratchMulti& ws);
 
 /// The scalar transcription of ggml's formula - NOT a second opinion, but the ORACLE the VNNI path is checked
-/// against, and the only path available on a CPU without AVX-512.
+/// against. Production uses the AVX2 row kernels when AVX-512 is unavailable.
 ///
 /// `quant_acts` makes the oracle consume the SAME INT8 activation values the VNNI path uses, **at BOTH
 /// stages**.  With it OFF the oracle is exact-FP32-activation and the gap between them IS the activation

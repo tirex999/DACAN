@@ -62,6 +62,10 @@ bool cpu_sse42_ok();
 /// DACAN_FORCE_ISA=avx2|avx|sse caps the probes above (3 = no cap, 2 = AVX2, 1 = AVX, 0 = SSE4.2), so the older-CPU
 /// paths run on any PC: tests and the experimental builds' checks.  ggml-cpu keeps what it was compiled for.
 int cpu_isa_cap();
+/// Startup only, before any cached expert dispatch: auto keeps hardware and environment checks; off forbids AVX-512.
+bool set_expert_avx512_mode(const char* mode);
+/// Print hardware capabilities and effective expert dispatch without loading a model.
+void print_cpu_isa();
 /// The experimental older-CPU build this engine is ("avx", "sse4.2"), or "" for the normal build (AVX2 floor).
 const char* isa_floor_build();
 /// DACAN_IQ256_GATHER, the AVX-2 i-quant kernels' gathered grid decode (iq_avx2.cpp): -1 unset (auto, see

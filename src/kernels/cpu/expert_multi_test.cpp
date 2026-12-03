@@ -6,9 +6,10 @@
 //
 // The bench measures the speculation model's `extra_use_cost`: the CPU time of each extra token routed to an
 // expert, as a fraction of reading the expert once (tools/spec_economics.py assumes 0.2).
-#include "dacan/kernels/cpu/expert.hpp"
+#include "dacan/kernels/cpu/expert_layout.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,8 +47,8 @@ double now_ms() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (const c::CpuFeatures feat = c::cpu_features(); !feat.usable()) {   // the AVX-512 kernel: nothing to test here
-        std::printf("expert_multi_test: CPU lacks %s: SKIPPED\n", feat.reason());
+    if (!c::cpu_avx2_ok()) {
+        std::puts("expert_multi_test: canonical Q2_0 requires AVX2/FMA/F16C: SKIPPED");
         return 77;
     }
     std::mt19937 rng(9);
@@ -74,6 +75,20 @@ int main(int argc, char** argv) {
         int fail = 0;
         for (int e = 0; e < E; ++e) {
             const uint8_t* blob = &blobs[(size_t) e * c::BLOB];
+            // Independent code unpacking and FP32 accumulation, with the same two activation
+            // quantization boundaries. Match the existing real-pack expert_parity tolerance.
+            float reference[c::H];
+            c::s2_expert_scalar(blob, xs[0], reference, true);
+            c::s2_expert_vnni_q(blob, acts[0], out_single, ws);
+            double diff = 0, magnitude = 0;
+            for (int j = 0; j < c::H; ++j) {
+                diff += std::abs(out_single[j] - reference[j]);
+                magnitude += std::abs(reference[j]);
+            }
+            if (!(magnitude > 0 && diff / magnitude <= 3e-3)) {
+                std::fprintf(stderr, "FAIL expert %d vs scalar, relative error %.9g\n", e, diff / magnitude);
+                ++fail;
+            }
             for (int n = 1; n <= c::MAXT; ++n) {
                 c::s2_expert_vnni_multi(blob, a1, n, outs, wsm);
                 for (int t = 0; t < n; ++t) {

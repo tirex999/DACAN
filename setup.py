@@ -717,8 +717,16 @@ def two_socket_note(sockets) -> list[str]:
             "the config's args (START-HERE --calibrate measures it on this PC)"]
 
 
+def use_canonical_q2_pack(pack: Path, avx512: bool) -> bool:
+    # Preserve the physical layout of an existing pack when it moves between hosts.
+    # A native low-RAM pack also has experts.bin; its sidecar must never be treated as planar.
+    if (pack / "native_experts.txt").exists() or (pack / "experts.bin.src.json").exists():
+        return False
+    return avx512 or ((pack / "experts.bin").is_file() and (pack / "index.txt").is_file())
+
+
 def cpu_info():
-    """(name, avx2, avx512): avx512 means everything DACAN's fast AVX-512 kernels use (F, BW, VL, VNNI, VBMI),
+    """(name, avx2, avx512): avx512 means everything DACAN's fast AVX-512 kernels use (F, DQ, BW, VL, VNNI, VBMI),
     the same test the engine makes (cpu_avx512_ok), not just AVX-512F."""
     name, avx2, avx512 = platform.processor() or "unknown CPU", False, False
     if WIN:
@@ -726,13 +734,14 @@ def cpu_info():
         avx2 = bool(pf(40)) or _cpuid_avx2()      # PF_AVX2_INSTRUCTIONS_AVAILABLE, else the CPU itself (#159)
         n = out(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"]).strip()
         name = n or name
-        avx512 = bool(pf(41)) and _cpuid_avx512_full()
+        avx512 = _cpuid_avx2(wide=True)
     else:
         try:
             txt = open("/proc/cpuinfo").read()
             flags = set(re.search(r"^flags\s*:\s*(.*)$", txt, re.M).group(1).split())
             avx2 = "avx2" in flags
-            avx512 = {"avx512f", "avx512bw", "avx512vl", "avx512_vnni", "avx512vbmi"} <= flags
+            avx512 = {"avx2", "fma", "f16c", "avx512f", "avx512dq", "avx512bw", "avx512vl",
+                      "avx512_vnni", "avx512vbmi"} <= flags
             m = re.search(r"^model name\s*:\s*(.*)$", txt, re.M)
             name = m.group(1) if m else name
         except OSError:
@@ -782,27 +791,6 @@ def cpu_floor(avx2: bool) -> str:
     return {"avx": "avx", "sse4.2": "none"}.get(f, "unsupported")
 
 
-def _cpuid_avx512_full() -> bool:
-    """Windows has no feature bit for VNNI / VBMI: ask the CPU (CPUID leaf 7) through a tiny machine-code stub."""
-    try:
-        code = bytes([0x53, 0x49, 0x89, 0xC8, 0xB8, 0x07, 0x00, 0x00, 0x00, 0x31, 0xC9, 0x0F, 0xA2,   # push rbx; r8=rcx; cpuid(7,0)
-                      0x41, 0x89, 0x18, 0x41, 0x89, 0x48, 0x04, 0x5B, 0xC3])                   # [r8]=ebx,[r8+4]=ecx; pop rbx
-        k32 = ctypes.windll.kernel32
-        k32.VirtualAlloc.restype = ctypes.c_void_p
-        buf = k32.VirtualAlloc(None, len(code), 0x3000, 0x40)
-        if not buf:
-            return False
-        ctypes.memmove(buf, code, len(code))
-        regs = (ctypes.c_uint32 * 2)()
-        ctypes.CFUNCTYPE(None, ctypes.c_void_p)(buf)(ctypes.addressof(regs))
-        ebx, ecx = regs[0], regs[1]
-        need_ebx = (1 << 16) | (1 << 30) | (1 << 31)                   # F, BW, VL
-        need_ecx = (1 << 1) | (1 << 11)                                # VBMI, VNNI
-        return (ebx & need_ebx) == need_ebx and (ecx & need_ecx) == need_ecx
-    except Exception:
-        return False
-
-
 def _run_stub(code: bytes, *args) -> None:
     """Runs a few bytes of x64 machine code (Windows calling convention: the arguments in rcx, rdx)."""
     k32 = ctypes.windll.kernel32
@@ -818,7 +806,7 @@ def _run_stub(code: bytes, *args) -> None:
         k32.VirtualFree(buf, 0, 0x8000)
 
 
-def _cpuid_avx2() -> bool:
+def _cpuid_avx2(*, wide=False) -> bool:
     """AVX2 asked from the CPU (CPUID leaf 7 EBX bit 5), with the OS saving the YMM registers (OSXSAVE + XCR0):
     Windows' IsProcessorFeaturePresent(PF_AVX2) says no on some PCs whose CPU has it (a Ryzen 9 3950X, #159)."""
     try:
@@ -839,7 +827,14 @@ def _cpuid_avx2() -> bool:
                          0x41, 0x89, 0x00, 0x41, 0x89, 0x50, 0x04, 0xC3]), ctypes.addressof(xcr0))
         if xcr0[0] & 6 != 6:                                           # the OS saves XMM and YMM
             return False
-        return bool((cpuid(7)[1] >> 5) & 1)
+        _, ebx, ecx, _ = cpuid(7)
+        if not wide:
+            return bool(ebx & (1 << 5))
+        need1 = (1 << 12) | (1 << 29)                                 # FMA, F16C
+        need7b = (1 << 5) | (1 << 16) | (1 << 17) | (1 << 30) | (1 << 31)  # AVX2, F, DQ, BW, VL
+        need7c = (1 << 1) | (1 << 11)                                  # VBMI, VNNI
+        return (xcr0[0] & 0xE6 == 0xE6 and ecx1 & need1 == need1 and
+                ebx & need7b == need7b and ecx & need7c == need7c)
     except Exception:
         return False
 
@@ -5655,10 +5650,10 @@ def main() -> int:
     pack_now = find_in(roots, f"packs/{tag.lower()}") or data / "packs" / tag.lower()
     pack_bin = (pack_now / "experts.bin").exists() and (pack_now / "index.txt").exists()
     mtp_have = find_in(roots, "mtp/rt/experts.bin") is not None
-    q2_avx = model == "Q2_0" and avx512 and family == "qwen"
+    canonical_q2 = model == "Q2_0" and family == "qwen" and use_canonical_q2_pack(pack_now, avx512)
     need = to_fetch + (2 if mtp_have else 8) + \
-        (40 if q2_avx and not pack_bin else 0) + (1 if vision != "none" else 0) + \
-        (MODELS[model]["arena_gb"] + 1 if low_ram and not q2_avx and not pack_bin else 0)
+        (40 if canonical_q2 and not pack_bin else 0) + (1 if vision != "none" else 0) + \
+        (MODELS[model]["arena_gb"] + 1 if low_ram and not canonical_q2 and not pack_bin else 0)
     if free_gb(models_dir) < need:
         fail(f"not enough free disk space in {models_dir}: need ~{need:.0f} GB" +
              (f" ({on_disk:.0f} GB of the model is already there)" if on_disk >= 1 and not have_model else ""),
@@ -5757,7 +5752,7 @@ def main() -> int:
     step(6, "preparing the model for DACAN")
     pack = find_in(roots, f"packs/{tag.lower()}") or data / "packs" / tag.lower()
     env = dict(os.environ, DACAN_GGUF_PY=str(llama / "gguf-py"))
-    if model == "Q2_0" and avx512 and family == "qwen":
+    if canonical_q2:
         # the Q2_0 experts repacked for the AVX-512 kernel (the measured speed): a one-time ~40 GB conversion
         if not (pack / "index.txt").exists() or not (pack / "experts.bin").exists():   # index.txt is written last
             say("  Converting the Q2_0 experts for the AVX-512 kernel (one time, ~40 GB written, 2-5 min) ...")
