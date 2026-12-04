@@ -1,6 +1,6 @@
 # DACAN на Blackwell. Префилл и декод
 
-[English](README.md)
+[English](README.md) · [Все замеры](../../README.md)
 
 На стенде два Xeon E5-2680 v4 с AVX2, 251,6 ГиБ DDR4, RTX 5080 24 ГБ и RTX 4090 48 ГБ. Прогоны выполнены на одной 5080 и на паре 4090 + 5080.
 

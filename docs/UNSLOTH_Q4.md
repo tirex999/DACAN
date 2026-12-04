@@ -108,8 +108,7 @@ not the original BF16 checkpoint. The output matches llama.cpp's on the same fil
 ## The MTP draft layer
 
 The draft layer is the base model's, the same one the other packs use. If setup installed DACAN, you have it
-(`mtp/rt` in `DACAN-data`). Otherwise build it as [docs/ORCA.md](ORCA.md#preparation) shows (`tools/mtp_fetch.py`,
-`tools/mtp_pack.py`, `tools/mtp_rt.py`, then copy `data/draft_vocab.bin` to `mtp/rt/`).
+(`mtp/rt` in `DACAN-data`). For manual preparation, the public tools are [mtp_fetch.py](../tools/mtp_fetch.py), [mtp_pack.py](../tools/mtp_pack.py) and [mtp_rt.py](../tools/mtp_rt.py). Use the matching [draft vocabulary](../data/draft_vocab.bin) in `mtp/rt/`.
 
 ## The server
 

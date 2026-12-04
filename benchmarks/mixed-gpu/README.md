@@ -1,6 +1,6 @@
 # DACAN on an RTX 4090, RTX 5080 and four CMP 90HX cards
 
-[Русский](README.ru.md)
+[Русский](README.ru.md) · [All benchmarks](../README.md)
 
 [Long-context NVFP4 tests on RTX 5080 and RTX 4090 + 5080. Prefill, decode and answer checks](blackwell-sm120/README.md)
 

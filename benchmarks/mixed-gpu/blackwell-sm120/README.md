@@ -1,6 +1,6 @@
 # DACAN on Blackwell. Prefill and decode
 
-[Русский](README.ru.md)
+[Русский](README.ru.md) · [All benchmarks](../../README.md)
 
 The rig has two Xeon E5-2680 v4 CPUs with AVX2, 251.6 GiB of DDR4, an RTX 5080 24 GB and an RTX 4090 48 GB. The tests ran on the 5080 by itself and on the 4090 and 5080 together.
 

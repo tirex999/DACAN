@@ -8,6 +8,8 @@ Run **Qwen3.8-Flash-Next** or its **Swift 1.5** fine-tune locally on NVIDIA GPUs
 
 **The corrected 0.49 runs on the project's Linux reference server. The latest downloadable GitHub release is [v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46).** These are different builds. As of 4 December 2026 there is no public v0.49 release archive; the [installer](setup.py) still selects v0.46. Updating a public checkout does not install 0.49.
 
+**Reference-server result.** On two Xeon 8358 CPUs and two 22 GiB RTX 2080 Ti cards, the engine read 500,000 uncached tokens at **1730.5 tok/s** with a nearly saturated VM. On a separate 8,210-input / 95-output request, it decoded at **92.1 tok/s**. [Test conditions](#measured-performance) · [Per-request data](benchmarks/ice-lake-0.49/coexistence-2026-12-04.csv).
+
 - **RTX 20 series:** the corrected build restores the Turing prompt-processing paths missing from the first 0.49 build. On two 22 GiB RTX 2080 Ti cards, the original build read a cold 500K prompt at **1171 tok/s**; the corrected build reached **1725 tok/s** on the same profile. That recovers the 0.43.3 result; it is not evidence that every workload got faster.
 - **CPU experts:** 0.49 detects usable AVX-512 at startup and falls back when it is unavailable. With a 0.49 executable, run `dacan --avx512 auto --cpu-isa` to see what the processor **and** OS permit. For comparison, `dacan --avx512 off --cpu-isa` shows the fallback. The portable x86-64 CPU baseline is AVX2; an AVX-512 processor is **not** required.
 - **Pausing long conversations:** the 0.49 web settings let you choose a RAM budget, a number of parked conversations and an idle lifetime. A fixed **20 GiB of available system RAM** is kept outside the parking budget. This is separate from the number of users generating at once. [Examples below](#conversation-parking).
@@ -34,7 +36,9 @@ bash setup.sh
 
 Setup prepares a Python environment, fetches the engine and matching model files, and prints the local address (port 8080 on a new installation). Run `bash setup.sh` again to start an installed model. With an existing Swift DACAN pack, use `bash setup.sh --from-dir /path/to/weights` or `START-HERE.bat --from-dir D:\models\DACAN`. To update the public installation without starting the model: **`bash update.sh`** or **`UPDATE.bat`**. The updater preserves model files and uses the pinned release. For manual downloads, verify the platform ZIP against `SHA256SUMS.txt` on the [release page](https://github.com/tirex999/DACAN/releases/tag/v0.46).
 
-**Which weights?** Keep the experts, dense weights, n-gram table and optional draft/vision components from a compatible pack. Two useful starting points:
+### Choose weights
+
+Keep the experts, dense weights, n-gram table and optional draft/vision components from a compatible pack. Two useful starting points:
 
 | Pack | Use it for |
 |---|---|
@@ -87,6 +91,8 @@ The fixed 20 GiB reserve is not another cache allocation. Changing these limits 
 
 ## Measured performance
 
+[Benchmark directory by hardware and workload](benchmarks/README.md) · [All 71 build-comparison requests](benchmarks/ice-lake-0.49/builds-2026-12-03.csv) · [14 VM-load requests](benchmarks/ice-lake-0.49/coexistence-2026-12-04.csv)
+
 **Controlled 0.49 comparison:** original Qwen NVFP4 + Q8, Linux, two Xeon Platinum 8358 CPUs (64 physical cores in total), two modified RTX 2080 Ti cards with **22 GiB each**. Same profile and cold input for each version, no competing VM in this series. Prefill counts only new prompt tokens. The decode column is a **separate** 8,210-input / 95-output-token request, not the short answer at the end of 500K.
 
 | Build / CPU selection | 8,192 new tokens, prefill tok/s | 500,000 new tokens, prefill tok/s | Decode tok/s |
@@ -107,7 +113,17 @@ The fixed 20 GiB reserve is not another cache allocation. Changing these limits 
 | VM running, light load, separate cores | 945.5 tok/s | 1728.6 tok/s | 289.3 s |
 | **VM running, 59.1 / 60 logical CPUs busy, separate cores** | 1146.6 tok/s | 1730.5 tok/s | 288.9 s |
 
-The two separate-core rows use the same engine process, CPU masks and request bodies. The light VM used 2.46 of 60 logical CPUs during the 500K HTTP request; in the heavy row its vCPU threads used 59.13 of 60 on average. In an earlier high-load run (56.7/60), 500K prefill reached 1733.3 tok/s. All test inputs were uncached; the first 8K request in the shared-core layout followed startup. On the separate 8,210-input / 95-output decode test the rate was 97.3 tok/s with the light VM and 92.1 tok/s while the VM used 59.99/60 during generation. A different, longer response (900 output tokens) decoded at 85.0 tok/s with 59.96/60 busy. These are individual runs, not an average across prompts.
+For the two separate-core rows, the running engine, settings and input were unchanged. On the 500K test, the light VM used 2.46 of 60 logical CPUs over the HTTP request; the busy VM used 59.13 during prompt reading. Single runs at 1728.6 and 1730.5 tok/s do not establish a speedup. The first 8K request in the shared-core layout followed startup.
+
+**Decode on separate cores** was tested independently, not inferred from the last few tokens after 500K:
+
+| VM load | Input | Output | Decode, tok/s |
+|---|---:|---:|---:|
+| Light (5.07/60 over the whole request) | 8,210 | 95 | 97.3 |
+| Full (59.99/60 during generation) | 8,210 | 95 | **92.1** |
+| Full (59.96/60 during generation), different long answer | 8,211 | 900 | **85.0** |
+
+On the matched 8,210 → 95 request, the difference was −5.3%. The 900-token answer is a different task; it has no matched light-load control.
 
 **Other hardware** (different versions and workloads; not a card ranking):
 
