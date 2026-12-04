@@ -104,9 +104,10 @@ The fixed 20 GiB reserve is not another cache allocation. Changing these limits 
 |---|---:|---:|---:|
 | VM running, shared physical cores | 708.1 tok/s | 1378.7 tok/s | 362.7 s |
 | VM stopped, 64 cores for inference | 1195.7 tok/s | 1742.2 tok/s | 287.0 s |
-| **VM running, no shared physical cores** | 945.5 tok/s | 1728.6 tok/s | 289.3 s |
+| VM running, light load, separate cores | 945.5 tok/s | 1728.6 tok/s | 289.3 s |
+| **VM running, 59.1 / 60 logical CPUs busy, separate cores** | 1146.6 tok/s | 1730.5 tok/s | 288.9 s |
 
-The two services were both running for the last row. Their CPU masks had **zero physical cores in common** throughout the test. The VM used 2.46 logical CPUs on average over the 500K HTTP request; this was not a fully loaded VM test. With this split, a separate 8,210-input / 95-output request decoded at 97.3 tok/s. Each layout was measured once; the first 8K measurement in the shared layout was the first request after startup.
+The two separate-core rows use the same engine process, CPU masks and request bodies. The light VM used 2.46 of 60 logical CPUs during the 500K HTTP request; in the heavy row its vCPU threads used 59.13 of 60 on average. In an earlier high-load run (56.7/60), 500K prefill reached 1733.3 tok/s. All test inputs were uncached; the first 8K request in the shared-core layout followed startup. On the separate 8,210-input / 95-output decode test the rate was 97.3 tok/s with the light VM and 92.1 tok/s while the VM used 59.99/60 during generation. A different, longer response (900 output tokens) decoded at 85.0 tok/s with 59.96/60 busy. These are individual runs, not an average across prompts.
 
 **Other hardware** (different versions and workloads; not a card ranking):
 
