@@ -98,14 +98,15 @@ The fixed 20 GiB reserve is not another cache allocation. Changing these limits 
 
 8K is the median of two cold requests; 500K is one full request per configuration. Differences of a few tokens/s are not evidence of a speedup. For your own measurements, record `cache_n`, `prompt_n`, `prompt_per_second`, `predicted_n` and `predicted_per_second`. A restored prompt or a brief peak in the monitor is not a cold-prompt result.
 
-**On the installed 0.49, with and without a competing VM (4 December).** The VM had 60 vCPUs on SMT siblings of the engine’s physical cores. The same running engine served the same two request bodies before and after the VM was shut down. Both prompts were completely uncached and returned their expected identifiers.
+**Running alongside a VM (4 December, installed 0.49).** A 60-vCPU VM originally used SMT siblings of the engine’s cores. After that comparison, we gave the VM both threads of 30 physical cores and the inference container the other 34, split evenly across the two sockets. The executable and request bodies were unchanged; each run read fresh input and returned the expected identifier.
 
-| Host state | Prefill, 8,192 new tokens | Prefill, 500,000 new tokens | Time to read 500K |
+| Layout | Prefill, 8,192 tokens | Prefill, 500,000 tokens | Time to read 500K |
 |---|---:|---:|---:|
-| VM running | 708.1 tok/s | 1378.7 tok/s | 362.7 s |
-| VM stopped | 1195.7 tok/s | 1742.2 tok/s | 287.0 s |
+| VM running, shared physical cores | 708.1 tok/s | 1378.7 tok/s | 362.7 s |
+| VM stopped, 64 cores for inference | 1195.7 tok/s | 1742.2 tok/s | 287.0 s |
+| **VM running, no shared physical cores** | 945.5 tok/s | 1728.6 tok/s | 289.3 s |
 
-Reading 500K was **26.4% faster** with the VM stopped, saving 75.7 seconds. This is one before/after pair, not a universal VM penalty. The first 8K request was also the first request after engine restart.
+The two services were both running for the last row. Their CPU masks had **zero physical cores in common** throughout the test. The VM used 2.46 logical CPUs on average over the 500K HTTP request; this was not a fully loaded VM test. With this split, a separate 8,210-input / 95-output request decoded at 97.3 tok/s. Each layout was measured once; the first 8K measurement in the shared layout was the first request after startup.
 
 **Other hardware** (different versions and workloads; not a card ranking):
 
