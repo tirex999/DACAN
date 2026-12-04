@@ -98,7 +98,14 @@ The fixed 20 GiB reserve is not another cache allocation. Changing these limits 
 
 8K is the median of two cold requests; 500K is one full request per configuration. Differences of a few tokens/s are not evidence of a speedup. For your own measurements, record `cache_n`, `prompt_n`, `prompt_per_second`, `predicted_n` and `predicted_per_second`. A restored prompt or a brief peak in the monitor is not a cold-prompt result.
 
-**Check after installation (4 December):** the deployed 0.49 served the original 500,000-token control through the normal API at **1378.7 tok/s**; the first 8,192-token request after restart ran at 708.1 tok/s. Both returned the expected answer with zero cached tokens. This run used the shared host with the competing VM running; it is not an A/B against 0.43.3 under the same load.
+**On the installed 0.49, with and without a competing VM (4 December).** The VM had 60 vCPUs on SMT siblings of the engine’s physical cores. The same running engine served the same two request bodies before and after the VM was shut down. Both prompts were completely uncached and returned their expected identifiers.
+
+| Host state | Prefill, 8,192 new tokens | Prefill, 500,000 new tokens | Time to read 500K |
+|---|---:|---:|---:|
+| VM running | 708.1 tok/s | 1378.7 tok/s | 362.7 s |
+| VM stopped | 1195.7 tok/s | 1742.2 tok/s | 287.0 s |
+
+Reading 500K was **26.4% faster** with the VM stopped, saving 75.7 seconds. This is one before/after pair, not a universal VM penalty. The first 8K request was also the first request after engine restart.
 
 **Other hardware** (different versions and workloads; not a card ranking):
 
