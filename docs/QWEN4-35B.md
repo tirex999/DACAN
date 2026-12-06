@@ -34,6 +34,8 @@ Both independent 8K key-retrieval runs returned their randomly generated keys; H
 
 One client, two physical RTX 2080 Ti 22 GiB, layer split 20+20, PLE in RAM, int8 KV, 34 CPU threads (33 workers plus the host thread), greedy top-k 1, seed 19. Warm model, **zero reused input tokens**. Prefill chunk = 2,048 unless noted. Every 8K row below used the same 8,192 input IDs and emitted 128 tokens. Accepted/proposed counts all guesses, not just the first guess in a chain. Total is native prompt + decode time, excluding queueing, startup and HTTP.
 
+**PCIe condition for these numbers:** The kernel reported physical GPU 0 at **PCIe 3.0 ×2** at boot (the card supports ×16). The benchmarks did not sample both host links per request. NVLink between the GPUs was active, but that does not make these dual-×16 results. The table compares decoding modes on that boot; it does not measure the effect of PCIe width. Boot enumeration at 16:27 MSK identified the downgraded endpoint as slot 2 (4b:00.0), root port 4a:02.0. In this profile CUDA devices are ordered 1,0, so that physical card runs the second half of the model. The six-wide acceptance figures are not a host-link bandwidth test.
+
 | Method | Prefill tok/s | Decode tok/s | Accepted/proposed | Total s |
 |---|---:|---:|---:|---:|
 | AR, no draft | 2,791.2 | 73.7 | 0/0 | 4.671 |
