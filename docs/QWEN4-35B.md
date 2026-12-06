@@ -13,7 +13,7 @@ The target is 40 layers, 2,048 hidden units, 256 experts, top 8, routed width 51
 
 Use both target GGUF shards from the same Swift build, the matching native pack and STRP expert profile, and the tokenizer and chat template extracted from the first shard. Do not mix the 125B expert profile, draft head or vision adapter into this profile. For the scope of this measurement, the two target shards total **43,274,275,328 bytes** (40.30 GiB): routed experts NVFP4, PLE and dense projections predominantly Q8_0. The independent model-specific Qwen4 tokenizer matched 1,396/1,396 source IDs in the archived fixture; the native server renders the template’s generation span directly.
 
-### Two 22 GiB RTX 2080 Ti, one text request
+### Earlier runs: two 22 GiB RTX 2080 Ti, one text request
 
 Measured on 6 December 2026 on CT200, with VM108 running. CUDA devices are connected by one active NVLink. DACAN splits layers 0–19 and 20–39 between the GPUs; this is **layer parallelism, not TP2**. The context limit is 1,048,576 (native RoPE). That is not a successful million-token benchmark. KV is int8, 20,480 resident KV tokens, with RAM parking **90 GiB / 64 entries / 48 h**, preserving a 20 GiB reserve.
 
@@ -30,7 +30,38 @@ These are native stage timings, not throughput including queuing, and exclude ca
 
 Both independent 8K key-retrieval runs returned their randomly generated keys; HTTP health, model listing and a fresh arithmetic response were also checked from another machine on port 8000. This scope does not validate multimodal input, a single 22 GiB card, performance on arbitrary prose, or the full 1M limit.
 
-### Qwen4 MTP correction (0.49 candidate, not a measured speedup)
+### Paired results, corrected native engine (6 December 2026)
+
+One client, two physical RTX 2080 Ti 22 GiB, layer split 20+20, PLE in RAM, int8 KV, 34 CPU threads (33 workers plus the host thread), greedy top-k 1, seed 19. Warm model, **zero reused input tokens**. Prefill chunk = 2,048 unless noted. Every 8K row below used the same 8,192 input IDs and emitted 128 tokens. Accepted/proposed counts all guesses, not just the first guess in a chain. Total is native prompt + decode time, excluding queueing, startup and HTTP.
+
+| Method | Prefill tok/s | Decode tok/s | Accepted/proposed | Total s |
+|---|---:|---:|---:|---:|
+| AR, no draft | 2,791.2 | 73.7 | 0/0 | 4.671 |
+| MTP, 1 guess | 2,417.3 | 92.8 | 45/83 | 4.768 |
+| MTP, 1 guess; full vocabulary | 2,432.9 | 88.5 | 45/83 | 4.814 |
+| MTP, 2 guesses | 2,484.2 | 81.9 | 49/158 | 4.860 |
+| MTP, 3 guesses | 2,548.5 | 71.7 | 51/231 | 5.000 |
+| MTP, 5 guesses | 2,546.3 | 54.1 | 51/385 | 5.584 |
+| MTP, 7 guesses | 2,589.2 | 42.8 | 51/539 | 6.153 |
+| MTP, up to 3 with confidence floor 0.5 | 2,545.8 | 85.5 | 43/83 | 4.715 |
+| MTP, up to 1 with confidence floor 0.5 | 2,412.0 | 91.0 | 40/62 | 4.803 |
+| MTP, 1 guess; two-stage overlap enabled | 2,587.3 | 95.2 | 45/83 | 4.511 |
+| AR, DFlash2-enabled binary, draft off | 2,800.9 | 73.6 | 0/0 | 4.664 |
+| DFlash2 FP32 prototype, up to 7 guesses | 2,776.9 | 44.0 | 57/479 | 5.859 |
+
+The one-guess run repeated at 92.79 tok/s with the same 45/83 accepted. Without MTP, the two runs were 73.74 and 73.75 tok/s. All output token IDs matched for these serial profiles at the same chunk size. For the six-wide MTP window, the chain counts were **43/77, 6/43, 2/6 and 0/2**: later guesses cost compute even when an earlier rejection makes them unusable. In a separate run, overlapping the two GPU stages with one guess improved this particular 8K request to **95.2 decode tok/s and 4.511 s total**; the main serial one-guess settings took 4.753–4.768 s. The overlap path reports aggregate acceptance (45/83) but does not instrument the by-depth counters, so those cells are blank in the CSV. Expanding the draft vocabulary did not change which 45 first guesses were accepted on this prompt. At chunk 1,024 both no-MTP and gated MTP produced a different fifth output token from chunk 2,048, but all 128 IDs matched **within** the 1,024 pair.
+
+| Context, 128 generated | AR decode | MTP, 1 guess | AR total | MTP total |
+|---|---:|---:|---:|---:|
+| 4,096 | 74.1 | 89.8 | 3.423 s | 3.332 s |
+| 8,192 | 73.6 | 92.8 | 4.664 s | 4.753 s |
+| 32,768 | 71.2 | 86.9 | 13.005 s | 14.664 s |
+
+The table uses the additional no-draft control from the executable with optional DFlash2 support disabled at runtime. The input and all 128 output IDs matched MTP at every length. A fast decode does not remove extra MTP prefill time on a long uncached prompt. With the production parking settings enabled, a second 8K test requested up to 512 tokens and emitted 512 (AR) / 512 (MTP); AR took 10.053 s and MTP took 8.842 s, including prompt processing. Output IDs matched: True.
+
+[Per-request numbers and input/output SHA-256](../benchmarks/qwen4-35b-0.49/rtx2080ti-2026-12-06.csv) · [Exact input IDs](../benchmarks/qwen4-35b-0.49/prompts.json.gz). Hashes are over little-endian uint32 token IDs. The long-output repeat uses the same IDs as speed8192; only the cap changes from 128 to 512. The 8K and 32K key-retrieval and warm-up answers are not used to calculate prose throughput.
+
+### What was wrong in the earlier MTP graph
 
 The pre-fix 8K/128 runs took 1,792.8 ms to decode without MTP and 2,826.6 ms with it. Both read 8,192 new prompt tokens. They used the same prose task with different nonce prefixes, not identical token IDs. The six-wide verifier received 405 guesses and accepted 47 (11.6%). The loaded draft head was a subset (58,963 IDs). Re-encoding each archived 128-token reply produced 128 IDs and the same visible text; 15 IDs in the no-MTP reply and four in the MTP reply were outside that subset. This is coverage of canonical tokenizations, not a record of the rejected guesses. For an isolated comparison of the head, use `DACAN_MTP_FULL_HEAD=1` on the same input. A failed first guess discards the rest of that window. This ratio is **not** first-token accuracy, and the old log has no per-depth breakdown.
 

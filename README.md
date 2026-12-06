@@ -1,6 +1,6 @@
 # DACAN (Дацан)
 
-**Qwen4-35B-A3B on 2× RTX 2080 Ti (22 GiB each), 8K input / 128 output:** 71.4 decode tok/s without MTP; 45.3 with the previous six-wide MTP (47/405 accepted). The QSA correction in this branch has no new GPU throughput result yet. [Weights, SM75 build, measurements and index tests](docs/QWEN4-35B.md).
+**Qwen4-35B-A3B, 2 × 22 GiB RTX 2080 Ti:** On the same uncached 8,192 input tokens, native 0.49 decoded 128 tokens at **73.7 without drafting and 92.8 tok/s with one MTP guess**. All 128 output IDs matched. With 7 guesses per window, decode fell to **42.8 tok/s**; a wider window is not automatically faster. [Build, timings and trade-offs](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 
