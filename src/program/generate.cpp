@@ -1,3 +1,4 @@
+#include "dacan/qwen_profile.hpp"
 #include "dacan/core/logit_bias.hpp"
 // src/program/generate.cpp - P2.S6: `dacan generate`.
 //
@@ -2995,7 +2996,7 @@ int main(int argc, char** argv) {
                             : "ggml-cpu vec_dot (no AVX2: the older-CPU build)")
                      : std::getenv("DACAN_NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu vec_dot (DACAN_NO_IQ256 set)");
     dacan::core::ModelGeometry g;   // canonical defaults; the model file overrides the MoE shape below
-    int64_t K = 10;
+    int64_t K = dacan::qwen::selected;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
     // and `session_init` below builds the rope table from it and captures the kernels reading its constants
     // (rope_scaling.hpp); the only hard constraint is "set before that", and dying on a bad rope key beats
@@ -3012,6 +3013,22 @@ int main(int argc, char** argv) {
             // is the authority on its own MoE shape - everything else in the geometry is unchanged
             try {
                 dacan::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
+#ifdef DACAN_QWEN4_35B
+                const auto expect = [&](const char* key, uint64_t expected) {
+                    const dacan::MetaValue* field = model_gguf.get(key);
+                    if (!field || field->u != expected)
+                        throw std::runtime_error(std::string("Qwen4-35B native profile mismatch: ") + key);
+                };
+                expect("qwen4exp.block_count", dacan::qwen::layers);
+                expect("qwen4exp.embedding_length", dacan::qwen::hidden);
+                expect("qwen4exp.expert_feed_forward_length", dacan::qwen::expert_ff);
+                expect("qwen4exp.expert_count", dacan::qwen::experts);
+                expect("qwen4exp.expert_used_count", dacan::qwen::selected);
+                expect("qwen4exp.attention.head_count", dacan::qwen::q_heads);
+                expect("qwen4exp.ssm.time_step_rank", dacan::qwen::value_heads);
+                expect("qwen4exp.hyper_connection.low_rank", dacan::qwen::hc_rank);
+                expect("qwen4exp.embedding_length_per_layer_input", dacan::qwen::ple_head);
+#endif
                 if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.expert_count")) g.n_expert = (int64_t) v->u;
                 if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.expert_used_count")) K = (int64_t) v->u;
                 if (const dacan::MetaValue* v = model_gguf.get("qwen4exp.rope.freq_base")) gguf_rope_base = v->num();
@@ -3480,6 +3497,29 @@ int main(int argc, char** argv) {
         }
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
         ss.ple.consts = dacan::kernels::ple_artifact_consts();
+#ifdef DACAN_QWEN4_35B
+        try {
+            dacan::GgufFile meta(o.native_shards.front());
+            auto read_list = [&](const char* key, auto& dst) {
+                const auto* v = meta.get(key);
+                const size_t count = sizeof(dst) / sizeof(dst[0]);
+                if (!v || v->items.size() != count)
+                    throw std::runtime_error(std::string("missing or malformed PLE metadata: ") + key);
+                for (size_t i = 0; i < count; ++i) dst[i] = v->items[i].u;
+            };
+            read_list("qwen4exp.ple.layer_multipliers", ss.ple.consts.mult);
+            read_list("qwen4exp.ple.head_vocab_sizes", ss.ple.consts.vocab);
+            read_list("qwen4exp.ple.head_offsets", ss.ple.consts.offset);
+            for (int i = 0; i < dacan::kernels::PLE_N_HEADS; ++i) {
+                const uint64_t span = ss.ple.consts.vocab[i], start = ss.ple.consts.offset[i];
+                if (!span || start >= dacan::kernels::PLE_TABLE_ROWS || span > dacan::kernels::PLE_TABLE_ROWS - start)
+                    throw std::runtime_error("PLE head exceeds Qwen4 embedding table");
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "dacan generate: %s\n", e.what());
+            return 1;
+        }
+#endif
         if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
         ss.ple.table = &ple_table;
         ss.ple.token = &ss.ple_token;

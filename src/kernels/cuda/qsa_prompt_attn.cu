@@ -1,4 +1,5 @@
 // src/kernels/cuda/qsa_prompt_attn.cu - see include/dacan/kernels/qsa_prompt_attn.hpp.
+#include "dacan/qwen_profile.hpp"
 #include "dacan/core/emulate.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +21,7 @@ namespace dacan::kernels {
 namespace {
 
 constexpr int HD = 256;           // head_dim
-constexpr int G = 12;             // query heads per KV head
+constexpr int G = dacan::qwen::q_heads / dacan::qwen::kv_heads;             // query heads per KV head
 #ifndef D1_CH
 #define D1_CH 32
 #endif

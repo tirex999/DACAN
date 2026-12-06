@@ -15,6 +15,7 @@
 // at LOAD time - not as a wrong number inside a GEMV at token 4000.
 #pragma once
 
+#include "dacan/qwen_profile.hpp"
 #include "dacan/core/weights.hpp"
 
 #include <cstdint>
@@ -25,20 +26,20 @@ namespace dacan::core {
 /// The model's geometry, taken from `docs/semantics.md` and the artifact's own metadata.  Every field here
 /// is a number a kernel depends on, so a change is a change to a kernel contract and not a tuning knob.
 struct ModelGeometry {
-    int64_t n_embd = 2560;
-    int64_t n_layers = 48;
+    int64_t n_embd = dacan::qwen::hidden;
+    int64_t n_layers = dacan::qwen::layers;
     int64_t qsa_interval = 4;      ///< every 4th layer is full attention: layers 3, 7, ... 47
 
     // GDN (36 layers)
     int64_t ssm_state_size = 128;
     int64_t ssm_k_heads = 16;
-    int64_t ssm_v_heads = 48;
+    int64_t ssm_v_heads = dacan::qwen::value_heads;
     int64_t ssm_d_conv = 4;
-    int64_t ssm_conv_channels = 10240;   ///< 2*128*16 + 128*48
-    int64_t ssm_value_dim = 6144;        ///< 128 * 48
+    int64_t ssm_conv_channels = dacan::qwen::conv_width;   ///< 2*128*16 + 128*48
+    int64_t ssm_value_dim = dacan::qwen::value_width;        ///< 128 * 48
 
     // QSA (12 layers)
-    int64_t n_head = 24;
+    int64_t n_head = dacan::qwen::q_heads;
     int64_t n_head_kv = 2;
     int64_t head_dim = 256;
     int64_t idx_q_heads = 4;
@@ -46,11 +47,11 @@ struct ModelGeometry {
 
     // gated residual, on every layer
     int64_t hc = 4;
-    int64_t hc_lr = 320;
+    int64_t hc_lr = dacan::qwen::hc_rank;
 
     // MoE, on every layer
-    int64_t n_expert = 512;
-    int64_t n_ff = 640;
+    int64_t n_expert = dacan::qwen::experts;
+    int64_t n_ff = dacan::qwen::expert_ff;
 
     int64_t hc_dim() const { return hc * n_embd; }
     /// `layer % qsa_interval == qsa_interval - 1` is full attention.  Derived, not a second list.

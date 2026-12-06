@@ -18,6 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "dacan/qwen_profile.hpp"
 #include "dacan/kernels/native_ple_postops.hpp"
 #include "dacan/kernels/native_gr_norm.hpp"
 #include "dacan/kernels/ngram.hpp"
@@ -32,7 +33,7 @@
 
 namespace dacan::kernels {
 namespace {
-constexpr int N = 2560, H = 4, D = N * H, HISTORY = 9;
+constexpr int N = dacan::qwen::hidden, H = 4, D = N * H, HISTORY = 9;
 __device__ float warp_sum(float x) {
     for (int offset = 16; offset; offset >>= 1) x += __shfl_xor_sync(0xffffffffu, x, offset);
     return x;

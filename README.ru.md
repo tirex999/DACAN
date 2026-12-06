@@ -1,5 +1,7 @@
 # DACAN (Дацан)
 
+[Нативный Qwen4-35B-A3B: сборка SM75, веса и скорость одного запроса](docs/QWEN4-35B.md)
+
 🇬🇧 [English](README.md) | 🇷🇺 **Русский** · [❤️ Поддержать проект](#поддержать-проект)
 
 **DACAN** — движок для запуска **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125 млрд

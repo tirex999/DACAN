@@ -20,6 +20,7 @@
 //
 // Build: scripts/build_artifact.bat        Run: gguf_reader.exe <file.gguf> [--check]
 
+#include "dacan/qwen_profile.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -584,7 +585,7 @@ private:
 // ---- architecture guard (P1.S2). The engine is specialised to ONE model; anything else must be
 // refused with a precise error rather than silently mis-run.
 struct Qwen4ExpGuard {
-    uint32_t block_count = 48, hidden = 2560, experts = 0, experts_used = 0, head_count = 24,
+    uint32_t block_count = qwen::layers, hidden = qwen::hidden, experts = 0, experts_used = 0, head_count = qwen::q_heads,
              head_count_kv = 2;   // 0 = presence-only: pruned variants (GSQ-RCO Coder) legitimately ship
                                   // fewer experts than the canonical 512; the graph reads the true value
 };

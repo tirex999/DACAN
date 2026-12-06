@@ -20,12 +20,6 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _paths import add_gguf_py  # noqa: E402
-add_gguf_py()
-import gguf  # noqa: E402
-
-H, FF, NE = 2560, 640, 512
-BLOB = 3 * (H * FF * 18 // 64)
 Q8 = {"fc_embedding.weight", "fc_hidden.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
       "self_attn.v_proj.weight", "self_attn.o_proj.weight", "self_attn.indexer.index_qk_proj.weight",
       "mlp.shared_expert.gate_proj.weight", "mlp.shared_expert.up_proj.weight", "mlp.shared_expert.down_proj.weight"}
@@ -46,19 +40,27 @@ def q8_0(x: np.ndarray) -> bytes:
 
 
 def blob_of(gu: np.ndarray, dn: np.ndarray) -> bytes:
-    """gu: (1280, 720) Q2_0 rows (gate rows 0..639, up rows 640..1279); dn: (2560, 180)."""
-    gub = gu.reshape(2 * FF, H // 64, 18)
+    """Interleave a Q2_0 gate/up pair and separate code and scale planes."""
+    hidden = dn.shape[0]
+    ff = gu.shape[0] // 2
+    if hidden % 64 or ff % 64 or gu.shape != (2 * ff, hidden // 64 * 18) or dn.shape != (hidden, ff // 64 * 18):
+        raise ValueError(f"inconsistent Q2_0 expert rows: {gu.shape} and {dn.shape}")
+    gub = gu.reshape(2 * ff, hidden // 64, 18)
     inter = np.empty_like(gub)
-    inter[0::2] = gub[:FF]
-    inter[1::2] = gub[FF:]
-    dnb = dn.reshape(H, FF // 64, 18)
+    inter[0::2] = gub[:ff]
+    inter[1::2] = gub[ff:]
+    dnb = dn.reshape(hidden, ff // 64, 18)
     parts = [inter[:, :, 2:].tobytes(), dnb[:, :, 2:].tobytes(), inter[:, :, :2].tobytes(), dnb[:, :, :2].tobytes()]
     out = b"".join(parts)
-    assert len(out) == BLOB, len(out)
+    assert len(out) == gu.nbytes + dn.nbytes, len(out)
     return out
 
 
 def main() -> int:
+    from _paths import add_gguf_py
+    add_gguf_py()
+    import gguf
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True)
     ap.add_argument("--out", required=True)
@@ -69,9 +71,10 @@ def main() -> int:
     tens = {t.name: t for t in r.tensors}
     gu = np.asarray(tens["mtp.layers.0.mlp.experts.gate_up_proj"].data)
     dn = np.asarray(tens["mtp.layers.0.mlp.experts.down_proj"].data)
-    assert gu.shape == (NE, 2 * FF, 720) and dn.shape == (NE, H, 180), (gu.shape, dn.shape)
+    if gu.ndim != 3 or dn.ndim != 3 or gu.shape[0] != dn.shape[0]:
+        raise ValueError(f"inconsistent expert counts: {gu.shape} and {dn.shape}")
     with open(out / "experts.bin", "wb") as f:
-        for e in range(NE):
+        for e in range(gu.shape[0]):
             f.write(blob_of(gu[e], dn[e]))
     lines = []
     off = 0
@@ -101,7 +104,7 @@ def main() -> int:
             lines.append(f"{short} {kind} {rows} {cols} {off} {len(raw)}")
             off += len(raw)
     (out / "dense.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"experts.bin {NE * BLOB} B, dense.bin {off} B, {len(lines)} tensors -> {out}")
+    print(f"experts.bin {gu.nbytes + dn.nbytes} B, dense.bin {off} B, {len(lines)} tensors -> {out}")
     for l in lines:
         print("  " + l)
     return 0

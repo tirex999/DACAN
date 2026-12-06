@@ -1,5 +1,7 @@
 # DACAN (Дацан)
 
+[Native Qwen4-35B-A3B: SM75 build, weights and measured single-stream performance](docs/QWEN4-35B.md)
+
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 
 **DACAN** is an inference engine for **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125B

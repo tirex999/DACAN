@@ -80,7 +80,8 @@ MINIMAX_M3_PATTERN = (
 )
 
 # The pre-tokenizer by its GGUF name (tokenizer.ggml.pre; the tokenizer folder's pre.txt), and those with NFC first.
-PRE_PATTERNS = {"qwen35": QWEN35_PATTERN, "minimax-m3": MINIMAX_M3_PATTERN}
+QWEN4_PATTERN = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+PRE_PATTERNS = {"qwen4": QWEN4_PATTERN, "qwen35": QWEN35_PATTERN, "minimax-m3": MINIMAX_M3_PATTERN}
 PRE_NFC = {"minimax-m3"}
 
 
@@ -249,7 +250,13 @@ class Tokenizer:
             if got is None:
                 mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
                 got = []
-                for tok in self._bpe(mapped):
+                # Qwen4's tiktoken vocabulary accepts a complete pre-token before BPE.
+                direct = self.ids.get(mapped) if self.pre == "qwen4" else None
+                if direct is not None and (not self.token_types or self.token_types[direct] == 1):
+                    pieces = [mapped]
+                else:
+                    pieces = self._bpe(mapped)
+                for tok in pieces:
                     i = self.ids.get(tok)
                     if i is None:
                         raise KeyError("BPE produced a token outside the vocabulary: %r" % tok)

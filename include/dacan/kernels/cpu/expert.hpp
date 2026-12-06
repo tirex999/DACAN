@@ -25,15 +25,16 @@
 // per weight block is the natural-looking mistake.
 #pragma once
 
+#include "dacan/qwen_profile.hpp"
 #include <cstdint>
 #include <cstddef>
 
 namespace dacan::kernels::cpu {
 
 // ---- geometry, all of it fixed by the artifact (tools/verify_q2_0_geometry.py: 202/202 tensors at QK=64) ----
-inline constexpr int H = 2560;      // n_embd
-inline constexpr int FF = 640;      // expert intermediate width
-inline constexpr int NE = 512;      // routed experts per layer
+inline constexpr int H = dacan::qwen::hidden;      // n_embd
+inline constexpr int FF = dacan::qwen::expert_ff;      // expert intermediate width
+inline constexpr int NE = dacan::qwen::experts;      // routed experts per layer
 inline constexpr int QK = 64;       // QK2_0: weights per fp16 scale
 inline constexpr int QKA = 32;      // QK8_1/QK8_0: ACTIVATION elements per scale
 inline constexpr int BB = 18;       // bytes per 64-weight Q2_0 block: 2 fp16-scale + 16 codes

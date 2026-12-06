@@ -87,6 +87,7 @@
 // The RAW tail is fp32 for the same reason and because it is only `idx_block - 1` rows.
 #pragma once
 
+#include "dacan/qwen_profile.hpp"
 #include <cstdint>
 
 namespace dacan::kernels {
@@ -108,7 +109,7 @@ struct QsaShapes {
 /// The real artifact's geometry, so no caller transcribes it by hand.
 inline QsaShapes qsa_real_shapes() {
     QsaShapes s;
-    s.n_head = 24; s.n_head_kv = 2; s.head_dim = 256; s.n_rot = 64;
+    s.n_head = dacan::qwen::q_heads; s.n_head_kv = 2; s.head_dim = 256; s.n_rot = 64;
     s.idx_n_head = 4; s.idx_dim = 128; s.idx_block = 4; s.idx_top_k = 2048;
     // one page = one indexer block (4 cells): the granule KV streaming keeps resident (kv_stream.hpp). The readers
     // resolve a row per cell anyway, so the page size costs them nothing (measured: identical output and speed).

@@ -9,6 +9,10 @@
 # and is wrong about its own performance, which is the worst of both outcomes.
 cmake_minimum_required(VERSION 3.24)
 project(dacan VERSION 0.49 LANGUAGES CXX)
+option(DACAN_QWEN4_35B "Build the native Flash graph for Qwen4-35B-A3B instead of the 125B profile" OFF)
+if(DACAN_QWEN4_35B)
+    add_compile_definitions(DACAN_QWEN4_35B=1)
+endif()
 # EXPERIMENTAL: the Intel Arc engine, the SYCL port in sycl/ (PR #423; icpx + oneMKL, docs/INTEL_ARC.md). It is its
 # own project that takes the unported sources from src/; with this on, nothing below is configured.
 option(DACAN_ENABLE_SYCL "EXPERIMENTAL: build the Intel Arc (SYCL) engine from sycl/ - docs/INTEL_ARC.md" OFF)
