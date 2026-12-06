@@ -32,7 +32,7 @@ Both independent 8K key-retrieval runs returned their randomly generated keys; H
 
 ### Qwen4 MTP correction (0.49 candidate, not a measured speedup)
 
-The pre-fix 8K/128 runs took 1,792.8 ms to decode without MTP and 2,826.6 ms with it. Both read 8,192 new prompt tokens. They used the same prose task with different nonce prefixes, not identical token IDs. The six-wide verifier received 405 guesses and accepted 47 (11.6%). A failed first guess discards the rest of that window. This ratio is **not** first-token accuracy, and the old log has no per-depth breakdown.
+The pre-fix 8K/128 runs took 1,792.8 ms to decode without MTP and 2,826.6 ms with it. Both read 8,192 new prompt tokens. They used the same prose task with different nonce prefixes, not identical token IDs. The six-wide verifier received 405 guesses and accepted 47 (11.6%). The loaded draft head was a subset (58,963 IDs). Re-encoding each archived 128-token reply produced 128 IDs and the same visible text; 15 IDs in the no-MTP reply and four in the MTP reply were outside that subset. This is coverage of canonical tokenizations, not a record of the rejected guesses. For an isolated comparison of the head, use `DACAN_MTP_FULL_HEAD=1` on the same input. A failed first guess discards the rest of that window. This ratio is **not** first-token accuracy, and the old log has no per-depth breakdown.
 
 Two different attention errors are fixed in this branch:
 
