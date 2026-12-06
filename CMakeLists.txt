@@ -400,6 +400,9 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
                           src/kernels/ngram.cpp
                           src/ngram/ple_reader.cpp
                           src/platform/direct_file.cpp)
+  if(DACAN_QWEN4_35B AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP)
+    target_sources(dacan_kernels PRIVATE src/kernels/cuda/qwen4_tp_moe.cu)
+  endif()
   target_link_libraries(dacan_kernels PUBLIC dacan_core dacan_artifact)
   option(DACAN_BUILD_SM120_NVFP4 "Include Blackwell hardware FP4 expert kernels when building for SM120" ON)
   if(DACAN_BUILD_SM120_NVFP4 AND DACAN_ENABLE_CUDA AND NOT DACAN_ENABLE_HIP AND

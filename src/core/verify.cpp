@@ -424,6 +424,9 @@ Verifier::~Verifier() {
         if (kv.second) cudaGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+    for (auto* layer : tp_layers_) dacan::kernels::free_qwen4_tp_moe(layer);
+#endif
     if (arena_b_) cudaFree(arena_b_);
     if (h_commitb_) cudaFreeHost(h_commitb_);
     if (qcnt_) cudaFree(qcnt_);
@@ -435,6 +438,10 @@ Verifier::~Verifier() {
     if (commit_done_) cudaEventDestroy(commit_done_);
     if (ev_done_) cudaEventDestroy(ev_done_);
     if (ev_commit_) cudaEventDestroy(ev_commit_);
+    if (replay_file_) std::fclose(replay_file_);
+    if (replay_x_) cudaFreeHost(replay_x_);
+    if (replay_ids_) cudaFreeHost(replay_ids_);
+    if (replay_weights_) cudaFreeHost(replay_weights_);
     if (prof_pin_) cudaFreeHost(prof_pin_);
     if (ev_fork_) cudaEventDestroy(ev_fork_);
     if (ev_join_) cudaEventDestroy(ev_join_);
@@ -492,6 +499,26 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (max_t < 2 || max_t > dacan::kernels::kVerifyMaxT || max_t > dacan::kernels::cpu::MAXT) {
         err = "verify: the window must hold 2.." + std::to_string(dacan::kernels::kVerifyMaxT) + " tokens";
         return false;
+    }
+    // The operator probe consumes committed layer-0 rows, not server prompts or draft-only rows.
+    // Allocate before capture so graph nodes always see stable pinned destinations.
+    if (const char* path = std::getenv("DACAN_QWEN4_MOE_REPLAY"); path && *path && device_ == 0) {
+        if (g.n_embd != 2048 || ss.k != 8 || g.n_expert != 256) {
+            err = "MoE replay requires the Qwen4-35B geometry";
+            return false;
+        }
+        replay_file_ = std::fopen(path, "wbx");
+        if (!replay_file_) { err = "cannot create new MoE replay file"; return false; }
+        const uint32_t header[] = {2048, 8, 0};
+        if (std::fwrite("MRT1", 1, 4, replay_file_) != 4 ||
+            std::fwrite(header, sizeof(uint32_t), 3, replay_file_) != 3 ||
+            std::fflush(replay_file_) != 0 ||
+            cudaMallocHost(&replay_x_, size_t(max_t) * 2048 * sizeof(float)) != cudaSuccess ||
+            cudaMallocHost(&replay_ids_, size_t(max_t) * 8 * sizeof(int32_t)) != cudaSuccess ||
+            cudaMallocHost(&replay_weights_, size_t(max_t) * 8 * sizeof(float)) != cudaSuccess) {
+            err = "cannot initialize MoE replay capture";
+            return false;
+        }
     }
     if (hits.d_res == nullptr || hits.cache_base == nullptr || hits.blob <= 0) {
         err = "verify: needs the profile-filled VRAM expert tier (--expert-profile and --expert-cache); with "
@@ -708,6 +735,41 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             all_resident_ = all_ok;
         }
     }
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+    if (const char* tp = std::getenv("DACAN_QWEN4_TP_MOE"); tp && max_t >= 4 &&
+        (std::strcmp(tp,"1")==0 || std::strcmp(tp,"rows")==0 || std::strcmp(tp,"rows-reduced")==0)) {
+        const bool reduced = std::strcmp(tp,"rows-reduced")==0;
+        const bool rows = reduced || std::strcmp(tp,"rows")==0;
+        const char* layers_env = std::getenv("DACAN_QWEN4_TP_LAYERS");
+        int count = 1;
+        if (layers_env) {
+            char* end = nullptr;
+            const long n = std::strtol(layers_env, &end, 10);
+            if (end==layers_env || *end || n<1 || n>g.n_layers) { err="invalid DACAN_QWEN4_TP_LAYERS"; return false; }
+            count=int(n);
+        }
+        const auto& layout = dacan::kernels::cpu::expert_layout();
+        if (!layout.native || g.n_embd!=2048 || g.n_expert!=256 || ss.k!=8 || !hits.h_res) {
+            err="TP2 requires native scaled Qwen4 resident experts"; return false;
+        }
+        tp_layers_.assign(size_t(g.n_layers),nullptr);
+        for (int l=int(lb_); l<le_ && count>0; ++l) {
+            const auto* slots = hits.h_res + l*g.n_expert;
+            if (((!rows || reduced) && !all_resident_) || std::any_of(slots,slots+g.n_expert,[](int s){ return s<0; }))
+                continue;
+            const auto& f = layout.fmt.at(size_t(l));
+            if (f.n_ff!=512 || f.gu_type!=40 || f.d_type!=40 || !f.scaled ||
+                f.scale_off!=dacan::kernels::native_expert_layout(40,40,2048,512).bytes) {
+                err="TP2 expert layout mismatch"; return false;
+            }
+            try {
+                tp_layers_[l]=dacan::kernels::make_qwen4_tp_moe(device_,l,hits.cache_base,slots,
+                                           hits.slot_off,hits.blob,hits.n_slots,rows,reduced);
+            } catch (const std::exception& e) { err=std::string("TP2 setup: ")+e.what(); return false; }
+            --count;
+        }
+    }
+#endif
     // E-6: a layer whose routed experts are all resident is planned on the device (DACAN_VERIFY_DEVICE_PLAN=1: on;
     // exact, but neutral on RIBPC 1-2 GPUs: off by default)
     {
@@ -1391,6 +1453,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
             } catch (const std::exception& e) { err = "verify route-resident: " + std::string(e.what()); return false; }
         }
+        if (replay_file_ && l == 0) {
+            if (cudaMemcpyAsync(replay_x_ + tb * N, xm, size_t(n) * N * sizeof(float), cudaMemcpyDeviceToHost, cs) != cudaSuccess ||
+                cudaMemcpyAsync(replay_ids_ + tb * K, ids_ + tb * K, size_t(n) * K * sizeof(int32_t), cudaMemcpyDeviceToHost, cs) != cudaSuccess ||
+                cudaMemcpyAsync(replay_weights_ + tb * K, w_ + tb * K, size_t(n) * K * sizeof(float), cudaMemcpyDeviceToHost, cs) != cudaSuccess) {
+                err = "cannot record MoE replay rows";
+                return false;
+            }
+        }
         if (ar_on()) {
             resident_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           hits_.cache_base, slot_off_d_, (long long) hits_.blob,
@@ -1506,8 +1576,25 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                hit_xs_ + (size_t) tb * (N / 32), hit_scratch_, dst_buf, cs);
             }
         };
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+        auto* tp_layer = !tp_layers_.empty() ? tp_layers_[l] : nullptr;
+        const bool output_rows = tp_layer && dacan::kernels::qwen4_tp_output_sharded(tp_layer);
+        const bool reduced_rows = tp_layer && dacan::kernels::qwen4_tp_reduces_rows(tp_layer);
+        const bool tp_window = tp_layer && n==4 && !batch_rec_ && !remote_opt_ &&
+                               (ar_on() || (output_rows && !reduced_rows));
+        auto tp_hits = [&](float* out) {
+            try {
+                dacan::kernels::run_qwen4_tp_moe(tp_layer, ids_+tb*K, w_+tb*K,
+                         nat_xq_+size_t(tb)*(N/32)*36, p_ptr, p_counts, p_start, p_dst, p_tok, out, cs);
+                return true;
+            } catch (const std::exception& e) { err=std::string("TP2 routed FFN: ")+e.what(); return false; }
+        };
+#endif
         if (ar_on()) {
             stamp(l, 19, grp);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+            if (tp_window) { if (!tp_hits(parts_out)) return false; } else
+#endif
             grouped(p_ptr, p_start, p_counts, 0, parts_out);
             stamp(l, 20, grp);
         } else {
@@ -1519,6 +1606,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 copy_i32_from_mapped(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
             }
             stamp(l, 19, grp);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+            if (tp_window) { if (!tp_hits(hit_out)) return false; } else
+#endif
             grouped(p_ptr, p_start, p_counts, 0, hit_out);
             stamp(l, 20, grp);
             if (device_plan_) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
@@ -1556,6 +1646,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (sh_stream_on() && !prof_on_ && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
             cudaStreamWaitEvent(cs, ev_join_, 0);
         }
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+        if (tp_window && (!output_rows || reduced_rows)) {
+            try {
+                dacan::kernels::finish_qwen4_tp_moe(tp_layer, shared_ + tb*N,
+                    sg_gated_[grp] ? sh_g_ + tb : nullptr, bo_ + tb*N, cs);
+            } catch (const std::exception& e) { err = std::string("TP2 combine: ") + e.what(); return false; }
+        } else
+#endif
         if (sg_gated_[grp]) {   // DACAN_LFUSE: the shared expert's gate was not applied: the combine applies it (all rows are hits)
             try {
                 native_moe_combine_multi_hits_gated(parts_out, w_ + tb * K, shared_ + tb * N, sh_g_ + tb, bo_ + tb * N, N, K, n, cs);
@@ -2331,6 +2429,23 @@ void Verifier::set_commit_async(bool on) { g_commit_async = on && std::getenv("D
 bool Verifier::commit(int n_keep, std::string& err) {
     const OnDevice on_device(device_);
     if (n_keep < 1 || n_keep > last_t_) { err = "verify: commit count out of range"; return false; }
+    if (replay_file_ && replay_written_ < 64) {
+        if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "MoE replay stream failed"; return false; }
+        for (int t = 0; t < n_keep && replay_written_ < 64; ++t) {
+            const int64_t pos = last_pos0_ + t;
+            const int32_t token = last_tokens_[t];
+            if (std::fwrite(&pos, sizeof(pos), 1, replay_file_) != 1 ||
+                std::fwrite(&token, sizeof(token), 1, replay_file_) != 1 ||
+                std::fwrite(replay_ids_ + t * 8, sizeof(int32_t), 8, replay_file_) != 8 ||
+                std::fwrite(replay_weights_ + t * 8, sizeof(float), 8, replay_file_) != 8 ||
+                std::fwrite(replay_x_ + t * 2048, sizeof(float), 2048, replay_file_) != 2048) {
+                err = "cannot write committed MoE replay row";
+                return false;
+            }
+            ++replay_written_;
+        }
+        if (std::fflush(replay_file_) != 0) { err = "cannot flush MoE replay"; return false; }
+    }
     const Clock::time_point t0 = Clock::now();
     h_commit_[0] = n_keep;
     h_commit_[1] = n_keep - 1;
@@ -2378,6 +2493,7 @@ bool Verifier::wait_commit(std::string& err) {
 
 bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& err) {
     const OnDevice on_device(device_);
+    if (replay_file_) { err = "MoE replay requires a dedicated non-batched worker"; return false; }
     if (g_ == nullptr || ss_ == nullptr) { err = "verify: init_slots before init"; return false; }
     if (slots.empty()) {
         err = "verify: init_slots needs at least one session";

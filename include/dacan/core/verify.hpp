@@ -27,6 +27,9 @@
 #include "dacan/core/layer.hpp"
 #include "dacan/core/session.hpp"
 #include "dacan/kernels/sampler.hpp"
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+#include "dacan/kernels/qwen4_tp_moe.hpp"
+#endif
 
 #include <cuda_runtime.h>
 
@@ -346,6 +349,15 @@ private:
     bool head_sampling_ = true;          ///< set_head_sampling
     std::vector<float> logit_bias_host_;
     float* logit_bias_device_ = nullptr;
+    // Optional bounded fixture from an isolated serial verify process. Disabled unless explicitly requested.
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+    std::vector<dacan::kernels::Qwen4TpMoe*> tp_layers_;
+#endif
+    std::FILE* replay_file_ = nullptr;
+    float* replay_x_ = nullptr;
+    int32_t* replay_ids_ = nullptr;
+    float* replay_weights_ = nullptr;
+    int replay_written_ = 0;
     int device_ = -1;                    ///< the device `init` ran on: run/commit switch to it (layer split)
     unsigned long long* rr_stats_ = nullptr;   ///< DACAN_ROUTE_RESIDENT's counters on device_ (#1578); null: none
     std::atomic<bool> released_{false};  ///< #267: release_gpu_waits ran (maybe on the watchdog thread): no more windows

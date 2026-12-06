@@ -1664,6 +1664,29 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* _
     }
 }
 
+#if defined(DACAN_QWEN4_35B) && !defined(__HIPCC__)
+// A block owns one 256-element stripe of a grouped expert. Keep scale products
+// rounded as in the two original kernels before quantizing each 32-value warp.
+__global__ void nvfp4_scaled_swiglu_q8_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                              const int32_t* __restrict__ starts,
+                                              const int32_t* __restrict__ count,
+                                              NativeExpertLayout layout, const float* __restrict__ gate,
+                                              const float* __restrict__ up, block_q8_1* __restrict__ dst) {
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    if (column >= layout.n_ff) return;
+    const int groups = *count;
+    for (int g = blockIdx.y; g < groups; g += gridDim.y) {
+        const auto* scales = reinterpret_cast<const float*>(grp_ptr[g] + layout.scale_off);
+        const float sg = scales[0], su = __fmul_rn(scales[1], scales[2]);
+        for (int e = starts[g]; e < starts[g + 1]; ++e) {
+            const long long i = static_cast<long long>(e) * layout.n_ff + column;
+            const float a = __fmul_rn(gate[i], sg), b = __fmul_rn(up[i], su);
+            q8_1_store(__fmul_rn(a / (1.0f + __expf(-a)), b), dst, i);
+        }
+    }
+}
+#endif
+
 // ---------------------------------------------------------------- dequant (dequantize.cuh)
 template<typename dst_t> __device__ __forceinline__ dst_t cvt(float v);
 template<> __device__ __forceinline__ float cvt<float>(float v) { return v; }
@@ -2850,6 +2873,29 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
 
 }  // namespace
 
+#if defined(DACAN_QWEN4_35B) && !defined(__HIPCC__)
+// The same row-dot implementations as native_expert_grouped. Gather Q8_1 blocks
+// between these phases so every down row keeps its original 512-column dot order.
+void qwen4_tp_gu_q8(const NativeExpertLayout& l, const unsigned long long* groups,
+                    const int32_t* starts, const int32_t* ng, const int32_t* tok, const void* input_q,
+                    float* scratch, void* hidden_q, void* stream) {
+    auto s = static_cast<cudaStream_t>(stream);
+    float* up = scratch + 32 * l.n_ff;
+    launch_gu<40>(dim3(unsigned(2*l.n_ff/GU_ROWS),32), s, groups, starts, ng, tok,
+                  static_cast<const block_q8_1*>(input_q), l, scratch, up);
+    nvfp4_scaled_swiglu_q8_kernel<<<dim3(unsigned(l.n_ff/256),32),256,0,s>>>(
+        groups, starts, ng, l, scratch, up, static_cast<block_q8_1*>(hidden_q));
+    check("TP gate/up and activated Q8");
+}
+void qwen4_tp_down_half(const NativeExpertLayout& l, const unsigned long long* groups,
+                        const int32_t* starts, const int32_t* ng, const int32_t* dst, const void* hidden_q,
+                        float* output, void* stream) {
+    launch_down<40>(dim3(unsigned(l.n_embd/8),32), static_cast<cudaStream_t>(stream), groups, starts, ng, dst,
+                    static_cast<const block_q8_1*>(hidden_q), l, output);
+    check("TP full-width down dot");
+}
+#endif
+
 void iq_set_old_kernels(bool old) { g_old_kernels = old; }
 bool iq_old_kernels() { return g_old_kernels; }
 
@@ -3818,7 +3864,21 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     }
 #endif
     check("native_expert_grouped/gu");
-    if (L.scaled) {   // DACAN: NVFP4's per-expert global scales (see nvfp4_scale_entries_kernel)
+    bool combined_scales = false;
+#if defined(DACAN_QWEN4_35B) && !defined(__HIPCC__)
+    static const bool combine = [] {
+        const char* v = std::getenv("DACAN_QWEN4_FUSED_SCALES");
+        return v && v[0] == '1';
+    }();
+    combined_scales = combine && !v1 && L.scaled && L.gu_type == 40 && L.d_type == 40 &&
+                      L.n_embd == 2048 && (L.n_ff == 256 || L.n_ff == 512);
+    if (combined_scales) {
+        const dim3 grid(static_cast<unsigned>(L.n_ff / 256), static_cast<unsigned>(gy));
+        nvfp4_scaled_swiglu_q8_kernel<<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, L, gate, up, hq);
+        check("native_expert_grouped/scaled swiglu q8");
+    }
+#endif
+    if (L.scaled && !combined_scales) {   // NVFP4 per-expert scales (see nvfp4_scale_entries_kernel)
         nvfp4_scale_entries_kernel<<<(unsigned) cap_groups, 128, 0, s>>>(grp_ptr, grp_start, n_groups, L, gate, up);
         check("native_expert_grouped/nvfp4 scales");
     }
@@ -3834,7 +3894,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     if (sw_v1) {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
-    } else {
+    } else if (!combined_scales) {
         swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
                                                                                 (int) L.n_ff, hq);
     }
