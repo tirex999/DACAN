@@ -521,7 +521,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     n_vocab_ = wo->ne1;
 
     const dacan::kernels::QsaShapes s = shapes_of(g);
-    cap_ = dacan::kernels::qsa_selection_width(dacan::kernels::kTopkMaxCells, s);
+    cap_ = dacan::kernels::qsa_selection_capacity(dacan::kernels::kTopkMaxCells, s);
     max_blocks_ = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     attn_scratch_floats_ = (int64_t) dacan::kernels::qsa_decode_attn_scratch_floats(cap_, s);
 
@@ -1363,9 +1363,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                           NE, n, cs);
                 native_router_top10_multi(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, cs);
             } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
-#if defined(DACAN_HIP_GFX906)
-        } else if (dec_batch) {
-            // gfx906: the Coder's 256-expert router (the native router is 512 x 10 only) for the whole window in one
+#if defined(DACAN_HIP_GFX906) || defined(DACAN_QWEN4_35B)
+        } else if (dec_batch && n > 1) {
+            // The 256-expert router (the native router is 512 x 10 only) for the whole window in one
             // multi-column BF16 projection and one top-k, bitwise the per-token calls (route_window_parity); ~3 ms
             // of a ~55 ms verify window on 2x MI50.  DACAN_ROUTE_PER_TOKEN=1: the per-token calls.
             if (!moe_route_window(wt, g, l, K, ss.moe, mixed_ + tb * N, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,

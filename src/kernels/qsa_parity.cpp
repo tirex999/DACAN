@@ -762,7 +762,7 @@ int main(int argc, char** argv) {
     {
         const int64_t max_n = 20480;
         const int64_t max_blocks = max_n / R + 1;
-        const int64_t cap = dacan::kernels::qsa_selection_width(max_n, S);
+        const int64_t cap = dacan::kernels::qsa_selection_capacity(max_n, S);
         Dev<float> pooled, query, scores((size_t) max_n);
         Dev<int32_t> ids((size_t) cap), step(dacan::kernels::kStepCount);
         pooled.put(std::vector<float>((size_t) max_blocks * IDXD, 0.0f));
@@ -814,7 +814,7 @@ int main(int argc, char** argv) {
 
     // ================= 4. topk_512, against an independent sort =================
     {
-        const int64_t CAP = dacan::kernels::qsa_selection_width(MAXC, S);
+        const int64_t CAP = dacan::kernels::qsa_selection_capacity(MAXC, S);
         Dev<float> dsc;
         Dev<int32_t> dids;
         dsc.alloc((size_t) MAXC);

@@ -3,7 +3,7 @@
 This branch ports the native Qwen text pipeline to Qwen4-35B-A3B. It does not launch another inference engine. The default CMake build still targets the 125B Flash geometry. Build a separate SM75 executable for the 35B geometry with the same pinned CUDA SDK and GGML primitives as the existing 0.49 build:
 
 ```sh
-cmake -S . -B build-qwen4 -DDACAN_QWEN4_35B=ON -DDACAN_PORTABLE=ON \
+cmake -S . -B build-qwen4 -DDACAN_ENABLE_CUDA=ON -DDACAN_QWEN4_35B=ON -DDACAN_PORTABLE=ON \
   -DCMAKE_CUDA_ARCHITECTURES=75-real -DDACAN_BUILD_SM120_FP4=OFF \
   -DDACAN_SM120_FP4_PARITY=OFF -DDACAN_SM75_NVFP4_PREFILL=ON -DDACAN_SM75_QSA_PREFILL=ON
 cmake --build build-qwen4 --target dacan --parallel
@@ -24,11 +24,26 @@ Measured on 6 December 2026 on CT200, with VM108 running. CUDA devices are conne
 | PLE resident, 4,096 tokens, no draft | 1,933.0 | 74.8 | 128 |
 | PLE resident, 8,192 tokens, no draft | 2,502.1 | 71.4 | 128 |
 | PLE resident, 32,768 tokens, no draft | 3,217.9 | 72.2 | 128 |
-| MTP window 6, PLE resident, 8,192 tokens | see native log | 45.3 | 128; 47 of 405 draft tokens accepted |
+| MTP window 6 (old dense draft), PLE resident, 8,192 tokens | 2,440.2 | 45.3 | 128; 47 of 405 draft tokens accepted |
 
 These are native stage timings, not throughput including queuing, and exclude cached prompt tokens in the long rows. Fresh nonce prefixes avoid cross-request KV reuse; the generated passages are not identical between every row. The 4K run suffered 377 major faults and 33,767,424 bytes of storage reads between the first and last streamed tokens before the table was fully resident; both counters were zero after warmup. The PLE table itself is **21,760,487,424 bytes (20.27 GiB)**. With sufficient physical memory, the native option `--ple-io ram` locks that range; it does not move the weight files off the LLM disk. On this host the older page-on-demand profile is not the recommended default.
 
 Both independent 8K key-retrieval runs returned their randomly generated keys; HTTP health, model listing and a fresh arithmetic response were also checked from another machine on port 8000. This scope does not validate multimodal input, a single 22 GiB card, performance on arbitrary prose, or the full 1M limit.
+
+### Qwen4 MTP correction (0.49 candidate, not a measured speedup)
+
+The pre-fix 8K/128 runs took 1,792.8 ms to decode without MTP and 2,826.6 ms with it. Both read 8,192 new prompt tokens. They used the same prose task with different nonce prefixes, not identical token IDs. The six-wide verifier received 405 guesses and accepted 47 (11.6%). A failed first guess discards the rest of that window. This ratio is **not** first-token accuracy, and the old log has no per-depth breakdown.
+
+Two different attention errors are fixed in this branch:
+
+- **Target (10 QSA layers):** rank 512 complete blocks of four tokens and then append only the actual incomplete tail. At 8,192 cells the old width was 2,051 instead of 2,048; the following three positions use 2,049, 2,050 and 2,051. Buffer capacity remains 2,051. The other 30 layers are GDN. The 20+20 GPU boundary is between QSA layer 19 and GDN layer 20; the second GPU's first QSA is layer 23 (indices start at zero).
+- **MTP:** the old port loaded the checkpoint’s index weights but attended densely. The draft now projects its own index Q and K during decode, and its own index K during both forms of prefill. The full prompt is visible by default; an explicit window restricts candidate blocks to that window. With a window of 2,048 or smaller no ranking is needed. A rejected suffix can be overwritten by position. The three raw keys in an incomplete group and each completed pooled key survive a prefix save or restore. Index history costs 512 bytes per configured context cell per indexed draft instance (512 MiB at 1M); target-only mode does not allocate it. Old Qwen4 disk snapshots cannot supply corrected target state; the Flash profile's fingerprint and draft mode are unchanged.
+
+The first draft pairs the target's four-stream residual at position *i* with the embedding of the known token at *i+1* and proposes *i+2*. Subsequent guesses use the preceding draft's four-stream residual and token, not its final single-stream logits input. Native verification of every emitted token is unchanged. For Qwen4 serial MTP requests the engine logs **accepted/tested by depth**; later-depth denominators count only windows that reached that depth.
+
+The [Qwen4 reference mask](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py) and [MTP implementation](https://github.com/vllm-project/vllm/blob/main/vllm/models/qwen4_exp/nvidia/mtp.py) are references for the contract, not the serving backend. The independent CPU check used all three real packed index tensors and synthetic hidden states: 14 context lengths through 8,195 and eight prefix rewrites/restores. Where PyTorch's unstable top-k chose other tied groups, the cutoff scores were exactly equal; stable-reference IDs matched. This does **not** establish top-1 draft acceptance or GPU decode speed.
+
+To reproduce the index check, pass the target-specific pack and the official Transformers source file to [the oracle](../tools/mtp_qwen4_index_check.py). To test the actual kernels on CUDA, build and run `mtp_qwen4_parity`; `--geometry` only checks the layer schedule and causal widths on the host. For the throughput comparison, keep the same target build, exact prompt IDs, seed, PLE placement, cache state and output length. Compare MTP off and verifier widths of 2, 4 and 6 tokens (including the anchor). Record accepted/tested at each depth, native prefill and decode time, and compare the emitted greedy token IDs. DFlash2 is a separate comparison.
 
 ### Drafts and comparison
 

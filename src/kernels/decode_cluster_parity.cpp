@@ -118,7 +118,7 @@ struct TopkCase {
 
 int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
     const k::QsaShapes s = k::qsa_real_shapes();
-    const int64_t max_blocks = c.capacity / 4 + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    const int64_t max_blocks = c.capacity / 4 + 2, cap = k::qsa_selection_capacity(k::kTopkMaxCells, s);
     std::vector<float> sc((size_t) (c.nq * max_blocks), 0.f);
     std::vector<int32_t> steps((size_t) c.nq * k::kStepCount);
     for (int i = 0; i < c.nq; ++i) {
@@ -240,7 +240,7 @@ int run_graph_case(std::mt19937& rng) {
     const k::QsaShapes s = k::qsa_real_shapes();
     const int nq = 5, nv = 248320;
     const int64_t capacity = 131072 + 272, max_blocks = capacity / 4 + 2;
-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    const int64_t cap = k::qsa_selection_capacity(k::kTopkMaxCells, s);
     Dev<float> d_sc((size_t) (nq * max_blocks)), d_l((size_t) nv * nq);
     Dev<int32_t> d_st((size_t) nq * k::kStepCount), d_new((size_t) (nq * cap)), d_old((size_t) (nq * cap));
     Dev<int> a_new((size_t) nq), a_old((size_t) nq);
@@ -320,7 +320,7 @@ template <typename F> float time_us(cudaStream_t cs, F&& f, int reps = 300) {
 int bench() {
     std::mt19937 rng(11);
     const k::QsaShapes s = k::qsa_real_shapes();
-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    const int64_t cap = k::qsa_selection_capacity(k::kTopkMaxCells, s);
     cudaStream_t cs;
     ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
     std::printf("QSA top-k, per call (us); capacity = context + 272 as the speed runs set --max-context\n");

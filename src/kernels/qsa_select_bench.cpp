@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     const int reps = argc > 3 ? std::atoi(argv[3]) : 10;
     const k::QsaShapes s = k::qsa_real_shapes();
     const int64_t capacity = argc > 4 ? std::atoll(argv[4]) : 0;
-    const int64_t max_blocks = capacity > 0 ? capacity / 4 + 2 : ctx / 4 + 1, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    const int64_t max_blocks = capacity > 0 ? capacity / 4 + 2 : ctx / 4 + 1, cap = k::qsa_selection_capacity(k::kTopkMaxCells, s);
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.f, 1.f);
     // keys with a shared direction plus noise, so the scores have a spread like a real indexer's

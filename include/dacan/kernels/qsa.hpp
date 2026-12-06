@@ -125,15 +125,24 @@ inline float qsa_rms_eps() { return 1e-6f; }
 /// constant is what that config's `freq_base` defaults to and what CLI `--rope-freq-base` overrides.
 inline double qsa_freq_base() { return 1e7; }
 
-/// The selection width: `min(n_kv, idx_top_k + idx_block - 1)`.
-///
-/// The `r - 1 = 3` is not slack, it is the incomplete tail: the budget is whole blocks PLUS whatever cells do
-/// not fill one.  So the plan's "selection skipped when context <= 2,048" is conservative by two - the source's
-/// own bound is 2,051, and `ref/qsa.py` L292-294 records the disagreement.  Below the bound the selection is
-/// the IDENTITY, which `topk_512` is required to reproduce exactly rather than approximately.
+/// Maximum workspace width for any prefix up to n_kv (also the legacy Flash selector width).
+inline int64_t qsa_selection_capacity(int64_t n_kv, const QsaShapes& s) {
+    const int64_t cap = s.idx_top_k + s.idx_block - 1;
+    return n_kv < cap ? n_kv : cap;
+}
+
+// Qwen4's budget is in complete groups. Only the unfinished group is added outside
+// that budget. The live width can shrink by up to three when a group completes.
+#if defined(__CUDACC__) || defined(__HIPCC__)
+__host__ __device__
+#endif
+inline constexpr int64_t qsa_live_width(int64_t cells, int64_t budget, int64_t group) {
+    const int64_t extra = dacan::qwen::small ? cells % group : group - 1;
+    const int64_t limit = budget + extra;
+    return cells < limit ? cells : limit;
+}
 inline int64_t qsa_selection_width(int64_t n_kv, const QsaShapes& s) {
-    const int64_t w = s.idx_top_k + s.idx_block - 1;
-    return n_kv < w ? n_kv : w;
+    return qsa_live_width(n_kv, s.idx_top_k, s.idx_block);
 }
 
 /// THE PER-TOKEN VALUES EVERY QSA KERNEL NEEDS, IN DEVICE MEMORY.
@@ -344,7 +353,7 @@ void qsa_gate_apply_f32(const float* attn, const float* q_full, const QsaShapes&
 void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, const QsaShapes& s,
                     const int32_t* step, int64_t max_blocks, float* cell_scores, void* stream);
 
-/// `cap` must be `qsa_selection_width(kTopkMaxCells, s)` - the largest width the kernel can ever write.
+/// `cap` must be `qsa_selection_capacity(kTopkMaxCells, s)` - the largest width the kernel can ever write.
 void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, const int32_t* step,
                    int32_t* ids, void* stream);
 

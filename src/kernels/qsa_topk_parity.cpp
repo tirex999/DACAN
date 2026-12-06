@@ -31,7 +31,7 @@ void ck(cudaError_t e, const char* w) {
 
 bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted) {
     const k::QsaShapes s = k::qsa_real_shapes();
-    const int64_t max_blocks = capacity / s.idx_block + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    const int64_t max_blocks = capacity / s.idx_block + 2, cap = k::qsa_selection_capacity(k::kTopkMaxCells, s);
     std::vector<int32_t> steps((size_t) (nq * k::kStepCount));
     for (int64_t i = 0; i < nq; ++i) {
         int32_t* st = steps.data() + i * k::kStepCount;

@@ -57,7 +57,7 @@ __global__ __launch_bounds__(64,1) void score_kernel(
         int max_cells,float* __restrict__ cells) {
     const int n=step[kStepNKv],full=step[kStepNBid];
     if(n<1||n>max_cells||step[kStepPos]!=n-1||full!=n/R||
-       step[kStepWidth]!=(n<2051?n:2051))return;
+       step[kStepWidth]!=qsa_live_width(n, 2048, R))return;
     const int row0=blockIdx.x*ROWS;
     if(row0>full)return;
     const int lane=threadIdx.x,warp=threadIdx.y;
@@ -151,7 +151,7 @@ __global__ void scalar_score_kernel(
         int max_cells,float* __restrict__ cells) {
     const int n=step[kStepNKv],full=step[kStepNBid];
     if(n<1||n>max_cells||step[kStepPos]!=n-1||full!=n/R||
-       step[kStepWidth]!=(n<2051?n:2051))return;
+       step[kStepWidth]!=qsa_live_width(n, 2048, R))return;
     const int row=blockIdx.x;
     if(row>full)return;
     __shared__ float head_score[HEADS];

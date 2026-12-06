@@ -1370,7 +1370,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
 void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                         const QsaShapes& s, int32_t* ids, void* stream) {
     if (nq <= 0) return;
-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
+    if (s.idx_block != R || cap < qsa_selection_capacity(kTopkMaxCells, s)) {
         std::fprintf(stderr, "qsa_block_topk: unsupported geometry or cap\n");
         std::exit(1);
     }
@@ -1404,7 +1404,7 @@ bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t n
     return false;
 #else
     if (nq <= 0) return true;
-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
+    if (s.idx_block != R || cap < qsa_selection_capacity(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
     const size_t smem = (size_t) ((max_blocks + CL_N - 1) / CL_N) * sizeof(uint32_t);
     // Per device (a layer split runs on several): 1 the cluster kernel runs here, 2 it does not. It needs sm_90+ (the
     // card's, or DACAN_EMULATE_CC's) AND code built for it: a build with only older code JIT-compiles their PTX, whose
@@ -1509,7 +1509,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         qsa_block_topk_ref(scores, steps, nq, max_blocks, cap, s, ids, stream);
         return;
     }
-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
+    if (s.idx_block != R || cap < qsa_selection_capacity(kTopkMaxCells, s)) {
         std::fprintf(stderr, "qsa_block_topk: unsupported geometry or cap\n");
         std::exit(1);
     }

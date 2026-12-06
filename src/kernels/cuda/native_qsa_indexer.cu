@@ -22,6 +22,8 @@
 #include "dacan/kernels/mrope.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
+#include "dacan/kernels/qsa_select.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -230,7 +232,106 @@ bool overlaps(Span a, Span b) {
     const auto x = reinterpret_cast<std::uintptr_t>(a.p), y = reinterpret_cast<std::uintptr_t>(b.p);
     return x < y + b.n && y < x + a.n;
 }
+// A speculative round may overwrite or rewind any suffix. Address all index state by
+// absolute cell rather than leaving the partial group in a mutable, shared tail.
+__global__ void store_draft_keys(const float* raw, const int32_t* steps, int first,
+                                 int cells, float* history) {
+    const int row = blockIdx.x, d = threadIdx.x;
+    const int pos = steps ? steps[row * kStepCount + kStepPos] : first + row;
+    if (pos >= 0 && pos < cells)
+        history[(size_t)pos * D + d] = __half2float(__float2half_rn(raw[(size_t)row * D + d]));
+}
+
+template<bool TAB>
+__global__ void pool_draft_keys(const int32_t* steps, int first, int cells,
+                                float* history, const float* gamma, float eps,
+                                float theta, RopeKernelArgs args, const int32_t* mtab, RopeTab rt) {
+    const int row = blockIdx.x, d = threadIdx.x;
+    const int pos = steps ? steps[row * kStepCount + kStepPos] : first + row;
+    if (pos < 0 || pos >= cells || pos % R != R - 1) return;
+    const int start = pos - (R - 1);
+    float* group = history + (size_t)start * D;
+    float sum = group[d];
+    for (int j = 1; j < R; ++j) sum = __fadd_rn(sum, group[j * D + d]);
+    const float mean = sum * 0.25f;
+    __shared__ float partial[D / 32], values[D];
+    const int lane = d % 32;
+    const float subtotal = warp_sum(mean * mean);
+    if (!lane) partial[d / 32] = subtotal;
+    __syncthreads();
+    const float ss = warp_sum(lane < D / 32 ? partial[lane] : 0.0f);
+    values[d] = mean * rsqrtf(ss / D + eps) * gamma[d];
+    __syncthreads();
+    group[(R-1)*D + d] = pooled_value<TAB>(values, d, start, theta, args.freq_scale,
+        args.corr_low, args.corr_high, args.ext_factor, args.attn_factor, mtab, false, rt);
+}
+
+// Only complete groups wholly inside an explicitly limited window are ranked. The
+// unfinished group at the current position is always visible outside the group budget.
+__global__ void draft_selection_step(const int32_t* step, int window, int32_t* local) {
+    const int n = step[kStepNKv];
+    const int base = window > 0 && n > window ? ((n - window + R - 1) / R) * R : 0;
+    const int count = n - base;
+    local[kStepPos] = count - 1;
+    local[kStepNKv] = count;
+    local[kStepNBid] = count / R;
+    local[kStepWidth] = qsa_live_width(count, 2048, R);
+}
+
+__global__ void score_draft_groups(const float* history, const float* query, const int32_t* step,
+                                   const int32_t* local, float* scores) {
+    const int full = local[kStepNBid], count = local[kStepNKv];
+    if (count <= local[kStepWidth]) return;  // topk emits the identity
+    const int base = step[kStepNKv] - count;
+    const int lane = threadIdx.x % 32;
+    for (int group = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+         group <= full; group += gridDim.x * (blockDim.x / 32)) {
+        if (group == full) {
+            if (!lane) scores[group] = __int_as_float(0x7f800000);  // outside budget; contributes 0..3 cells
+            continue;
+        }
+        const float* key = history + (size_t)(base + group * R + R - 1) * D;
+        const float4 k = reinterpret_cast<const float4*>(key)[lane];
+        float score = 0.0f;
+        for (int h = 0; h < 4; ++h) {
+            const float4 q = reinterpret_cast<const float4*>(query + h * D)[lane];
+            const float dot = warp_sum(q.x*k.x + q.y*k.y + q.z*k.z + q.w*k.w);
+            score += fmaxf(dot, 0.0f);
+        }
+        if (!lane) scores[group] = score;  // the common 1/sqrt(D) cannot affect ranking
+    }
+}
+__global__ void draft_absolute_ids(const int32_t* step, const int32_t* local, int32_t* ids, int32_t* attn_step) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < local[kStepWidth]) ids[i] += step[kStepNKv] - local[kStepNKv];
+    if (i < kStepCount) attn_step[i] = i == kStepWidth ? local[i] : step[i];
+}
+
 } // namespace
+
+void mtp_qsa_append(const float* raw, int rows, const int32_t* steps, int first,
+                    int cells, float* history, const float* gamma, const RopeScaling& scaling, void* stream) {
+    const auto cs = static_cast<cudaStream_t>(stream);
+    const auto args = scaling.kernel_args(ROT);
+    const auto rt = rope_table_for(scaling);
+    const float theta = powf((float)scaling.freq_base, -2.0f / ROT);
+    store_draft_keys<<<rows,D,0,cs>>>(raw, steps, first, cells, history);
+    if (rt.cos)
+        pool_draft_keys<true><<<rows,D,0,cs>>>(steps,first,cells,history,gamma,qsa_rms_eps(),theta,args,mrope_table(),rt);
+    else
+        pool_draft_keys<false><<<rows,D,0,cs>>>(steps,first,cells,history,gamma,qsa_rms_eps(),theta,args,mrope_table(),rt);
+}
+
+void mtp_qsa_select(const float* history, const float* query, const int32_t* step, int window,
+                    int max_groups, int cap, const QsaShapes& s, float* scores, int32_t* local_step,
+                    int32_t* attn_step, int32_t* ids, void* stream) {
+    const auto cs = static_cast<cudaStream_t>(stream);
+    draft_selection_step<<<1,1,0,cs>>>(step, window, local_step);
+    const int grid = std::min(256, (max_groups + 3) / 4);
+    score_draft_groups<<<grid,128,0,cs>>>(history,query,step,local_step,scores);
+    qsa_block_topk(scores,local_step,1,max_groups,cap,s,ids,cs);
+    draft_absolute_ids<<<(cap+127)/128,128,0,cs>>>(step,local_step,ids,attn_step);
+}
 
 void native_qsa_indexer_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
 bool native_qsa_indexer_enabled() { return enabled.load(std::memory_order_relaxed); }

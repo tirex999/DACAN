@@ -49,4 +49,12 @@ void native_qsa_indexer_append_steps(const float* raw, const int32_t* relative_p
                                      const QsaIndexerBuffers& buffers, const QsaShapes& shapes,
                                      int64_t max_cells, const RopeScaling& scaling, void* stream);
 
+// Qwen4 draft index: three raw keys and one completed key per group, all in
+// logical cell order. Snapshotting a prefix is a byte copy, including partial groups.
+void mtp_qsa_append(const float* raw, int rows, const int32_t* steps, int first, int cells,
+                    float* history, const float* gamma, const RopeScaling& scaling, void* stream);
+void mtp_qsa_select(const float* history, const float* query, const int32_t* step, int window,
+                    int max_groups, int cap, const QsaShapes& s, float* scores, int32_t* local_step,
+                    int32_t* attn_step, int32_t* ids, void* stream);
+
 } // namespace dacan::kernels

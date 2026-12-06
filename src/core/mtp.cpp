@@ -17,6 +17,7 @@
 #include "dacan/kernels/native_moe.hpp"
 #include "dacan/kernels/native_mmvq.hpp"
 #include "dacan/kernels/native_qsa.hpp"
+#include "dacan/kernels/native_qsa_indexer.hpp"
 #include "dacan/kernels/native_rope.hpp"
 #include "dacan/kernels/native_router.hpp"
 #include "dacan/kernels/qsa.hpp"
@@ -302,6 +303,12 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         }
         std::vector<uint8_t> blob;
         if (!read_file(rt_dir + "/dense.bin", blob)) { err = "mtp: cannot read dense.bin"; return false; }
+        for (const auto& t : tensors_) {
+            if (t.off > blob.size() || t.bytes > blob.size() - t.off) {
+                err = "mtp: tensor exceeds dense.bin: " + t.name;
+                return false;
+            }
+        }
         const cudaError_t alloc = cudaMalloc((void**) &dense_, blob.size());
         if (alloc != cudaSuccess) {
             size_t free_bytes = 0, total_bytes = 0;
@@ -344,7 +351,28 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
                               "mlp.shared_expert.up_proj.weight", "mlp.shared_expert.down_proj.weight"};
     for (const char* n : required) if (!q8(n)) { err = std::string("mtp: ") + n + " is missing (q8_0)"; return false; }
 
-    // ---- the layer's own K/V (dense attention: no indexer state is read)
+    // A window no larger than the token budget is exactly dense. The 125B
+    // profile keeps its original dense draft path; Qwen4 has its own trained index.
+    const bool indexed = dacan::qwen::small && (window <= 0 || window > 2048);
+    if (indexed) {
+        const int64_t qrows = g.idx_q_heads * g.idx_key_dim;
+        const int64_t total_rows = qrows + g.idx_key_dim;
+        const uint64_t row_bytes = (uint64_t)(g.n_embd / 32) * 34;
+        bool valid_qk = false, valid_qnorm = false, valid_knorm = false;
+        for (const auto& t : tensors_) {
+            if (t.name == "self_attn.indexer.index_qk_proj.weight")
+                valid_qk = t.kind == "q8_0" && t.rows == total_rows && t.cols == g.n_embd && t.bytes == total_rows * row_bytes;
+            if (t.name == "self_attn.indexer.q_layernorm.weight")
+                valid_qnorm = t.kind == "f32" && t.rows == 1 && t.cols == g.idx_key_dim && t.bytes == g.idx_key_dim * sizeof(float);
+            if (t.name == "self_attn.indexer.k_layernorm.weight")
+                valid_knorm = t.kind == "f32" && t.rows == 1 && t.cols == g.idx_key_dim && t.bytes == g.idx_key_dim * sizeof(float);
+        }
+        if (!valid_qk || !valid_qnorm || !valid_knorm || g.idx_q_heads != 4 || g.idx_key_dim != 128) {
+            err = "mtp: Qwen4 draft requires its packed Q8_0 [Q;K] indexer and both index norms";
+            return false;
+        }
+        index_k_weight_ = (const uint8_t*)q8("self_attn.indexer.index_qk_proj.weight") + qrows * row_bytes;
+    }
     const dacan::kernels::QsaShapes s = shapes_of(g);
     const int64_t max_cells = ss.qsa_states[ss.qsa_primary()].max_cells;
     // KV streaming: the drafter only reads its last `window` cells, so with streaming on its K/V is a ring of the
@@ -357,28 +385,36 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     const bool kv_int8_was = qsa_kv_int8();
     qsa_set_kv_hybrid(false);
     if (kv_hybrid_was) qsa_set_kv_int8(true);   // the drafter under --kv k8v4: plain INT8
-    uint64_t sb = qsa_state_bytes(g, max_cells, false, ring);
-    if (cudaMalloc(&state_arena_, sb) != cudaSuccess) { err = "mtp: the K/V state does not fit"; return false; }
-    if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
-        if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
-        std::fprintf(stderr, "dacan mtp: no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM\n");
-        cudaGetLastError();
-        cudaFree(state_arena_);
-        st_ = QsaState{};
-        ring = -1;   // fully resident
-        sb = qsa_state_bytes(g, max_cells, false, ring);
+    uint64_t sb = 0;
+    const bool state_ok = [&]() {
+        sb = qsa_state_bytes(g, max_cells, false, ring, indexed);
         if (cudaMalloc(&state_arena_, sb) != cudaSuccess) { err = "mtp: the K/V state does not fit"; return false; }
-        if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) { err = "mtp: state init failed"; return false; }
-    }
+        if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring, indexed) == 0) {
+            if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
+            std::fprintf(stderr, "dacan mtp: no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM\n");
+            cudaGetLastError();
+            cudaFree(state_arena_);
+            st_ = QsaState{};
+            ring = -1;   // fully resident
+            sb = qsa_state_bytes(g, max_cells, false, ring, indexed);
+            if (cudaMalloc(&state_arena_, sb) != cudaSuccess) { err = "mtp: the K/V state does not fit"; return false; }
+            if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring, indexed) == 0) { err = "mtp: state init failed"; return false; }
+        }
+        return true;
+    }();
     qsa_set_kv_int8(kv_int8_was);
     qsa_set_kv_hybrid(kv_hybrid_was);
+    if (!state_ok) return false;
     qsa_state_zero(st_, g, nullptr);
     cudaDeviceSynchronize();
     vram_ += sb;
 
     // ---- buffers
     window_ = (window > 0 && window < max_cells) ? window : 0;
-    cap_ = (((window_ > 0 ? window_ : max_cells) + 63) / 64) * 64;
+    const int64_t extent = window_ > 0 ? window_ : max_cells;
+    index_groups_ = (int)(extent / s.idx_block + 2);
+    const int64_t width = indexed ? s.idx_top_k + s.idx_block - 1 : extent;
+    cap_ = (width + 63) / 64 * 64;
     attn_scratch_floats_ = (int64_t) dacan::kernels::qsa_decode_attn_scratch_floats(cap_, s);
     const uint64_t T = (uint64_t) max_t, N = (uint64_t) g.n_embd, HC = (uint64_t) g.hc, K = (uint64_t) ss.k;
     const uint64_t NH = (uint64_t) g.n_head, HD = (uint64_t) g.head_dim, NKV = (uint64_t) g.n_head_kv;
@@ -395,6 +431,13 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     auto carve = [&](Bump& b) {
         tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(R2 * 4); pos_ = b.take<int32_t>(R2 * NH); row_ = b.take<int32_t>(4);
         ident_ = b.take<int32_t>(T * (uint64_t) cap_);
+        if (indexed) {
+            index_raw_ = b.take<float>(T * g.idx_key_dim);
+            index_query_ = b.take<float>(g.idx_q_heads * g.idx_key_dim);
+            index_scores_ = b.take<float>(index_groups_);
+            index_step_ = b.take<int32_t>(dacan::kernels::kStepCount);
+            attention_step_ = b.take<int32_t>(dacan::kernels::kStepCount);
+        }
         Rin_ = b.take<float>(T * HC * N); R_ = b.take<float>(T * HC * N);
         emb_ = b.take<float>(T * N); en_ = b.take<float>(T * N); e2_ = b.take<float>(T * N);
         hn_ = b.take<float>(T * HC * N); h2_ = b.take<float>(T * HC * N);
@@ -751,6 +794,11 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
         }
         // ---- attention: K/V into the layer's own cache
         native_quantize_q8_1(mixed_, xq_, (int) N, T, cs);
+        if (st_.draft_index_by_cell) {
+            native_mmvq(GGML_Q8_0, index_k_weight_, xq_, index_raw_, (int)N, (int)g.idx_key_dim, T, cs);
+            mtp_qsa_append(index_raw_, T, step, 0, (int)st_.max_cells, st_.idx_pooled,
+                           f32("self_attn.indexer.k_layernorm.weight"), mtp_rope(), cs);
+        }
         native_mmvq(wt_k_proj, wp_k_proj, xq_, kcur_, (int) N, (int) (NKV * HD), T, cs);
         native_mmvq(wt_v_proj, wp_v_proj, xq_, vcur_, (int) N, (int) (NKV * HD), T, cs);
         // #783 PR-d (stuchapin909): the T tokens' K norm, K/V rotation and K/V append each run once over all T rows
@@ -803,6 +851,8 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
     return true;
 }
 
+const dacan::kernels::RopeScaling& MtpDrafter::draft_rope() const { return mtp_rope(); }
+
 void MtpDrafter::norm_rope(float* data, const float* gamma, int rows, int cols, const int32_t* p, cudaStream_t cs) {
     using namespace dacan::kernels;
     const QsaShapes s = shapes_of(*g_);
@@ -827,7 +877,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
     const void* wp_o_proj = wq("self_attn.o_proj.weight", wt_o_proj);
     const bool fuse_nr = native_rope_enabled() && native_norm_rope_usable((int) HD, (int) s.n_rot);   // #783 PR-f
     try {
-        // ---- dense attention over every cell
+        // ---- attention over the drafter's own cache
         native_mmvq(wt_q_proj, wp_q_proj, xq_, qfull_, (int) N, (int) (NH * 2 * HD), T, cs);
         // all T tokens' q rows at once (the rows of token t sit at pos[t * NH ..], so row r reads pos[r])
         if (fuse_nr) {
@@ -843,8 +893,20 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         }
         if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);
         const QsaAttnPools pools = qsa_attn_pools(st_);
-        if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
-        qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
+        const int32_t* attention_step = step;
+        if (st_.draft_index_by_cell) {
+            native_mmvq(GGML_Q8_0, q8("self_attn.indexer.index_qk_proj.weight"), xq_, index_query_,
+                        (int)N, (int)(g.idx_q_heads * g.idx_key_dim), 1, cs);
+            norm_rope(index_query_, f32("self_attn.indexer.q_layernorm.weight"), (int)g.idx_q_heads,
+                      (int)g.idx_key_dim, pos, cs);
+            mtp_qsa_select(st_.idx_pooled, index_query_, step, (int)window_, index_groups_, (int)cap_,
+                           s, index_scores_, index_step_, attention_step_, ident_, cs);
+            attention_step = attention_step_;
+            qsa_kv_resolve(st_, g, ident_, attention_step, 1, cap_, cs);
+        } else if (window_ > 0) {
+            window_ids(const_cast<int32_t*>(step), T, (int)window_, ident_, cap_, cs);
+        }
+        qsa_decode_attn_batch(qcur_, pools, ident_, attention_step, cap_, s, attn_scratch_, attn_, T, cs);
         if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
         native_qsa_gate_apply(attn_, qfull_, attn32_, (int) (T * NH), (int) HD, cs);
         native_quantize_q8_1(attn32_, xq_, (int) (NH * HD), T, cs);
@@ -1173,7 +1235,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
     const Clock::time_point t0 = Clock::now();
     const int64_t HCN = g_->hc * g_->n_embd;
     // cells the window can never reach again need no K/V
-    const int64_t first_needed = (window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0;
+    const int64_t first_needed = this->first_needed();
     // E-4: every group's token / step / position records uploaded at once; each group is then device copies and a
     // graph on the one stream, with a single sync at the end (a group of <= max_t rows used to be staged in mapped
     // memory and synced before the next: ~5,500 host round trips on a 32K prompt).  The same work in the same

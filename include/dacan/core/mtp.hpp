@@ -13,15 +13,15 @@
 // Runtime choices, each a trade of exactness for simplicity that only affects DRAFT quality, never the output
 // (the verify window decides every emitted token):
 //   * the large projections run as Q8_0 through the multi-column MMVQ (`tools/mtp_rt.py` quantizes them);
-//   * the attention is DENSE over every cell the layer has seen - identical to the model's sparse selection
-//     below 2,051 cells - so speculative cells (draft steps, rejected window rows) never touch indexer state and
-//     are simply overwritten when their positions are processed again;
+//   * Qwen4 uses its trained QSA index; the legacy Flash profile retains its dense draft window;
+//     speculative keys are addressed by absolute cell and rewritten on rejection;
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
 #include "dacan/core/layer.hpp"
 #include "dacan/core/session.hpp"
 #include "dacan/kernels/sampler.hpp"
+#include "dacan/kernels/rope_scaling.hpp"
 
 #include <cuda_runtime.h>
 
@@ -151,8 +151,10 @@ public:
     const float* tensor_f32(const char* name) const { return f32(name); }
     const uint16_t* tensor_bf16(const char* name) const { return bf16(name); }
     const void* tensor_q8(const char* name) const { return q8(name); }
+    const void* index_k_weight() const { return index_k_weight_; }
+    const dacan::kernels::RopeScaling& draft_rope() const;
     QsaState& kv_state_rw() { return st_; }
-    int64_t first_needed() const { return (window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0; }
+    int64_t first_needed() const { return (!st_.draft_index_by_cell && window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0; }
     int device() const { return device_; }
     bool idle(std::string& err) {
         if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
@@ -242,6 +244,10 @@ private:
     bool owns_draft_head_ = true;
     void* state_arena_ = nullptr;
     QsaState st_;
+    const void* index_k_weight_ = nullptr;  // K slice of the packed [W_query; W_key] Q8_0 projection
+    float *index_raw_ = nullptr, *index_query_ = nullptr, *index_scores_ = nullptr;
+    int32_t *index_step_ = nullptr, *attention_step_ = nullptr;
+    int index_groups_ = 0;
     void* arena_ = nullptr;
 
     // mapped staging: tokens, step records (2*max_t rows), positions per head (2*max_t rows), the selected row,

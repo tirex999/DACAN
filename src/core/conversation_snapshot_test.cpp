@@ -46,11 +46,13 @@ struct Fixture {
             cuda_check(cudaMalloc(&raw, n)); device.push_back(raw); p = static_cast<T*>(raw);
         }
     }
-    Fixture(int fmt, int mode) {
+    Fixture(int fmt, int mode, bool indexed_draft = false) {
         auto& st = state;
         st.kv_mode = mode; st.kv_int8 = fmt==kKvInt8; st.kv_q4 = fmt==kKvQ4; st.kv_hybrid = fmt==3;
         st.n_pages = 24; st.n_slots = mode ? 4 : st.n_pages;
-        st.max_cells = st.n_pages * 4; st.idx_pooled_rows = mode==2 ? 2 : st.max_cells/4+2;
+        st.max_cells = st.n_pages * 4;
+        st.draft_index_by_cell = indexed_draft;
+        st.idx_pooled_rows = indexed_draft ? st.max_cells : (mode==2 ? 2 : st.max_cells/4+2);
         const size_t per = fmt==kKvQ4 ? kv_q4_bytes_per_head((int)g.head_dim) : g.head_dim*((st.kv_int8 || st.kv_hybrid) ? 1:2);
         const size_t rows = st.max_cells*g.n_head_kv, slot_rows = st.n_slots*4*g.n_head_kv;
         sizes = {rows*per, rows*per, fmt==kKvInt8 ? rows*(g.head_dim/64)*2:0,
@@ -98,7 +100,7 @@ struct Fixture {
     }
     void fill_after(uint8_t salt, int64_t first_dirty) {
         for (size_t i=0;i<sources.size();++i) {
-            const size_t offset = i == 4 ? size_t(first_dirty/4)*g.idx_key_dim*4
+            const size_t offset = i == 4 ? size_t(state.draft_index_by_cell ? first_dirty : first_dirty/4)*g.idx_key_dim*4
                                          : (sizes[i]/size_t(state.max_cells))*size_t((first_dirty/4)*4);
             if (sizes[i] > offset)
                 cuda_check(cudaMemset(static_cast<uint8_t*>(sources[i])+offset, salt, sizes[i]-offset));
@@ -111,7 +113,7 @@ bool equal(const ConversationKv& a,const ConversationKv& b) {
 }
 
 void full_session(int fmt, int mode, int experts) {
-    Fixture main(fmt,mode), draft(fmt==3?kKvInt8:fmt,2);
+    Fixture main(fmt,mode), draft(fmt==3?kKvInt8:fmt,2,dacan::qwen::small);
     auto& g=main.g;
     g.n_layers=4; g.n_expert=experts;
     g.ssm_state_size=2; g.ssm_v_heads=2; g.ssm_conv_channels=8;
@@ -271,7 +273,24 @@ void full_session(int fmt, int mode, int experts) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--draft-layout") {
+        ModelGeometry g;
+        QsaState st;
+        st.max_cells = 1048576;
+        for (int n : {0, 1, 3, 4, 5, 65, 8192, 8193, 1048576}) {
+            std::string err;
+            std::array<uint64_t,5> sizes{};
+            for (bool indexed : {false,true}) {
+                st.draft_index_by_cell = indexed;
+                check(conversation_kv_part_sizes(st,g,n,false,sizes,err), "draft layout");
+                const uint64_t expected = indexed ? (uint64_t)n * g.idx_key_dim * sizeof(float) : 0;
+                check(sizes[4] == expected, "draft snapshot must retain every accepted index row, not rejected rows");
+            }
+        }
+        std::puts("dense and indexed draft snapshot layout OK");
+        return 0;
+    }
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
     for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {

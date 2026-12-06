@@ -1209,7 +1209,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     dacan::kernels::QsaShapes s = dacan::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
-    m.cap = dacan::kernels::qsa_selection_width(dacan::kernels::kTopkMaxCells, s);
+    m.cap = dacan::kernels::qsa_selection_capacity(dacan::kernels::kTopkMaxCells, s);
     m.max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
@@ -1336,7 +1336,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
     core::QsaState& st = mtp.kv_state_rw();
     if (off) return decline("DACAN_MTP_BATCH=0");
     if (n <= 0 || m.g == nullptr || m.region == nullptr) return decline("no prompt scratch region on this path");
-    if (st.kv_mode != 0 && !(st.kv_mode == 2 && ring_ok))
+    if (st.kv_mode != 0 && !(st.kv_mode == 2 && ring_ok) && !(st.kv_mode == 1 && st.draft_index_by_cell))
         return decline(st.kv_mode == 2 ? "the drafter's K/V is a ring and DACAN_MTP_BATCH_RING=0" : "the drafter's K/V mode is not paged/ring");
     if (st.kv_hybrid) return decline("the drafter's K/V is hybrid (kv_hybrid)");
     if (mtp.device() != m.device) return decline("the drafter is on another device than this prefill path");
@@ -1467,10 +1467,16 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         m.gemm.bf16(lo16, w_up, gated, nb, HCN, LR);
         gr_mix_r(Rm, grs, w_hn, gated, mixed, nullptr, nb, m.cs, mixed_h);
         // K and V into the drafter's cache, as the prompt path's QSA layers append theirs
+        if (st.draft_index_by_cell) {
+            // Kc is free until the ordinary K projection below; this pass needs no indexer queries.
+            proj(mixed, mixed_h, mtp.index_k_weight(), Kc, nb, g.idx_key_dim, Nn, 0);
+            dacan::kernels::mtp_qsa_append(Kc, (int)nb, nullptr, (int)c0, (int)st.max_cells, st.idx_pooled,
+                mtp.tensor_f32("self_attn.indexer.k_layernorm.weight"), mtp.draft_rope(), m.cs);
+        }
         proj(mixed, mixed_h, w_k, Kc, nb, KV, Nn, 0);
         proj(mixed, mixed_h, w_v, Vc, nb, KV, Nn, 0);
         rms_rows(Kc, w_kn, nb * g.n_head_kv, g.head_dim, g.head_dim, EPS, m.cs);
-        rope(Kc, nb, g.n_head_kv, g.head_dim, KV, c0, dacan::kernels::rope_scaling(), m.cs);
+        rope(Kc, nb, g.n_head_kv, g.head_dim, KV, c0, mtp.draft_rope(), m.cs);
         if (st.kv_rot) {   // rotated as the drafter's own decode stores them (mtp.cpp)
             dacan::kernels::fwht256_inplace_cuda(Kc, nb * g.n_head_kv, m.cs);
             dacan::kernels::fwht256_inplace_cuda(Vc, nb * g.n_head_kv, m.cs);
@@ -1844,7 +1850,7 @@ uint64_t Prefill::bytes_needed_impl(const core::ModelGeometry& g, const core::Se
     dacan::kernels::QsaShapes s = dacan::kernels::qsa_real_shapes();
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
-    const int64_t cap = dacan::kernels::qsa_selection_width(dacan::kernels::kTopkMaxCells, s);
+    const int64_t cap = dacan::kernels::qsa_selection_capacity(dacan::kernels::kTopkMaxCells, s);
     const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T), qsa_set_bytes(T, cap, max_blocks, 256, 32, s),
                                        moe_set_bytes(T, g.n_expert, fused_layout(T, src))}), ok);

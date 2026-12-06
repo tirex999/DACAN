@@ -626,7 +626,7 @@ struct Options {
     std::string window_hashes;
     /// Plan v0.3 P6: the MTP draft layer's runtime directory (tools/mtp_rt.py); drafts come from it.
     std::string mtp;
-    int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
+    int64_t mtp_window = dacan::qwen::small ? 0 : 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
     /// Plan v0.3 P6: the share (0..1) of each layer's distinct missed experts the GPU reads over PCIe from the
     /// pinned arena while the CPU computes the rest (verify windows).
     double pcie_frac = -1.0;   ///< < 0: the model's default (0.2 direct for the Q2_0 pack, 0.55 DMA for native packs)
@@ -8319,6 +8319,9 @@ int main(int argc, char** argv) {
                     {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                     {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
                     {"no_fast_select", o.no_fast_select}, {"vision", o.vision}};
+                // The Qwen4 QSA fix changes cached target state even when no drafter is loaded.
+                // Keep 125B caches compatible and reject old 35B state before copying any pages.
+                if (dacan::qwen::small) c.switches.emplace_back("qwen4_complete_group_qsa_v1", 1);
                 config_fp = dacan::core::session_config_fingerprint(c);
             }
             id.model = *model_fp;
@@ -12778,11 +12781,14 @@ int main(int argc, char** argv) {
             if (o.lookup_chain > 0)
                 std::fprintf(stderr, "dacan serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
                              (long long) chain_windows, (long long) dec_windows, (long long) chain_ok, (long long) chain_drafts);
-            if (std::getenv("DACAN_SPEC_DEPTH") != nullptr)
-                std::fprintf(stderr, "dacan serve: spec depth: accepted/tested %lld/%lld %lld/%lld %lld/%lld %lld/%lld %lld/%lld\n",
-                             (long long) dp_ok[0], (long long) dp_tested[0], (long long) dp_ok[1], (long long) dp_tested[1],
-                             (long long) dp_ok[2], (long long) dp_tested[2], (long long) dp_ok[3], (long long) dp_tested[3],
-                             (long long) dp_ok[4], (long long) dp_tested[4]);
+            if (std::getenv("DACAN_SPEC_DEPTH") != nullptr || (dacan::qwen::small && dp_tested[0] > 0)) {
+                std::string counts;
+                for (int d = 0; d < 7; ++d) {
+                    if (d >= 5 && dp_tested[d] == 0) break;
+                    counts += " " + std::to_string(dp_ok[d]) + "/" + std::to_string(dp_tested[d]);
+                }
+                std::fprintf(stderr, "dacan serve: spec depth: accepted/tested%s\n", counts.c_str());
+            }
             if (dacan::core::MtpDrafter::top2_env())
                 std::fprintf(stderr, "dacan serve: mtp top2: rejected/runner-up by depth %lld/%lld %lld/%lld %lld/%lld %lld/%lld "
                                      "of %lld windows\n", (long long) t2_rej[0], (long long) t2_hit[0], (long long) t2_rej[1],

@@ -1,6 +1,6 @@
 # DACAN (Дацан)
 
-[Native Qwen4-35B-A3B: SM75 build, weights and measured single-stream performance](docs/QWEN4-35B.md)
+**Qwen4-35B-A3B on 2× RTX 2080 Ti (22 GiB each), 8K input / 128 output:** 71.4 decode tok/s without MTP; 45.3 with the previous six-wide MTP (47/405 accepted). The QSA correction in this branch has no new GPU throughput result yet. [Weights, SM75 build, measurements and index tests](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 

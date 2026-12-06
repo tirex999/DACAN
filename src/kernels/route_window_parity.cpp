@@ -6,6 +6,7 @@
 // shaped like the router (2560 -> 256, top-10) and like the shared-expert gate (2560 -> 1).
 #include "dacan/kernels/bf16_gemv.hpp"
 #include "dacan/kernels/router_top10.hpp"
+#include "dacan/qwen_profile.hpp"
 
 #include <cuda_runtime.h>
 
@@ -23,12 +24,12 @@ uint16_t bf16(float f) { uint32_t i; std::memcpy(&i, &f, 4); return (uint16_t) (
 }  // namespace
 
 int main() {
-    const int N = 2560, E = 256, K = 10;
+    const int N = dacan::qwen::hidden, E = 256, K = dacan::qwen::selected;
     int bad = 0;
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     for (int n_out : {E, 1}) {
-        for (int T : {2, 3, 4, 6}) {
+        for (int T : {2, 3, 4, 5, 6, 7, 8}) {
             std::vector<uint16_t> w((size_t) n_out * N);
             std::vector<float> x((size_t) T * N);
             for (auto& v : w) v = bf16(nd(rng) * 0.05f);
