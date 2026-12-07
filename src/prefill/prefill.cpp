@@ -827,7 +827,7 @@ struct Prefill::Impl {
 #endif
 #ifdef DACAN_SM75_NVFP4_PREFILL
     bool sm75_nvfp4 = false;
-    std::atomic<bool> sm75_nvfp4_reported{false};
+    std::atomic<unsigned> sm75_nvfp4_reported{0};
 #endif
     float* hand[2] = {};
     // C-4: the chunk's token ids on the device, for one batched embedding gather
@@ -3909,11 +3909,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     const float* sc = (const float*) (blob_dev + f.scale_off);
 #ifdef DACAN_SM75_NVFP4_PREFILL
                                     if (fused_nvfp4) {
-                                        dacan::kernels::nvfp4_expert_f16(blob_dev, blob_dev + f.up_off, blob_dev + f.down_off,
-                                            f.n_ff, f.n_embd, m.dq_gu[q], m.dq_d[q], sc, m.cs);
-                                        if (!m.sm75_nvfp4_reported.load(std::memory_order_relaxed) &&
-                                            !m.sm75_nvfp4_reported.exchange(true, std::memory_order_relaxed)) {
-                                            std::fprintf(stderr, "dacan: fused NVFP4 expert prefill active on GPU %d\n", m.device);
+                                        const bool fused = dacan::kernels::nvfp4_expert_f16(
+                                            blob_dev, blob_dev + f.up_off, blob_dev + f.down_off, f.n_ff, f.n_embd,
+                                            m.dq_gu[q], m.dq_d[q], sc, m.cs);
+                                        const unsigned flag = fused ? 1u : 2u;
+                                        if (!(m.sm75_nvfp4_reported.load(std::memory_order_relaxed) & flag) &&
+                                            !(m.sm75_nvfp4_reported.fetch_or(flag, std::memory_order_relaxed) & flag)) {
+                                            std::fprintf(stderr, "dacan: %s NVFP4 expert prefill active on GPU %d (%lld columns)\n",
+                                                         fused ? "fused" : "generic", m.device, (long long) f.n_embd);
                                         }
                                     } else
 #endif

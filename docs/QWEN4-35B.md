@@ -13,6 +13,65 @@ The target is 40 layers, 2,048 hidden units, 256 experts, top 8, routed width 51
 
 Use both target GGUF shards from the same Swift build, the matching native pack and STRP expert profile, and the tokenizer and chat template extracted from the first shard. Do not mix the 125B expert profile, draft head or vision adapter into this profile. For the scope of this measurement, the two target shards total **43,274,275,328 bytes** (40.30 GiB): routed experts NVFP4, PLE and dense projections predominantly Q8_0. The independent model-specific Qwen4 tokenizer matched 1,396/1,396 source IDs in the archived fixture; the native server renders the template’s generation span directly.
 
+### SM75: Qwen4 expert unpack and actual parallelism (7 December)
+
+The 0.49 TP40/MTP4 baseline reported fused NVFP4 prefill on both GPUs, but the
+unpacker itself accepted only 2,560 columns and assumed 10 groups of 256 per row.
+Qwen4-35B has **2,048 columns**, so it always used a gate/up launch and a separate
+down launch. The old 2,048-column parity case could not catch this: it compared
+the generic path with itself.
+
+The candidate specializes eight groups per row for Qwen4, retains ten for
+2,560 columns, and keeps the generic implementation for other widths or
+unsuitable alignment. The log now reflects the implementation actually
+selected. A fused launch unpacks three matrices; it does **not** fuse the
+multiplications or remove the FP16 scratch.
+
+| Physical GPU | Generic unpack, µs | Fused unpack, µs |
+| --- | ---: | ---: |
+| RTX 2080 Ti at 4B:00.0 | 47.81 | 32.74 |
+| RTX 2080 Ti at 98:00.0 | 54.97 | 28.08 |
+
+Each entry is the median of eight alternating-order measurements on the same
+resident synthetic expert (512 × 2,048 per matrix), 16 repetitions per
+measurement. The CUDA test also requires the expected dispatch and bit-identical
+output on both physical cards: 3,145,728 FP16 values for the Qwen4 shape. A separate
+host layout check used real checkpoint weights (layer 0, expert 13). There is **no
+end-to-end prefill or decode speed claim** for this change. See the [measurements
+and build hashes](../bench/results/2026-12-07-qwen4-sm75-unpack/measurements.json).
+
+To reproduce with the SM75 build, run
+`sm75_nvfp4_unpack_parity 0 --time-unpack` and
+`sm75_nvfp4_unpack_parity 1 --time-unpack` with `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+Omit `--time-unpack` for the dispatch and numerical checks only.
+
+**Precision.** Quantized expert weights become FP16 for the two prefill GEMMs,
+which have FP16 operands and FP32 accumulation/output. The gate/up result is
+written in FP32, SwiGLU produces FP16 for down, and the per-route down outputs
+are combined in FP32. That is not FP32 SGEMM on fully expanded FP32 weights.
+For one active expert the weight scratch is 6 MiB. At 2,048 tokens with eight
+routes, the logical gate/up and down result arrays contain respectively 64
+and 128 MiB of FP32 data per layer on this path. These are layout sizes, not
+measured DRAM transfers. Fusing the gate/up epilogue or reducing outputs in
+route order can avoid traffic without sacrificing the FP32 accumulation.
+
+**The two cards do not divide the whole model 50/50 in time.** Normal prefill
+pipelines *different chunks* through the 20+20 layer stages. The real T4 decode
+TP path divides each routed FFN's 512 intermediate channels and 2,048 down
+output rows in half. Rank-local device counters recorded 2,520 layer-windows
+on each rank across the matched suite. That path does not cover T1–T3, attention,
+the model head or MTP. In one passive 19-second production decode sample, the
+two physical cards showed 83.4% and 70.0% NVML utilization; neither utilization
+nor equal counter totals establishes equal end-to-end execution time.
+
+For a **prefill TP** prototype the useful test is the same token chunk on
+both ranks, not results from different pipeline stages. Send input activations
+once per token, exchange intermediate channel halves, and reduce the top-eight
+routed outputs in the original order before returning the helper's half.
+For 2,048 tokens this would return 8 MiB instead of 64 MiB from the helper
+(excludes the other transfers). Compare against the existing chunk pipeline
+on identical cold 8K/32K inputs; this schedule is **not** enabled by this fix.
+
 ### Earlier runs: two 22 GiB RTX 2080 Ti, one text request
 
 Measured on 6 December 2026 on CT200, with VM108 running. CUDA devices are connected by one active NVLink. DACAN splits layers 0–19 and 20–39 between the GPUs; this is **layer parallelism, not TP2**. The context limit is 1,048,576 (native RoPE). That is not a successful million-token benchmark. KV is int8, 20,480 resident KV tokens, with RAM parking **90 GiB / 64 entries / 48 h**, preserving a 20 GiB reserve.

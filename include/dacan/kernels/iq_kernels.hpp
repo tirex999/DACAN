@@ -59,7 +59,8 @@ void iq_dequant_gu_f16(int ggml_type, const void* gate, const void* up, int64_t 
 /// {s_gate, s_up} (the gate/up form) or to s_down (the flat form) - a scaled blob's tail; nullptr = 1.
 #ifdef DACAN_SM75_NVFP4_PREFILL
 /// Decode scaled NVFP4 gate, up and down into the existing FP16 expert scratch buffers.
-void nvfp4_expert_f16(const void* gate, const void* up, const void* down, int64_t n_ff, int64_t n_embd,
+// Both paths populate gu and d; true means the fused kernel was actually launched.
+bool nvfp4_expert_f16(const void* gate, const void* up, const void* down, int64_t n_ff, int64_t n_embd,
                       uint16_t* gu, uint16_t* d, const float* scales, void* stream);
 #endif
 void iq_dequant_gu_f16_scaled(int ggml_type, const void* gate, const void* up, int64_t n_ff, int64_t n_embd,
