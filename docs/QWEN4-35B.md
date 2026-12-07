@@ -43,7 +43,8 @@ measurements and build hashes](../bench/results/2026-12-07-qwen4-sm75-unpack/mea
 the stock and candidate native executables loaded the same local Qwen4 weights. Tests used
 one client, 34 CPU threads, 20+20 layer stages, TP40/MTP4, confidence floor 0.7,
 2,048-token prefill chunks and 131,072 resident KV positions in a 1,048,576-token
-logical context. VM108 was already off. Each process was warmed first; every measured
+logical context. VM108 started at 16:51 before the 17:00 test window and was running
+throughout all arms; its CPU utilization was not measured. Each process was warmed first; every measured
 request then read its entire prompt with **zero reused tokens**. These are native phase
 timings, not HTTP end-to-end latencies or cold weight-load times.
 
