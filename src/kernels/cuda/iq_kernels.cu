@@ -1616,7 +1616,8 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
 
 // ---------------------------------------------------------------- q8_1 (quantize.cu)
 // value i of a q8_1 row set (the warp holds block i / 32, lane = i % 32)
-__device__ __forceinline__ void q8_1_store(const float xi, block_q8_1* __restrict__ y, const long long i) {
+template<bool MIRROR = false>
+__device__ __forceinline__ void q8_1_store(const float xi, block_q8_1* __restrict__ y, const long long i, block_q8_1* peer = nullptr) {
     float amax = fabsf(xi), sum = xi;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
@@ -1627,7 +1628,12 @@ __device__ __forceinline__ void q8_1_store(const float xi, block_q8_1* __restric
     const int8_t q = q8_1_quant(xi, d, amax);
     const long long ib = i / 32, iqs = i % 32;
     y[ib].qs[iqs] = q;
-    if (iqs == 0) y[ib].ds = q8_1_ds(d, sum);
+    if constexpr (MIRROR) peer[ib].qs[iqs] = q;
+    if (iqs == 0) {
+        const auto ds = q8_1_ds(d, sum);
+        y[ib].ds = ds;
+        if constexpr (MIRROR) peer[ib].ds = ds;
+    }
 }
 
 __global__ void quantize_q8_1_kernel(const float* __restrict__ x, block_q8_1* __restrict__ y, long long n) {
@@ -1667,11 +1673,12 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* _
 #if defined(DACAN_QWEN4_35B) && !defined(__HIPCC__)
 // A block owns one 256-element stripe of a grouped expert. Keep scale products
 // rounded as in the two original kernels before quantizing each 32-value warp.
+template<bool MIRROR = false>
 __global__ void nvfp4_scaled_swiglu_q8_kernel(const unsigned long long* __restrict__ grp_ptr,
                                               const int32_t* __restrict__ starts,
                                               const int32_t* __restrict__ count,
                                               NativeExpertLayout layout, const float* __restrict__ gate,
-                                              const float* __restrict__ up, block_q8_1* __restrict__ dst) {
+                                              const float* __restrict__ up, block_q8_1* __restrict__ dst, block_q8_1* peer = nullptr, int rank = 0) {
     const int column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= layout.n_ff) return;
     const int groups = *count;
@@ -1681,7 +1688,13 @@ __global__ void nvfp4_scaled_swiglu_q8_kernel(const unsigned long long* __restri
         for (int e = starts[g]; e < starts[g + 1]; ++e) {
             const long long i = static_cast<long long>(e) * layout.n_ff + column;
             const float a = __fmul_rn(gate[i], sg), b = __fmul_rn(up[i], su);
-            q8_1_store(__fmul_rn(a / (1.0f + __expf(-a)), b), dst, i);
+            const float activation = __fmul_rn(a / (1.0f + __expf(-a)), b);
+            if constexpr (MIRROR) {
+                const long long full_column = (2LL*e + rank)*layout.n_ff + column;
+                q8_1_store<true>(activation, dst, full_column, peer);
+            } else {
+                q8_1_store(activation, dst, i);
+            }
         }
     }
 }
@@ -2878,13 +2891,18 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
 // between these phases so every down row keeps its original 512-column dot order.
 void qwen4_tp_gu_q8(const NativeExpertLayout& l, const unsigned long long* groups,
                     const int32_t* starts, const int32_t* ng, const int32_t* tok, const void* input_q,
-                    float* scratch, void* hidden_q, void* stream) {
+                    float* scratch, void* hidden_q, void* mirror_q, int rank, void* stream) {
     auto s = static_cast<cudaStream_t>(stream);
     float* up = scratch + 32 * l.n_ff;
     launch_gu<40>(dim3(unsigned(2*l.n_ff/GU_ROWS),32), s, groups, starts, ng, tok,
                   static_cast<const block_q8_1*>(input_q), l, scratch, up);
-    nvfp4_scaled_swiglu_q8_kernel<<<dim3(unsigned(l.n_ff/256),32),256,0,s>>>(
-        groups, starts, ng, l, scratch, up, static_cast<block_q8_1*>(hidden_q));
+    const dim3 grid(unsigned(l.n_ff/256),32);
+    if (mirror_q) {
+        nvfp4_scaled_swiglu_q8_kernel<true><<<grid,256,0,s>>>(groups, starts, ng, l, scratch, up,
+                       static_cast<block_q8_1*>(hidden_q),static_cast<block_q8_1*>(mirror_q),rank);
+    } else {
+        nvfp4_scaled_swiglu_q8_kernel<false><<<grid,256,0,s>>>(groups, starts, ng, l, scratch, up, static_cast<block_q8_1*>(hidden_q));
+    }
     check("TP gate/up and activated Q8");
 }
 void qwen4_tp_down_half(const NativeExpertLayout& l, const unsigned long long* groups,

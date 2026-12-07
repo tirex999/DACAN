@@ -737,9 +737,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
     if (const char* tp = std::getenv("DACAN_QWEN4_TP_MOE"); tp && max_t >= 4 &&
-        (std::strcmp(tp,"1")==0 || std::strcmp(tp,"rows")==0 || std::strcmp(tp,"rows-reduced")==0)) {
-        const bool reduced = std::strcmp(tp,"rows-reduced")==0;
-        const bool rows = reduced || std::strcmp(tp,"rows")==0;
+        (std::strcmp(tp,"1")==0 || std::strcmp(tp,"rows")==0 || std::strcmp(tp,"push")==0)) {
+        const bool mirror_hidden = std::strcmp(tp,"push")==0;
         const char* layers_env = std::getenv("DACAN_QWEN4_TP_LAYERS");
         int count = 1;
         if (layers_env) {
@@ -755,7 +754,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         tp_layers_.assign(size_t(g.n_layers),nullptr);
         for (int l=int(lb_); l<le_ && count>0; ++l) {
             const auto* slots = hits.h_res + l*g.n_expert;
-            if (((!rows || reduced) && !all_resident_) || std::any_of(slots,slots+g.n_expert,[](int s){ return s<0; }))
+            if (std::any_of(slots,slots+g.n_expert,[](int s){ return s<0; }))
                 continue;
             const auto& f = layout.fmt.at(size_t(l));
             if (f.n_ff!=512 || f.gu_type!=40 || f.d_type!=40 || !f.scaled ||
@@ -764,7 +763,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             }
             try {
                 tp_layers_[l]=dacan::kernels::make_qwen4_tp_moe(device_,l,hits.cache_base,slots,
-                                           hits.slot_off,hits.blob,hits.n_slots,rows,reduced);
+                                           hits.slot_off,hits.blob,hits.n_slots,mirror_hidden);
             } catch (const std::exception& e) { err=std::string("TP2 setup: ")+e.what(); return false; }
             --count;
         }
@@ -1578,10 +1577,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         };
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
         auto* tp_layer = !tp_layers_.empty() ? tp_layers_[l] : nullptr;
-        const bool output_rows = tp_layer && dacan::kernels::qwen4_tp_output_sharded(tp_layer);
-        const bool reduced_rows = tp_layer && dacan::kernels::qwen4_tp_reduces_rows(tp_layer);
-        const bool tp_window = tp_layer && n==4 && !batch_rec_ && !remote_opt_ &&
-                               (ar_on() || (output_rows && !reduced_rows));
+        const bool tp_window = tp_layer && n==4 && !batch_rec_ && !remote_opt_;
         auto tp_hits = [&](float* out) {
             try {
                 dacan::kernels::run_qwen4_tp_moe(tp_layer, ids_+tb*K, w_+tb*K,
@@ -1646,14 +1642,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (sh_stream_on() && !prof_on_ && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
             cudaStreamWaitEvent(cs, ev_join_, 0);
         }
-#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
-        if (tp_window && (!output_rows || reduced_rows)) {
-            try {
-                dacan::kernels::finish_qwen4_tp_moe(tp_layer, shared_ + tb*N,
-                    sg_gated_[grp] ? sh_g_ + tb : nullptr, bo_ + tb*N, cs);
-            } catch (const std::exception& e) { err = std::string("TP2 combine: ") + e.what(); return false; }
-        } else
-#endif
         if (sg_gated_[grp]) {   // DACAN_LFUSE: the shared expert's gate was not applied: the combine applies it (all rows are hits)
             try {
                 native_moe_combine_multi_hits_gated(parts_out, w_ + tb * K, shared_ + tb * N, sh_g_ + tb, bo_ + tb * N, N, K, n, cs);

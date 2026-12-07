@@ -1,6 +1,6 @@
-// Native Qwen4 TP experiment: the existing resident plan groups the real routed
-// experts. Keep a half-width copy on each GPU for this stage's first fully resident
-// layer. The peer sends only a weighted FP32 vector back to the residual owner.
+// SM75 tensor-parallel routed FFN. The owner uses its original resident blobs;
+// the peer holds packed complementary weights. Both produce complete down rows
+// for the existing shared-expert/residual combine; no partial-dot sum is substituted.
 #include "dacan/kernels/iq_kernels.hpp"
 #include "dacan/kernels/qwen4_tp_moe.hpp"
 
@@ -65,48 +65,6 @@ __global__ void addresses(const Packet* p, const uint8_t* blobs, size_t stride, 
     if (i < p->count)
         ptrs[i] = reinterpret_cast<unsigned long long>(blobs + size_t(p->experts[i]) * stride);
 }
-__global__ void reduce_rows(const float* rows, const Packet* p, float* output, unsigned long long* calls) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x, t = i / H, col = i % H;
-    if (i >= T * H)
-        return;
-    if (i == 0)
-        atomicAdd(calls, 1ULL);
-    float s = 0;
-    for (int k = 0; k < K; ++k)
-        s = fmaf(rows[(t * K + k) * H + col], p->weights[t * K + k], s);
-    output[i] = s;
-}
-__global__ void weighted_half(const float* rows, const float* weights, float* half,
-                              unsigned long long* calls) {
-    const int i = blockDim.x * blockIdx.x + threadIdx.x;
-    if (i >= T * (H / 2))
-        return;
-    if (i == 0)
-        atomicAdd(calls, 1ULL);
-    const int t = i / (H / 2), col = i % (H / 2);
-    float s = rows[t * K * (H / 2) + col] * weights[t * K];
-    for (int k = 1; k < K; ++k)
-        s += rows[(t * K + k) * (H / 2) + col] * weights[t * K + k];
-    half[i] = s;
-}
-__global__ void complete_halves(const float* lo, const float* hi, const float* shared, const float* gate,
-                                float* out) {
-    const int i = blockDim.x * blockIdx.x + threadIdx.x;
-    if (i >= T * H)
-        return;
-    const int t = i / H, col = i % H;
-    const float routed = (col < H / 2 ? lo : hi)[t * (H / 2) + col % (H / 2)];
-    const float sh = gate ? __fmul_rn(shared[i], __fdividef(1.0f, 1.0f + __expf(-gate[t]))) : shared[i];
-    out[i] = __fadd_rn(routed, sh);
-}
-__global__ void residual_input(const float* a, const float* b, const float* shared, const float* gate,
-                               float* out) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= T * H)
-        return;
-    const float z = gate ? __fmul_rn(shared[i], __fdividef(1.0f, 1.0f + __expf(-gate[i / H]))) : shared[i];
-    out[i] = __fadd_rn(__fadd_rn(a[i], b[i]), z);
-}
 constexpr int half_q_words = (F / 2 / 32) * 36 / sizeof(uint32_t);
 __global__ void gather_hidden(const uint32_t* lo, const uint32_t* hi, uint32_t* all) {
     const int i = blockDim.x * blockIdx.x + threadIdx.x;
@@ -138,22 +96,18 @@ struct Rank {
         allocations.push_back(v);
         return v;
     }
-    void initialize(int dev, const NativeExpertLayout& part, bool output_sharded) {
+    void initialize(int dev, const NativeExpertLayout& part) {
         device = dev;
         ck(cudaSetDevice(dev), "select rank");
         packet = alloc<Packet>(1);
         ptrs = alloc<unsigned long long>(entries);
         calls = alloc<unsigned long long>(1);
         ck(cudaMemset(calls, 0, sizeof(*calls)), "clear calls");
-        if (!output_sharded)
-            blobs = alloc<uint8_t>(NE * part.bytes);
         scratch = alloc<uint8_t>(native_expert_scratch_bytes(entries, part.n_ff));
         rows = alloc<float>(entries * H);
-        if (output_sharded) {
-            half_q = alloc<uint32_t>(entries * half_q_words);
-            all_q = alloc<uint32_t>(entries * 2 * half_q_words);
-            ck(cudaEventCreateWithFlags(&activated, cudaEventDisableTiming), "gate done event");
-        }
+        half_q = alloc<uint32_t>(entries * half_q_words);
+        all_q = alloc<uint32_t>(entries * 2 * half_q_words);
+        ck(cudaEventCreateWithFlags(&activated, cudaEventDisableTiming), "gate done event");
     }
     ~Rank() {
         cudaSetDevice(device);
@@ -189,10 +143,9 @@ struct Qwen4TpMoe {
     int owner = 0, layer = 0;
     NativeExpertLayout part{}, down{}, owner_gu{}, owner_down{};
     std::shared_ptr<PeerWeights> peer_weights;
-    bool output_sharded = false, reduce_on_rank = false;
+    bool mirror_hidden = false;
     cudaStream_t helper{};
     cudaEvent_t fork{}, join{};
-    float *local = nullptr, *inbox = nullptr;
     ~Qwen4TpMoe() {
         cudaSetDevice(1 - owner);
         if (helper)
@@ -208,8 +161,7 @@ struct Qwen4TpMoe {
 };
 
 Qwen4TpMoe* make_qwen4_tp_moe(int owner, int layer, const uint8_t* cache, const int32_t* slots,
-                              const uint64_t* offsets, int64_t stride, int64_t nslots, bool output_sharded,
-                              bool reduce_on_rank) {
+                              const uint64_t* offsets, int64_t stride, int64_t nslots, bool mirror_hidden) {
     RestoreDevice restore;
     int devices = 0;
     ck(cudaGetDeviceCount(&devices), "device count");
@@ -225,8 +177,7 @@ Qwen4TpMoe* make_qwen4_tp_moe(int owner, int layer, const uint8_t* cache, const 
     p->part.scale_off = p->part.bytes;
     p->part.bytes += 4 * sizeof(float);
     const auto& part = p->part;
-    p->output_sharded = output_sharded;
-    p->reduce_on_rank = reduce_on_rank;
+    p->mirror_hidden = mirror_hidden;
     p->down = full;
     p->down.n_embd = H / 2;
     p->down.down_off = part.down_off;
@@ -251,42 +202,37 @@ Qwen4TpMoe* make_qwen4_tp_moe(int owner, int layer, const uint8_t* cache, const 
         else
             cudaGetLastError();
     }
-    p->rank[0].initialize(owner, part, output_sharded);
-    p->rank[1].initialize(peer, part, output_sharded);
+    p->rank[0].initialize(owner, part);
+    p->rank[1].initialize(peer, part);
     ck(cudaSetDevice(peer), "select peer");
     ck(cudaStreamCreateWithFlags(&p->helper, cudaStreamNonBlocking), "helper stream");
     ck(cudaEventCreateWithFlags(&p->join, cudaEventDisableTiming), "join event");
     ck(cudaSetDevice(owner), "select owner");
     ck(cudaEventCreateWithFlags(&p->fork, cudaEventDisableTiming), "fork event");
-    p->local = p->rank[0].alloc<float>(T * H);
-    p->inbox = p->rank[0].alloc<float>(T * H);
-    std::unique_lock<std::mutex> lock;
     const CacheKey key{owner, layer, reinterpret_cast<uintptr_t>(cache)};
-    if (output_sharded) {
-        lock = std::unique_lock<std::mutex>(pack_mutex);
-        for (auto it = weight_cache.begin(); it != weight_cache.end();) {
-            if (it->second.expired())
-                it = weight_cache.erase(it);
-            else
-                ++it;
-        }
-        auto cached = weight_cache.find(key);
-        if (cached != weight_cache.end())
-            p->peer_weights = cached->second.lock();
-        if (p->peer_weights) {
-            p->rank[1].blobs = p->peer_weights->blobs;
-            std::fprintf(stderr,
-                         "dacan TP2: native layer %d owner=%d peer=%d reused peer weights; only T=4, "
-                         "down=full-dot rows\n",
-                         layer, owner, peer);
-            return p.release();
-        }
-        p->peer_weights = std::make_shared<PeerWeights>(peer);
-        ck(cudaSetDevice(peer), "allocate persistent peer weights");
-        ck(cudaMalloc(&p->peer_weights->blobs, NE * part.bytes), "allocate peer weights");
-        p->rank[1].blobs = p->peer_weights->blobs;
-        ck(cudaSetDevice(owner), "restore packing owner");
+    std::lock_guard<std::mutex> lock(pack_mutex);
+    for (auto it = weight_cache.begin(); it != weight_cache.end();) {
+        if (it->second.expired())
+            it = weight_cache.erase(it);
+        else
+            ++it;
     }
+    auto cached = weight_cache.find(key);
+    if (cached != weight_cache.end())
+        p->peer_weights = cached->second.lock();
+    if (p->peer_weights) {
+        p->rank[1].blobs = p->peer_weights->blobs;
+        std::fprintf(stderr,
+                     "dacan TP2: native layer %d owner=%d peer=%d reused peer weights; only T=4, "
+                     "down=full-dot rows\n",
+                     layer, owner, peer);
+        return p.release();
+    }
+    p->peer_weights = std::make_shared<PeerWeights>(peer);
+    ck(cudaSetDevice(peer), "allocate persistent peer weights");
+    ck(cudaMalloc(&p->peer_weights->blobs, NE * part.bytes), "allocate peer weights");
+    p->rank[1].blobs = p->peer_weights->blobs;
+    ck(cudaSetDevice(owner), "restore packing owner");
     // Stage a single peer half on the owner; do not download expert weights or reload the model.
     uint8_t* staging = nullptr;
     ck(cudaMalloc(&staging, part.bytes), "packing workspace");
@@ -296,38 +242,29 @@ Qwen4TpMoe* make_qwen4_tp_moe(int owner, int layer, const uint8_t* cache, const 
             if (slot < 0 || (nslots > 0 && slot >= nslots))
                 throw std::runtime_error("incomplete resident TP layer");
             const auto* src = cache + (offsets ? offsets[slot] : uint64_t(slot) * stride);
-            for (int r = output_sharded ? 1 : 0; r < 2; ++r) {
-                auto* d = r ? staging : p->rank[0].blobs + e * part.bytes;
-                ck(cudaMemcpy(d, src + r * part.up_off, part.up_off, cudaMemcpyDeviceToDevice), "pack gate");
-                ck(cudaMemcpy(d + part.up_off, src + full.up_off + r * part.up_off, part.up_off,
-                              cudaMemcpyDeviceToDevice),
-                   "pack up");
-                if (output_sharded)
-                    ck(cudaMemcpy(d + part.down_off, src + full.down_off + r * (H / 2) * full.d_row,
-                                  (H / 2) * full.d_row, cudaMemcpyDeviceToDevice),
-                       "pack complete down rows");
-                else
-                    ck(cudaMemcpy2D(d + part.down_off, part.d_row, src + full.down_off + r * part.d_row,
-                                    full.d_row, part.d_row, H, cudaMemcpyDeviceToDevice),
-                       "pack down columns");
-                ck(cudaMemcpy(d + part.scale_off, src + full.bytes, 4 * sizeof(float),
-                              cudaMemcpyDeviceToDevice),
-                   "pack scales");
-                if (r)
-                    ck(cudaMemcpyPeer(p->rank[1].blobs + e * part.bytes, peer, d, owner, part.bytes),
-                       "move peer shard");
-            }
+            ck(cudaMemcpy(staging, src + part.up_off, part.up_off, cudaMemcpyDeviceToDevice), "pack gate");
+            ck(cudaMemcpy(staging + part.up_off, src + full.up_off + part.up_off, part.up_off,
+                          cudaMemcpyDeviceToDevice),
+               "pack up");
+            ck(cudaMemcpy(staging + part.down_off, src + full.down_off + (H / 2) * full.d_row,
+                          (H / 2) * full.d_row, cudaMemcpyDeviceToDevice),
+               "pack complete down rows");
+            ck(cudaMemcpy(staging + part.scale_off, src + full.bytes, 4 * sizeof(float),
+                          cudaMemcpyDeviceToDevice),
+               "pack scales");
+            ck(cudaMemcpyPeer(p->rank[1].blobs + e * part.bytes, peer, staging, owner, part.bytes),
+               "move peer shard");
         }
     } catch (...) {
         cudaFree(staging);
         throw;
     }
     ck(cudaFree(staging), "free packing workspace");
-    if (output_sharded)
-        weight_cache[key] = p->peer_weights;
-    std::fprintf(
-        stderr, "dacan TP2: native layer %d owner=%d peer=%d packed %zu bytes/rank; only T=4, down=%s\n",
-        layer, owner, peer, size_t(NE) * part.bytes, output_sharded ? "full-dot rows" : "partial-dot reduce");
+    weight_cache[key] = p->peer_weights;
+    std::fprintf(stderr,
+                 "dacan TP2: native layer %d owner=%d peer=%d packed %zu peer bytes; only T=4, down=%s\n",
+                 layer, owner, peer, size_t(NE) * part.bytes,
+                 mirror_hidden ? "full-dot Q8 push" : "full-dot Q8 gather");
     return p.release();
 }
 
@@ -351,54 +288,31 @@ void run_qwen4_tp_moe(Qwen4TpMoe* p, const int32_t* ids, const float* weights, c
         auto s = r ? p->helper : stream;
         auto* q = rank.packet;
         ck(cudaSetDevice(rank.device), "select FFN rank");
-        if (r || !p->output_sharded)
-            addresses<<<1, 32, 0, s>>>(q, rank.blobs, p->part.bytes, rank.ptrs);
-        if (p->output_sharded) {
-            qwen4_tp_gu_q8(r ? p->part : p->owner_gu, r ? rank.ptrs : owner_ptr, q->starts, &q->count,
-                           q->tokens, q->xq, reinterpret_cast<float*>(rank.scratch), rank.half_q, s);
-            ck(cudaEventRecord(rank.activated, s), "publish gate-half completion");
-            continue;
-        }
-        native_expert_grouped(p->part, rank.ptrs, q->starts, &q->count, q->dst, q->tokens, entries, entries,
-                              q->xq, rank.scratch, rank.rows, s, entries);
-        reduce_rows<<<T * H / 256, 256, 0, s>>>(rank.rows, q, r ? p->inbox : p->local, rank.calls);
-        ck(cudaGetLastError(), "reduce sharded FFN");
         if (r)
-            ck(cudaEventRecord(p->join, s), "record peer completion");
+            addresses<<<1, 32, 0, s>>>(q, rank.blobs, p->part.bytes, rank.ptrs);
+        qwen4_tp_gu_q8(r ? p->part : p->owner_gu, r ? rank.ptrs : owner_ptr, q->starts, &q->count, q->tokens,
+                       q->xq, reinterpret_cast<float*>(rank.scratch),
+                       p->mirror_hidden ? rank.all_q : rank.half_q,
+                       p->mirror_hidden ? p->rank[1 - r].all_q : nullptr, r, s);
+        ck(cudaEventRecord(rank.activated, s), "publish gate-half completion");
     }
-    if (p->output_sharded) {
-        for (int r : {1, 0}) {
-            auto& rank = p->rank[r];
-            auto* q = rank.packet;
-            auto s = r ? p->helper : stream;
-            ck(cudaSetDevice(rank.device), "select down rank");
-            ck(cudaStreamWaitEvent(s, p->rank[1 - r].activated, 0), "wait for both activated halves");
+    for (int r : {1, 0}) {
+        auto& rank = p->rank[r];
+        auto* q = rank.packet;
+        auto s = r ? p->helper : stream;
+        ck(cudaSetDevice(rank.device), "select down rank");
+        ck(cudaStreamWaitEvent(s, p->rank[1 - r].activated, 0), "wait for both activated halves");
+        if (!p->mirror_hidden)
             gather_hidden<<<(entries * 2 * half_q_words + 255) / 256, 256, 0, s>>>(a.half_q, b.half_q,
                                                                                    rank.all_q);
-            qwen4_tp_down_half(r ? p->down : p->owner_down, r ? rank.ptrs : owner_ptr, q->starts, &q->count,
-                               q->dst, rank.all_q, rank.rows, s);
-            if (p->reduce_on_rank)
-                weighted_half<<<T*(H / 2) / 256, 256, 0, s>>>(rank.rows, q->weights, r ? p->inbox : p->local,
-                                                              rank.calls);
-            else
-                publish_rows<<<entries*(H / 2) / 256, 256, 0, s>>>(rank.rows, full_rows, r, rank.calls);
-            ck(cudaGetLastError(), "assemble complete down rows");
-            if (r)
-                ck(cudaEventRecord(p->join, s), "publish peer down completion");
-        }
+        qwen4_tp_down_half(r ? p->down : p->owner_down, r ? rank.ptrs : owner_ptr, q->starts, &q->count,
+                           q->dst, rank.all_q, rank.rows, s);
+        publish_rows<<<entries*(H / 2) / 256, 256, 0, s>>>(rank.rows, full_rows, r, rank.calls);
+        ck(cudaGetLastError(), "assemble complete down rows");
+        if (r)
+            ck(cudaEventRecord(p->join, s), "publish peer down completion");
     }
     ck(cudaStreamWaitEvent(stream, p->join, 0), "join FFN ranks");
-}
-bool qwen4_tp_output_sharded(const Qwen4TpMoe* p) { return p->output_sharded; }
-bool qwen4_tp_reduces_rows(const Qwen4TpMoe* p) { return p->reduce_on_rank; }
-void finish_qwen4_tp_moe(Qwen4TpMoe* p, const float* shared, const float* gate, float* out, void* raw) {
-    if (p->reduce_on_rank)
-        complete_halves<<<T * H / 256, 256, 0, static_cast<cudaStream_t>(raw)>>>(p->local, p->inbox, shared,
-                                                                                 gate, out);
-    else
-        residual_input<<<T * H / 256, 256, 0, static_cast<cudaStream_t>(raw)>>>(p->local, p->inbox, shared,
-                                                                                gate, out);
-    ck(cudaGetLastError(), "combine routed and shared output");
 }
 void free_qwen4_tp_moe(Qwen4TpMoe* p) noexcept {
     if (!p)

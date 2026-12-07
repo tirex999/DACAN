@@ -70,3 +70,19 @@ A first version split the down dot itself: it ran on both cards, but changed gre
 | Autoregressive, same full KV, no MTP | 78.09 | 76.61 |
 
 On eight selected layers (four/stage) both GPUs executed 3,004 paired layer-windows. The immutable remote half of each selected expert layer uses 216 MiB on its peer, shared between both pipeline verifiers; the owning GPU reads the original cache. Noneligible shapes and batches keep the existing path. MTP-4 means one current row plus up to three draft rows, not four extra tokens. These results do not support enabling the eight-layer mode by default just to increase utilization. The positive scale-fusion result (~2%) also occurs without TP; keep it separate. The [native measurements](sm75-native-serve.json) include output hashes, both counters, PCIe width and peak CPU temperatures.
+
+### Fully resident tables and all 40 routed blocks (7 December)
+
+Use the Qwen4 build with `CUDA_DEVICE_ORDER=PCI_BUS_ID`. `DACAN_QWEN4_TP_MOE=rows` (or `1`) gathers half-width Q8 intermediate blocks; `push` mirrors the same quantized blocks as they are produced. Both run **the original complete down dots and the original combine**. The different experimental path which sent final reduced vectors did not keep token parity and has been removed. `DACAN_QWEN4_TP_LAYERS=N` selects up to N eligible resident layers **per stage**. Unset/0 TP stays off. Each verifier keeps its own scratch and events; even/odd verifiers reuse immutable peer weights. Only four-position, non-batched verifier windows use TP. Other windows, the prefill, attention, KV, GDN and shared expert are not claimed as TP.
+
+On CT200 the main cache initially held 5,119 of 5,120 stage-0 experts. With the existing `DACAN_SPLIT_FULL_RESIDENT=1` the logged count was 5,120 on **each** stage with the unchanged 1M GPU KV; MTP4, confidence 0.7, scaled SwiGLU, no TP went from 102.87/97.01 to 106.90/100.95 decode tok/s (8K/512 and 32K/128). Eight TP layers with full GPU KV measured 106.92/100.98. Do not assign the table-residency or confidence gains to tensor parallelism.
+
+For the whole routed stack, use two 22 GiB cards, stage split 20, `DACAN_QWEN4_TP_MOE=push DACAN_QWEN4_TP_LAYERS=20 DACAN_SPLIT_FULL_RESIDENT=1 DACAN_QWEN4_FUSED_SCALES=1`, MTP `--spec 4 --mtp-max-t 4 --spec-min-p 0.7`, `--pipeline-windows 2 --batch 0`, `--max-context 1048576 --kv-resident 131072`. Actual startup VRAM was 21,223/19,705 MiB. Keep an unmodified launch profile as control. This KV arrangement backs the rest of the logical context in RAM; it is **not** a measured million-token request.
+
+| Same KV placement, one client | 8K/512 decode | 32K/128 decode |
+|---|---:|---:|
+| Autoregressive control, no MTP | 82.47 | 80.38 |
+| MTP4, no TP | 105.78 | 98.98 |
+| MTP4, all routed blocks eligible for TP2 | 105.78 | 99.03 |
+
+The last run recorded 2,520 matching rank executions per GPU across 40 distinct layers; all four requests (651 greedy IDs total) matched both controls. At temperature 0.9 the first 192 IDs for seeds 7, 8, 7 matched the paired MTP and AR controls too. The two samples of seed 7 agreed and seed 8 differed. In the middle of the 8K/512 decode the NVIDIA utilization readings averaged 83.8% / 58.5% for this configuration; these driver utilization samples are not SM issue occupancy or proof of a bandwidth ceiling. No 100% dual-GPU claim. See [full measurements and limitations](sm75-native-serve.json).
