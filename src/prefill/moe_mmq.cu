@@ -114,12 +114,27 @@ __global__ void set_bounds_kernel(int32_t* d, int32_t rows) {
 
 unsigned blocks(int64_t n) { return (unsigned) ((n + 255) / 256); }
 
+// DACAN (08.12.2026): NVFP4-эксперты (routed FFN Qwen4-35B-A3B) через MMQ llama.cpp — opt-in DACAN_MMQ_NVFP4=1.
+// Слой читает NVFP4-блоки напрямую (generic dp4a-тайлы, софт-декод UE4M3 в mmq-load-tiles): без FP16-скретча
+// и без отдельных GEMM cuBLAS.  A/B против пути «fused-unpack + cuBLAS» (DACAN_SM75_NVFP4_PREFILL): при
+// выключенном env поведение префилла не меняется.  Активации type 40 квантует сам llama.cpp (quantize.cu:
+// type_src0 == GGML_TYPE_NVFP4); native-FP4 MMA-путь llama.cpp берёт только на Blackwell, здесь generic.
+bool nvfp4_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("DACAN_MMQ_NVFP4");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
 }  // namespace
 
 bool built() { return true; }
 
 bool supported(int t) {
     switch ((ggml_type) t) {
+        case GGML_TYPE_NVFP4:   // opt-in: NVFP4-эксперты через MMQ (DACAN_MMQ_NVFP4=1), см. nvfp4_on() выше
+            return nvfp4_on();
         case GGML_TYPE_Q2_0:
 #ifdef DACAN_ORCA_Q4KS_MMQ
         case GGML_TYPE_Q5_0:   // #296 (Q4_K and Q5_1: DACAN_MMQ_KQUANTS)
@@ -204,6 +219,8 @@ void Context::run(const Product& p, void* stream) {
 #ifdef DACAN_ORCA_Q4KS_MMQ
         case GGML_TYPE_Q5_0: mul_mat_q_case<GGML_TYPE_Q5_0>(ctx, a, s); break;
 #endif
+        // DACAN (08.12.2026): NVFP4 через MMQ — сюда слой попадает только при DACAN_MMQ_NVFP4=1 (гейт в supported())
+        case GGML_TYPE_NVFP4: mul_mat_q_case<GGML_TYPE_NVFP4>(ctx, a, s); break;
         case GGML_TYPE_Q2_0: mul_mat_q_case<GGML_TYPE_Q2_0>(ctx, a, s); break;
         case GGML_TYPE_IQ2_XXS: mul_mat_q_case<GGML_TYPE_IQ2_XXS>(ctx, a, s); break;
         case GGML_TYPE_IQ2_XS: mul_mat_q_case<GGML_TYPE_IQ2_XS>(ctx, a, s); break;
