@@ -83,6 +83,21 @@ void gather_dacan_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* strea
 /// (gate k, up n_ff + k: GGUF).  FP32 out (the down product's quantizer reads floats).
 void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream);
 
+/// DACAN (08.12.2026): a scaled (NVFP4) pack keeps each matrix's per-tensor global scale OUTSIDE the blocks - the
+/// blob's tail ({s_gate, s_up, s_down, 0} at NativeExpertLayout::scale_off).  MMQ reads the blocks as they are, so
+/// the group's products multiply the scales in where the fused unary chain needs them: before silu (which is not
+/// linear) and before the routed sum.  The tail of blobs[i] + scale_off -> out[4 i .. 4 i + 3] for i < n.
+struct ScaleBlobs { const uint8_t* blob[kGatherGroupMax] = {}; };
+void nvfp4_group_scales(const ScaleBlobs& b, int n, size_t scale_off, float* out, void* stream);
+/// h[r, k] = silu(gate * s_gate[e]) * (up * s_up[e]) over the group's GU rows (`gu`: [rows, 2 n_ff], gate at k,
+/// up at n_ff + k; row r is absolute row row0 + r; e = the expert whose [bounds[e], bounds[e + 1]) holds it,
+/// `bounds`: the group's absolute row starts, n + 1 entries; `scales`: nvfp4_group_scales' out).
+void swiglu_nvfp4(const float* gu, float* h, int64_t rows, int64_t n_ff, const float* scales, const int32_t* bounds,
+                  int n, int64_t row0, void* stream);
+/// dst row r *= s_down[e] before the routed combine (`bounds`: the group's RELATIVE row starts, n + 1 entries).
+void scale_down_nvfp4(float* dst, int64_t rows, int64_t ld, const float* scales, const int32_t* bounds, int n,
+                      void* stream);
+
 /// dst[i] = i for i < n (the identity row map MMQ's MoE mode writes through).
 void iota(int32_t* dst, int64_t n, void* stream);
 

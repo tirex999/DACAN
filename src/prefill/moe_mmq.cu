@@ -94,6 +94,40 @@ __global__ void swiglu_kernel(const float* __restrict__ gu, float* __restrict__ 
     h[i] = g / (1.0f + __expf(-g)) * u;
 }
 
+// DACAN (08.12.2026): the global scales of a scaled (NVFP4) group - see moe_mmq.hpp.  The tail costs one 16-byte
+// load per expert here, while the group's slot is still live (before its release event).
+__global__ void nvfp4_group_scales_kernel(ScaleBlobs sb, int n, int64_t scale_off, float* __restrict__ out) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float* sc = (const float*) (sb.blob[i] + scale_off);
+    out[4 * i + 0] = sc[0];
+    out[4 * i + 1] = sc[1];
+    out[4 * i + 2] = sc[2];
+    out[4 * i + 3] = sc[3];
+}
+__global__ void swiglu_nvfp4_kernel(const float* __restrict__ gu, float* __restrict__ h, int64_t rows, int64_t n_ff,
+                                    const float* __restrict__ scales, const int32_t* __restrict__ bounds, int n,
+                                    int64_t row0) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= rows * n_ff) return;
+    const int64_t r = i / n_ff, k = i % n_ff;
+    const int64_t row = row0 + r;
+    int e = 0;
+    while (e + 1 < n && bounds[e + 1] <= row) ++e;
+    const float g = gu[r * 2 * n_ff + k] * scales[4 * e + 0];
+    const float u = gu[r * 2 * n_ff + n_ff + k] * scales[4 * e + 1];
+    h[i] = g / (1.0f + __expf(-g)) * u;
+}
+__global__ void scale_down_nvfp4_kernel(float* __restrict__ dst, int64_t rows, int64_t ld,
+                                        const float* __restrict__ scales, const int32_t* __restrict__ bounds, int n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= rows * ld) return;
+    const int64_t r = i / ld;
+    int e = 0;
+    while (e + 1 < n && bounds[e + 1] <= r) ++e;
+    dst[i] *= scales[4 * e + 2];
+}
+
 __global__ void iota_kernel(int32_t* dst, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = (int32_t) i;
@@ -285,6 +319,26 @@ void gather_dacan_q2(const uint8_t* blob, void* gu_dst, void* d_dst, void* strea
     dacan_q2_kernel<<<blocks(1280LL * 40 + 2560LL * 10), 256, 0, (cudaStream_t) stream>>>(blob, (uint16_t*) gu_dst,
                                                                                          (uint16_t*) d_dst);
     ck(cudaGetLastError(), "gather_dacan_q2");
+}
+
+void nvfp4_group_scales(const ScaleBlobs& b, int n, size_t scale_off, float* out, void* stream) {
+    if (n <= 0) return;
+    nvfp4_group_scales_kernel<<<blocks(n), 32, 0, (cudaStream_t) stream>>>(b, n, (int64_t) scale_off, out);
+    ck(cudaGetLastError(), "nvfp4_group_scales");
+}
+
+void swiglu_nvfp4(const float* gu, float* h, int64_t rows, int64_t n_ff, const float* scales, const int32_t* bounds,
+                  int n, int64_t row0, void* stream) {
+    if (rows <= 0) return;
+    swiglu_nvfp4_kernel<<<blocks(rows * n_ff), 256, 0, (cudaStream_t) stream>>>(gu, h, rows, n_ff, scales, bounds, n, row0);
+    ck(cudaGetLastError(), "swiglu_nvfp4");
+}
+
+void scale_down_nvfp4(float* dst, int64_t rows, int64_t ld, const float* scales, const int32_t* bounds, int n,
+                      void* stream) {
+    if (rows <= 0) return;
+    scale_down_nvfp4_kernel<<<blocks(rows * ld), 256, 0, (cudaStream_t) stream>>>(dst, rows, ld, scales, bounds, n);
+    ck(cudaGetLastError(), "scale_down_nvfp4");
 }
 
 void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream) {

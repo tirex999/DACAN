@@ -80,6 +80,9 @@ void gather_native(const void*, const void*, size_t, const void*, size_t, void*,
 bool gather_native_group(const GatherGroup&, size_t, size_t, size_t, size_t, void*, size_t, void*, size_t, void*) { return false; }
 void gather_dacan_q2(const uint8_t*, void*, void*, void*) {}
 void swiglu(const float*, float*, int64_t, int64_t, bool, void*) {}
+void nvfp4_group_scales(const ScaleBlobs&, int, size_t, float*, void*) {}
+void swiglu_nvfp4(const float*, float*, int64_t, int64_t, const float*, const int32_t*, int, int64_t, void*) {}
+void scale_down_nvfp4(float*, int64_t, int64_t, const float*, const int32_t*, int, void*) {}
 void iota(int32_t*, int64_t, void*) {}
 }  // namespace dacan::prefill::mmq
 #endif
@@ -629,6 +632,7 @@ struct PeerPrefill {
     void *Xq = nullptr, *Hq = nullptr;
     int32_t *src = nullptr, *bounds = nullptr, *ident = nullptr;
     uint8_t *grp_gu = nullptr, *grp_d = nullptr;
+    float* grp_scales = nullptr;          // NVFP4-пак: глобальные шкалы группы (4 float на эксперта, см. nvfp4_group_scales)
     std::unique_ptr<mmq::Context> ctx;
     mmq::Context* run_ctx = nullptr;      // the context its products run in: ctx, or a layer split helper stage's
     // Without P2P (a layer split's helper) the activations and the result rows go through MAPPED pinned host buffers: the device that needs them reads them with a copy kernel.  A copy-engine
@@ -1259,6 +1263,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
         m.grp_gu = o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         m.grp_d = o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL, ok);
+        m.grp_scales = o.take<float>(4 * MMQ_GROUP, ok);   // NVFP4: шкалы группы при MMQ-продуктах
         // (written at every run's start, not here: when serving, these are live expert-cache slots until a request
         // lends them - a write now would corrupt a resident expert)
         if (!m.mmq_ctx) m.mmq_ctx = std::make_unique<mmq::Context>();
@@ -3814,6 +3819,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                        m.grp_gu + i * mmq_gub, m.grp_d + i * mmq_db, m.cs);
                                 }
                             }
+                            if (f.scaled) {   // NVFP4: шкалы группы читаются, пока её блобы живы (до события релиза)
+                                mmq::ScaleBlobs sb;
+                                for (int i = gg.first; i < gg.n; ++i) sb.blob[i - gg.first] = gg.blob[i];
+                                mmq::nvfp4_group_scales(sb, gg.n - gg.first, f.scale_off, m.grp_scales, m.cs);
+                            }
                             if (gg_nslots > 0) {
                                 const int rel = gg_slots[gg_nslots - 1];
                                 cudaEventRecord(m.used[rel], m.cs);
@@ -3846,6 +3856,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     const auto& f = lay.fmt[(size_t) l];
                                     mmq::gather_native(blob_dev, blob_dev + f.up_off, mmq_gub / 2, blob_dev + f.down_off,
                                                        mmq_db, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
+                                    if (f.scaled) {   // NVFP4: шкалы эксперта, пока его блоб не отдан
+                                        mmq::ScaleBlobs sb;
+                                        sb.blob[0] = blob_dev;
+                                        mmq::nvfp4_group_scales(sb, 1, f.scale_off, m.grp_scales + 4 * q, m.cs);
+                                    }
                                 } else {
                                     mmq::gather_dacan_q2(blob_dev, m.grp_gu + q * mmq_gub, m.grp_d + q * mmq_db, m.cs);
                                 }
@@ -3854,6 +3869,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 // the group's products: gate/up, swiglu, the group's H to q8_1, down
                                 const size_t j0 = j - q, g = j0 / MMQ_GROUP, n = order.size();
                                 const int ngx = (int) (q + 1);
+                                const auto& fmt = lay.fmt[(size_t) l];
                                 const int64_t r0 = m.bounds_host[j0], nr = m.bounds_host[j + 1] - r0;
                                 int64_t maxr = 0;
                                 for (size_t i = j0; i <= j; ++i) maxr = std::max<int64_t>(maxr, m.cnt[(size_t) order[i]]);
@@ -3866,7 +3882,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 gu.n = ngx; gu.xq = m.Xq; gu.bounds = m.bounds_dev + j0; gu.ids = m.ids_identity;
                                 gu.total_rows = T * K; gu.max_rows = maxr; gu.dst = m.GU; gu.ld_dst = (2 * qwen::expert_ff);
                                 m.mmq_ctx->run(gu, m.cs);
-                                mmq::swiglu(m.GU + r0 * (2 * qwen::expert_ff), m.H + r0 * qwen::expert_ff, nr, qwen::expert_ff, !lay.native, m.cs);
+                                if (fmt.scaled)   // NVFP4: глобальные шкалы gate/up до silu (она нелинейна)
+                                    mmq::swiglu_nvfp4(m.GU + r0 * (2 * qwen::expert_ff), m.H + r0 * qwen::expert_ff, nr,
+                                                      qwen::expert_ff, m.grp_scales, m.bounds_dev + j0, ngx, r0, m.cs);
+                                else
+                                    mmq::swiglu(m.GU + r0 * (2 * qwen::expert_ff), m.H + r0 * qwen::expert_ff, nr, qwen::expert_ff, !lay.native, m.cs);
                                 pt.mark(kPfGemmD, cs);
                                 mmq::quantize(m.H + r0 * qwen::expert_ff, nullptr, m.Hq, mmq_dt, qwen::expert_ff, qwen::expert_ff, nr, m.cs);
                                 mmq::Product dn;
@@ -3875,6 +3895,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 dn.ids = m.ids_identity; dn.total_rows = nr; dn.max_rows = maxr; dn.dst = m.Dm + r0 * N;
                                 dn.ld_dst = N;
                                 m.mmq_ctx->run(dn, m.cs);
+                                if (fmt.scaled)   // NVFP4: шкала down до взвешенной суммы маршрутов
+                                    mmq::scale_down_nvfp4(m.Dm + r0 * N, nr, N, m.grp_scales,
+                                                          m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1), ngx, m.cs);
                                 return true;
                             }
                             const int q = (int) (j % DQ);
