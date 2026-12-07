@@ -78,6 +78,18 @@ and 128 MiB of FP32 data per layer on this path. These are layout sizes, not
 measured DRAM transfers. Fusing the gate/up epilogue or reducing outputs in
 route order can avoid traffic without sacrificing the FP32 accumulation.
 
+**Registered service.** The verified 0.49 build `bf31d03ccd33` is now the
+persistent CT200 executable. The previous two-active-slot startup exhausted VRAM
+allocating peer expert weights, despite the TP setting already being present.
+The working default is one active request (`--batch 0`), TP push on 20 local
+layers per stage, and MTP4. Parking limits, local weights and the logical context
+were not reduced. Two synthetic HTTP requests on the registered worker produced
+positive GPU counters for all 40 routed layers: 1,840 layer-windows on each
+rank. The counters were read on graceful model unload; the same binary and
+profile were then reloaded and verified by HTTP again. See the [service
+receipt](../bench/results/2026-12-07-qwen4-sm75-unpack/service-tp40.json).
+This activation is not a new speedup measurement.
+
 **The two cards do not divide the whole model 50/50 in time.** Normal prefill
 pipelines *different chunks* through the 20+20 layer stages. The real T4 decode
 TP path divides each routed FFN's 512 intermediate channels and 2,048 down
