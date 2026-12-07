@@ -36,9 +36,31 @@ Each entry is the median of eight alternating-order measurements on the same
 resident synthetic expert (512 × 2,048 per matrix), 16 repetitions per
 measurement. The CUDA test also requires the expected dispatch and bit-identical
 output on both physical cards: 3,145,728 FP16 values for the Qwen4 shape. A separate
-host layout check used real checkpoint weights (layer 0, expert 13). There is **no
-end-to-end prefill or decode speed claim** for this change. See the [measurements
-and build hashes](../bench/results/2026-12-07-qwen4-sm75-unpack/measurements.json).
+host layout check used real checkpoint weights (layer 0, expert 13). See the [operator
+measurements and build hashes](../bench/results/2026-12-07-qwen4-sm75-unpack/measurements.json).
+
+**Full-model check, 7 December, CT200.** On the same two 22 GiB RTX 2080 Ti (PCIe ×16 each),
+the stock and candidate native executables loaded the same local Qwen4 weights. Tests used
+one client, 34 CPU threads, 20+20 layer stages, TP40/MTP4, confidence floor 0.7,
+2,048-token prefill chunks and 131,072 resident KV positions in a 1,048,576-token
+logical context. VM108 was already off. Each process was warmed first; every measured
+request then read its entire prompt with **zero reused tokens**. These are native phase
+timings, not HTTP end-to-end latencies or cold weight-load times.
+
+| Input / output tokens | Stock prefill | Candidate prefill | Change | Stock decode | Candidate decode |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4,096 / 128 | 2,132 | 2,342 | +9.85% | 98.38 | 98.33 |
+| 8,192 / 128 | 2,414 | 2,643 | +9.49% | 99.66 | 99.58 |
+| 32,768 / 512 | 2,540 | 2,780 | +9.44% | 99.79 | 99.26 |
+
+Rates are tokens/s, median of three requests per build and size, in stock → candidate
+→ stock order with rotated input ordering. All nine paired prefill times improved;
+all 2,304 paired output IDs matched. A 32K retrieval and arithmetic control returned
+the same correct answers on both builds. At 32K/512, median native prompt+decode time
+fell from 18.05 to 16.95 s. **The measured gain is in prefill, not decode.**
+The [full-engine receipt](../bench/results/2026-12-07-qwen4-sm75-unpack/full-engine.json)
+includes individual timings, input/output hashes, runtime SHA-256 values, and the per-GPU
+dispatch markers.
 
 To reproduce with the SM75 build, run
 `sm75_nvfp4_unpack_parity 0 --time-unpack` and
