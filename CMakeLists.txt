@@ -1454,6 +1454,9 @@ if(DACAN_NATIVE_EXPERTS)
     # DACAN_MMQ_KQUANTS q4_k q5_k q5_1, the experts of Unsloth's UD-Q4_K_XL (docs/UNSLOTH_Q4.md; the dispatch
     # follows eddoursul/DACAN 7706c1b); q6_k is HIP only
     set(_dacan_mmq_cuda_types ${_dacan_mmq_types})
+    # DACAN (08.12.2026): NVFP4-эксперты Qwen4-35B-A3B через MMQ — инстанс mul_mat_q_case<NVFP4>
+    # (mmq-instance-nvfp4.cu); в рантайме включается только по DACAN_MMQ_NVFP4=1 (гейт в moe_mmq.cu)
+    list(APPEND _dacan_mmq_cuda_types nvfp4)
     if(DACAN_MMQ_KQUANTS)
       list(APPEND _dacan_mmq_cuda_types q4_k q5_k q5_1)
       if(DACAN_Q6K_EXPERTS OR DACAN_HIP_GFX906)   # UD-Q6_K_XL gate/up (docs/UNSLOTH_Q6.md),
