@@ -21,6 +21,7 @@
 namespace c = dacan::kernels::cpu;
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);   // keep the trail on a crash
     if (!c::q2_bitplane_enabled()) {
         std::printf("q2_bitplane_parity: DACAN_Q2_BITPLANE=1 is not set\n");
         return 1;
@@ -38,7 +39,8 @@ int main() {
     std::mt19937 rng(706);
     std::normal_distribution<float> nd(0.f, 1.f);
     int fail = 0;
-    for (const int n : {128, 256, 1024, 2560}) {   // 2560 = 40 blocks: an even count of pairs; 128 = one pair
+    for (const int n : {128, 256, 1024, c::H}) {   // c::H: 40 blocks under the full profile, 32 under QWEN4 (an even
+                                                    // count of pairs either way; ActQ is H wide, so 2560 overflowed it)
         const int nblocks = n / 64;
         const size_t row_bytes = (size_t) nblocks * 18;
         const int rows = 37;   // not a multiple of 4: the 4-row path and the tail

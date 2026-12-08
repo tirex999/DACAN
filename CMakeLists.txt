@@ -1103,6 +1103,13 @@ if(DACAN_ENABLE_CUDA OR DACAN_ENABLE_HIP)
   target_link_libraries(s2_expert_grouped_parity PRIVATE dacan_kernels ${_dacan_gpu_runtime_target})
   add_test(NAME s2_expert_grouped_parity COMMAND s2_expert_grouped_parity --selftest)
 
+  # The Q8_0 grouped expert path (the MTP drafter's routed layer, 08.12.2026) against a host reference
+  # (GPU, synthetic, no model).
+  add_executable(s2_expert_q8_parity src/kernels/s2_expert_q8_parity.cpp)
+  target_include_directories(s2_expert_q8_parity PRIVATE ${_dacan_gpu_include_directories})
+  target_link_libraries(s2_expert_q8_parity PRIVATE dacan_kernels ${_dacan_gpu_runtime_target})
+  add_test(NAME s2_expert_q8_parity COMMAND s2_expert_q8_parity)
+
   # Plan v0.3 P3: native MMVQ for 1..8 tokens (bitwise selftest + --bench timing); synthetic data, no model.
   if(DACAN_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/native_mmvq_multi.cpp")
     add_executable(native_mmvq_multi bench/micro/native_mmvq_multi.cpp)
@@ -1345,11 +1352,13 @@ if(DACAN_NATIVE_EXPERTS)
   # one-pass static linking has no cycle to resolve)
   target_sources(dacan_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/iq_avx512.cpp
                                            src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx2.cpp
+                                           src/kernels/cpu/kq_avx512.cpp
                                            src/kernels/cpu/kq_avx1.cpp src/kernels/cpu/q2_avx1.cpp src/kernels/cpu/iq_avx1.cpp
                                            src/kernels/cpu/nvfp4_avx512.cpp src/kernels/cpu/nvfp4_vbmi.cpp)   # DACAN: NVFP4 experts on AVX-512 VNNI
   target_include_directories(dacan_kernels_cpu PRIVATE third_party/ggml)
   if(MSVC)
     set_source_files_properties(src/kernels/cpu/iq_avx512.cpp src/kernels/cpu/nvfp4_avx512.cpp src/kernels/cpu/nvfp4_vbmi.cpp
+                                src/kernels/cpu/kq_avx512.cpp
                                 PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     set_source_files_properties(src/kernels/cpu/iq_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(src/kernels/cpu/kq_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
@@ -1365,6 +1374,9 @@ if(DACAN_NATIVE_EXPERTS)
                                 "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mno-avx512vbmi;-mf16c;-mfma")
     set_source_files_properties(src/kernels/cpu/iq_avx512.cpp src/kernels/cpu/nvfp4_vbmi.cpp PROPERTIES COMPILE_OPTIONS
                                 "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
+    # Q4_K expert rows (kq_avx512.cpp): 512-bit integer lanes, no VNNI/VBMI needed
+    set_source_files_properties(src/kernels/cpu/kq_avx512.cpp PROPERTIES COMPILE_OPTIONS
+                                "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mno-avx512vbmi;-mf16c;-mfma")
     set_source_files_properties(src/kernels/cpu/iq_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
     set_source_files_properties(src/kernels/cpu/kq_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
     set_source_files_properties(src/kernels/cpu/kq_avx1.cpp PROPERTIES COMPILE_OPTIONS "-mavx")
@@ -1431,6 +1443,19 @@ if(DACAN_NATIVE_EXPERTS)
     add_test(NAME q8k_quant_parity COMMAND q8k_quant_parity)
     add_test(NAME q8k_quant_parity_avx COMMAND ${CMAKE_COMMAND} -E env DACAN_FORCE_ISA=avx $<TARGET_FILE:q8k_quant_parity>)
   endif()
+  # native_down_rows' i-quant down dispatch (DACAN 08.12.2026): an IQ4_XS down layer must take iq512_rows on an
+  # AVX-512 CPU and match it bit for bit; ggml's per-token dot is the accuracy reference.  Skips without AVX-512.
+  add_executable(down_iq_parity src/kernels/cpu/down_iq_parity.cpp)
+  target_link_libraries(down_iq_parity PRIVATE dacan_kernels_cpu)
+  if(DACAN_BUILD_TESTS)
+    add_test(NAME down_iq_parity COMMAND down_iq_parity)
+  endif()
+  # the AVX-512 Q6_K rows (kq_avx512.cpp) against ggml-cpu's dot, bit for bit, 1..8 tokens
+  add_executable(kq512_q6k_parity src/kernels/cpu/kq512_q6k_parity.cpp)
+  target_link_libraries(kq512_q6k_parity PRIVATE dacan_kernels_cpu)
+  if(DACAN_BUILD_TESTS)
+    add_test(NAME kq512_q6k_parity COMMAND kq512_q6k_parity)
+  endif()
   set(_dacan_mmq_types q2_0 iq2_xxs iq2_xs iq2_s iq3_xxs iq3_s iq4_nl iq4_xs q8_0)
   # #296: OrcaRouter Q4_K_S's Q5_0 experts (Q4_K and Q5_1 come with DACAN_MMQ_KQUANTS on CUDA, S5's branch)
   if(DACAN_ORCA_Q4KS_MMQ)
@@ -1455,14 +1480,15 @@ if(DACAN_NATIVE_EXPERTS)
     # follows eddoursul/DACAN 7706c1b); q6_k is HIP only
     set(_dacan_mmq_cuda_types ${_dacan_mmq_types})
     # DACAN (08.12.2026): NVFP4-эксперты Qwen4-35B-A3B через MMQ — инстанс mul_mat_q_case<NVFP4>
-    # (mmq-instance-nvfp4.cu); в рантайме включается только по DACAN_MMQ_NVFP4=1 (гейт в moe_mmq.cu)
-    list(APPEND _dacan_mmq_cuda_types nvfp4)
+    # (mmq-instance-nvfp4.cu); в рантайме включается только по DACAN_MMQ_NVFP4=1 (гейт в moe_mmq.cu).
+    # Остальные форматы llama.cpp, у которых есть mmq-instance (Q4_0, Q4_1, Q2_K, Q3_K, IQ1_S, MXFP4,
+    # Q1_0) — всегда; Q5_0 на CUDA тоже всегда (на HIP остаётся за DACAN_ORCA_Q4KS_MMQ).
+    list(APPEND _dacan_mmq_cuda_types nvfp4 q4_0 q4_1 q2_k q3_k iq1_s mxfp4 q1_0 q5_0)
     if(DACAN_MMQ_KQUANTS)
-      list(APPEND _dacan_mmq_cuda_types q4_k q5_k q5_1)
-      if(DACAN_Q6K_EXPERTS OR DACAN_HIP_GFX906)   # UD-Q6_K_XL gate/up (docs/UNSLOTH_Q6.md),
-        list(APPEND _dacan_mmq_cuda_types q6_k)    #   and gfx906: moe_mmq.cu calls it under __HIPCC__
-      endif()
+      # DACAN (08.12.2026): q6_k больше не за DACAN_Q6K_EXPERTS — собирается вместе с остальными K-квантами
+      list(APPEND _dacan_mmq_cuda_types q4_k q5_k q5_1 q6_k)   # UD-Q4_K_XL / UD-Q6_K_XL experts
     endif()
+    list(REMOVE_DUPLICATES _dacan_mmq_cuda_types)
     foreach(_t IN LISTS _dacan_mmq_cuda_types)
       target_sources(dacan_mmq PRIVATE ${_dacan_mmq}/template-instances/mmq-instance-${_t}.cu)
     endforeach()

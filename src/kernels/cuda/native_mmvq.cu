@@ -2418,16 +2418,18 @@ void native_iq4_nl_f32(const void* weights, const float* x, void* scratch_q8_1,
 }
 
 bool native_mmvq_supported(int ggml_type) noexcept {
-    return ggml_type == 2 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
+    return ggml_type == 2 || ggml_type == 3 || ggml_type == 6 || ggml_type == 7 || ggml_type == 8 || ggml_type == 11 ||
            ggml_type == 12 || ggml_type == 13 || ggml_type == 14 || ggml_type == 20 ||
-           ggml_type == 23 || ggml_type == 42 || ggml_type == 16 || ggml_type == 17 || ggml_type == 18 ||
-           ggml_type == 21 || ggml_type == 22 || ggml_type == 29;
+           ggml_type == 23 || ggml_type == 42 || ggml_type == 40 || ggml_type == 16 || ggml_type == 17 || ggml_type == 18 ||
+           ggml_type == 21 || ggml_type == 22 || ggml_type == 29;   // DACAN (08.12.2026): + Q4_1 (3), NVFP4 (40)
 }
 
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out) {
     int block_elems, block_bytes;
     switch (ggml_type) {
     case 2: block_elems = 32; block_bytes = 18; break;
+    case 3: block_elems = 32; block_bytes = 20; break;   // block_q4_1: d, m, qs[16]
+    case 40: block_elems = 64; block_bytes = 36; break;  // block_nvfp4: d[4] UE4M3, qs[32]
     case 6: block_elems = 32; block_bytes = 22; break;
     case 7: block_elems = 32; block_bytes = 24; break;
     case 8: block_elems = 32; block_bytes = 34; break;
@@ -2455,6 +2457,8 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {
     case 2: native_q4_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
+    case 3: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;    // DACAN (08.12.2026)
+    case 40: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;   // DACAN (08.12.2026)
     case 6: native_q5_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 7: iq_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream); break;
     case 8: native_q8_0_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream); break;

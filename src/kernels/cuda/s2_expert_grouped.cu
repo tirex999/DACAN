@@ -47,9 +47,45 @@ constexpr size_t O_D_CODES = (size_t) 2 * FF * ROW_GU;
 constexpr size_t O_GU_SCALES = O_D_CODES + (size_t) H * ROW_D;
 constexpr size_t O_D_SCALES = O_GU_SCALES + (size_t) 2 * FF * SC_GU * 2;
 
+// ---- Q8_0 expert blobs (DACAN 08.12.2026): the drafter's routed layer in Q8_0 instead of Q2_0.  Same plane
+// layout as the Q2 blob - [gu codes | dn codes | gu d | dn d] - but one byte per weight, 32-value blocks and one
+// fp16 d per block, so there is no -1 code offset and no `hx` correction.
+constexpr int ROW_GU8 = H;                   // code bytes per gate/up row
+constexpr int ROW_D8 = FF;                   // per down row
+constexpr int SC_GU8 = H / 32;               // fp16 d per gate/up row
+constexpr int SC_D8 = FF / 32;
+constexpr size_t O_D_CODES8 = (size_t) 2 * FF * ROW_GU8;
+constexpr size_t O_GU_SCALES8 = O_D_CODES8 + (size_t) H * ROW_D8;
+constexpr size_t O_D_SCALES8 = O_GU_SCALES8 + (size_t) 2 * FF * SC_GU8 * 2;
+constexpr size_t BLOB8 = O_D_SCALES8 + (size_t) H * SC_D8 * 2;
+
 __device__ __forceinline__ float f16_at(const uint8_t* p) {
     return __half2float(__ushort_as_half((uint16_t) (p[0] | (p[1] << 8))));
 }
+
+/// One Q8_0 row against a Q8_0 activation: sum over 32-value blocks of d_w * d_x * (int8 dot).
+__device__ __forceinline__ float row_dot_q8(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
+                                            const uint8_t* __restrict__ x_q8_0, int n_chunks, int lane,
+                                            const float* __restrict__ x_scales = nullptr) {
+    float acc = 0.0f;
+    for (int c = lane; c < n_chunks; c += 32) {
+        const uint8_t* wq = codes + (size_t) c * 32;
+        const uint8_t* xb = x_q8_0 + (size_t) c * 34;
+        const float dx = x_scales ? x_scales[c] : f16_at(xb);
+        int s = 0;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int ww, xw;
+            memcpy(&ww, wq + 4 * j, 4);
+            memcpy(&xw, xb + 2 + 4 * j, 4);
+            s = DACAN_DP4A(ww, xw, s);
+        }
+        acc += f16_at(scales + (size_t) c * 2) * dx * (float) s;
+    }
+    return acc;
+}
+constexpr int GU_CHUNKS8 = (H / 32 + 31) / 32;
+constexpr int D_CHUNKS8 = (FF / 32 + 31) / 32;
 
 /// **ONE S2 ROW AGAINST A Q8_0 ACTIVATION, WARP-WIDE.**  Every lane accumulates its own float partial over a
 /// strided set of 32-element chunks and the caller reduces; `chunk` indices are absolute so the caller can
@@ -923,6 +959,124 @@ __global__ void __launch_bounds__(256) down_grouped_kernel(const unsigned long l
     }
 }
 
+// ---- The same grouped kernels for Q8_0 blobs (DACAN 08.12.2026): the activation staging is shared with the Q2
+// kernels above; only the row decode and the dot change, and there is no -1 code offset.
+__global__ void __launch_bounds__(256) gu_grouped_kernel_q8(const unsigned long long* __restrict__ grp_ptr,
+                                                            const int32_t* __restrict__ grp_start,
+                                                            const int32_t* __restrict__ n_groups,
+                                                            const int32_t* __restrict__ ent_tok,
+                                                            const uint8_t* __restrict__ x_q8_0,
+                                                            const float* __restrict__ x_scales,
+                                                            float* __restrict__ gate_up, int cap_entries) {
+    __shared__ int xs_q[GMAX][H / 4];
+    __shared__ float xs_d[GMAX][H / 32];
+    const int g = blockIdx.y;
+    if (g >= *n_groups) return;
+    const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    for (int i = t; i < ne * (H / 32); i += blockDim.x) {
+        const int k = i / (H / 32), c = i - k * (H / 32);
+        const uint8_t* xb = x_q8_0 + (size_t) ent_tok[e0 + k] * (size_t) (H / 32) * 34 + (size_t) c * 34;
+        xs_d[k][c] = x_scales ? x_scales[(size_t) ent_tok[e0 + k] * (H / 32) + c] : f16_at(xb);
+        const int8_t* q = (const int8_t*) (xb + 2);
+#pragma unroll
+        for (int w = 0; w < 8; ++w) {
+            int v;
+            memcpy(&v, q + 4 * w, 4);
+            xs_q[k][c * 8 + w] = v;
+        }
+    }
+    __syncthreads();
+    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const int row0 = blockIdx.x * GU_ROWS;
+    for (int rr = warp; rr < GU_ROWS; rr += 8) {
+        const int i = row0 + rr;
+        const uint8_t* codes = blob + (size_t) i * ROW_GU8;
+        const uint8_t* scales = blob + O_GU_SCALES8 + (size_t) i * SC_GU8 * 2;
+        int cw[GU_CHUNKS8][8];
+        float dw[GU_CHUNKS8];
+#pragma unroll
+        for (int q = 0; q < GU_CHUNKS8; ++q) {
+            const int c = lane + 32 * q;
+            if (c < H / 32) {
+                memcpy(cw[q], codes + (size_t) c * 32, 32);
+                dw[q] = f16_at(scales + (size_t) c * 2);
+            }
+        }
+        for (int k = 0; k < ne; ++k) {
+            float acc = 0.0f;
+#pragma unroll
+            for (int q = 0; q < GU_CHUNKS8; ++q) {
+                const int c = lane + 32 * q;
+                if (c >= H / 32) break;
+                int s = 0;
+#pragma unroll
+                for (int j = 0; j < 8; ++j) s = DACAN_DP4A(cw[q][j], xs_q[k][c * 8 + j], s);
+                acc += dw[q] * xs_d[k][c] * (float) s;
+            }
+            const float sum = warp_sum(acc);
+            if (lane == 0) {
+                const int e = e0 + k, r = i >> 1;
+                const size_t base = (i & 1) ? ((size_t) cap_entries * FF + (size_t) e * FF) : ((size_t) e * FF);
+                gate_up[base + (size_t) r] = sum;
+            }
+        }
+    }
+}
+
+__global__ void __launch_bounds__(256) down_grouped_kernel_q8(const unsigned long long* __restrict__ grp_ptr,
+                                                              const int32_t* __restrict__ grp_start,
+                                                              const int32_t* __restrict__ n_groups,
+                                                              const int32_t* __restrict__ ent_dst,
+                                                              const uint8_t* __restrict__ h_q8_0,
+                                                              const float* __restrict__ h_scales,
+                                                              float* __restrict__ out) {
+    __shared__ int hs_q[GMAX][FF / 4];
+    __shared__ float hs_d[GMAX][FF / 32];
+    const int g = blockIdx.y;
+    if (g >= *n_groups) return;
+    const int e0 = grp_start[g], ne = min(grp_start[g + 1] - e0, GMAX);
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    for (int i = t; i < ne * (FF / 32); i += blockDim.x) {
+        const int k = i / (FF / 32), c = i - k * (FF / 32);
+        const uint8_t* xb = h_q8_0 + (size_t) (e0 + k) * (size_t) (FF / 32) * 34 + (size_t) c * 34;
+        hs_d[k][c] = h_scales ? h_scales[(size_t) (e0 + k) * (FF / 32) + c] : f16_at(xb);
+        const int8_t* q = (const int8_t*) (xb + 2);
+#pragma unroll
+        for (int w = 0; w < 8; ++w) {
+            int v;
+            memcpy(&v, q + 4 * w, 4);
+            hs_q[k][c * 8 + w] = v;
+        }
+    }
+    __syncthreads();
+    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const int row0 = blockIdx.x * D_ROWS;
+    for (int rr = warp; rr < D_ROWS; rr += 8) {
+        const int r = row0 + rr;
+        const uint8_t* codes = blob + O_D_CODES8 + (size_t) r * ROW_D8;
+        const uint8_t* scales = blob + O_D_SCALES8 + (size_t) r * SC_D8 * 2;
+        const int c = lane;
+        int cw[8];
+        float dw = 0.0f;
+        if (c < FF / 32) {
+            memcpy(cw, codes + (size_t) c * 32, 32);
+            dw = f16_at(scales + (size_t) c * 2);
+        }
+        for (int k = 0; k < ne; ++k) {
+            float acc = 0.0f;
+            if (c < FF / 32) {
+                int s = 0;
+#pragma unroll
+                for (int j = 0; j < 8; ++j) s = DACAN_DP4A(cw[j], hs_q[k][c * 8 + j], s);
+                acc = dw * hs_d[k][c] * (float) s;
+            }
+            const float sum = warp_sum(acc);
+            if (lane == 0) out[(size_t) ent_dst[e0 + k] * H + r] = sum;
+        }
+    }
+}
+
 // ---- The grouped kernels with the staged activations laid out for the reads.
 //
 // **THE LAYOUT ABOVE IS AN 8-WAY BANK CONFLICT.**  `xs_q[k][c * 8 + j]` puts lane `L`'s word `j` at `8L + j`, so
@@ -1179,6 +1333,44 @@ void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start,
         else
             down_grouped_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs, out);
         check("moe_grouped_s2/down", stream);
+    }
+}
+
+// The same orchestration for Q8_0 expert blobs: gu -> SwiGLU (+ Q8_0 quantize) -> down, without the fast-variant
+// kernels (the Q2 ones above keep them; the Q8 path is the drafter's and is measured against ggml in mtp_qwen4_parity).
+void moe_grouped_s2_q8(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
+                       const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
+                       const uint8_t* x_q8_0, const float* x_scales, void* scratch, float* out, void* stream) {
+    if (cap_groups <= 0 || cap_entries <= 0) return;
+    cudaStream_t cs = (cudaStream_t) stream;
+    const uint64_t gu_bytes = ((uint64_t) cap_entries * (uint64_t) (2 * FF) * 4 + 15) & ~15ull;
+    const uint64_t q8_bytes = ((uint64_t) cap_entries * (uint64_t) (FF / 32) * 34 + 15) & ~15ull;
+    float* gate_up = (float*) scratch;
+    uint8_t* h_q8_0 = (uint8_t*) scratch + gu_bytes;
+    float* h_scales = (float*) ((uint8_t*) scratch + gu_bytes + q8_bytes);
+    {
+        const dim3 grid((unsigned) (2 * FF / GU_ROWS), (unsigned) cap_groups);
+        gu_grouped_kernel_q8<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales, gate_up,
+                                                   (int) cap_entries);
+        check("moe_grouped_s2_q8/gu", stream);
+    }
+    const long long pairs = cap_entries * (long long) FF;
+    if (x_scales != nullptr) {
+        const long long n_blocks = pairs >> 5;
+        const int warps = THREADS / 32;
+        swiglu_quantize_q8_0_scaled_kernel<<<(unsigned) ((n_blocks + warps - 1) / warps), THREADS, 0, cs>>>(
+            gate_up, pairs, h_q8_0, h_scales);
+        check("moe_grouped_s2_q8/swiglu_q8", stream);
+    } else {
+        swiglu_kernel<<<(unsigned) ((pairs + THREADS - 1) / THREADS), THREADS, 0, cs>>>(gate_up, pairs);
+        check("moe_grouped_s2_q8/swiglu", stream);
+        quantize_q8_0(gate_up, h_q8_0, cap_entries * (int64_t) FF, stream);
+    }
+    {
+        const dim3 grid((unsigned) (H / D_ROWS), (unsigned) cap_groups);
+        const float* hs = x_scales != nullptr ? h_scales : nullptr;
+        down_grouped_kernel_q8<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs, out);
+        check("moe_grouped_s2_q8/down", stream);
     }
 }
 

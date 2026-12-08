@@ -16,6 +16,7 @@
 // --only=NAME, --chunks=A,B.  Exit 77 without a CUDA device of sm_80 or newer.
 #include "dacan/prefill/moe_fused_iq.hpp"
 #include "dacan/prefill/moe_mmq.hpp"
+#include "dacan/qwen_profile.hpp"   // N / FF / K — геометрия сборки (DACAN_QWEN4_35B: 2048/512/8)
 
 #include "ggml.h"
 
@@ -38,7 +39,8 @@ namespace {
 namespace mmq = dacan::prefill::mmq;
 namespace fused = dacan::prefill::fused;
 
-constexpr int N = 2560, FF = 640, K = 10, GROUP = 16;
+// геометрия — из профиля сборки (DACAN_QWEN4_35B переключает 2048/512 против 2560/640 и selected 8/10)
+constexpr int N = dacan::qwen::hidden, FF = dacan::qwen::expert_ff, K = dacan::qwen::selected, GROUP = 16;
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
@@ -62,17 +64,20 @@ bool mmq_ok(const Pair& p) { return mmq::supported((int) p.gu) && mmq::supported
 
 struct Geo {
     size_t gu_row, d_row, up_off, down_off, bytes;
+    size_t scale_off = 0;   // NVFP4: the {s_gate, s_up, s_down, 0} tail after the weights (DACAN 08.12.2026)
     explicit Geo(const Pair& p) {
         gu_row = ggml_row_size(p.gu, N);
         d_row = ggml_row_size(p.d, FF);
         up_off = gu_row * FF;
         down_off = 2 * up_off;
         bytes = down_off + d_row * N;
+        if (p.gu == GGML_TYPE_NVFP4 || p.d == GGML_TYPE_NVFP4) { scale_off = bytes; bytes += 16; }
     }
     fused::NativeGeom native(const Pair& p) const {
         fused::NativeGeom g;
         g.gu_type = (int) p.gu; g.d_type = (int) p.d; g.gu_row = gu_row; g.d_row = d_row; g.up_off = up_off;
         g.down_off = down_off;
+        g.scale_off = scale_off;
         return g;
     }
 };
@@ -88,6 +93,10 @@ void fill_matrix(uint8_t* m, ggml_type t, int64_t rows, int64_t cols, std::mt199
     std::uniform_real_distribution<float> sc(lo, 6.0f * lo);
     for (size_t i = 0; i < nb * bs; ++i) m[i] = (uint8_t) byte(rng);
     for (size_t b = 0; b < nb; ++b) {
+        if (t == GGML_TYPE_NVFP4) {   // d[4]: valid UE4M3 scale bytes (0x7F would be NaN->0); every E2M1 code is valid
+            for (int k = 0; k < 4; ++k) m[b * bs + k] = (uint8_t) (((120 + (int) (rng() % 4)) << 3) | (int) (rng() % 8));
+            continue;
+        }
         const ggml_fp16_t h = ggml_fp32_to_fp16(sc(rng));
         std::memcpy(m + b * bs, &h, 2);
         if (t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q5_K || t == GGML_TYPE_Q5_1) {   // the minimum's scale, either sign
@@ -100,6 +109,10 @@ std::vector<uint8_t> make_blob(const Pair& p, const Geo& g, std::mt19937& rng) {
     std::vector<uint8_t> b(g.bytes);
     fill_matrix(b.data(), p.gu, 2 * FF, N, rng);
     fill_matrix(b.data() + g.down_off, p.d, N, FF, rng);
+    if (g.scale_off) {   // NVFP4: the expert's global scales {s_gate, s_up, s_down, 0}
+        const float tail[4] = {0.75f, 1.25f, 0.9f, 0.0f};
+        std::memcpy(b.data() + g.scale_off, tail, sizeof(tail));
+    }
     return b;
 }
 
@@ -111,6 +124,13 @@ void dequant(const Pair& p, const Geo& g, const std::vector<uint8_t>& b, std::ve
     dn.resize((size_t) N * FF);
     for (int r = 0; r < 2 * FF; ++r) tg->to_float(b.data() + (size_t) r * g.gu_row, gu.data() + (size_t) r * N, N);
     for (int r = 0; r < N; ++r) td->to_float(b.data() + g.down_off + (size_t) r * g.d_row, dn.data() + (size_t) r * FF, FF);
+    if (g.scale_off) {   // NVFP4: ggml's to_float decodes the blocks only - the global scales come from the tail
+        float sc[4];
+        std::memcpy(sc, b.data() + g.scale_off, sizeof(sc));
+        for (size_t i = 0; i < (size_t) FF * N; ++i) gu[i] *= sc[0];                                  // gate rows
+        for (size_t i = (size_t) FF * N; i < (size_t) 2 * FF * N; ++i) gu[i] *= sc[1];                // up rows
+        for (float& v : dn) v *= sc[2];                                                                // down
+    }
 }
 
 // activations: N(0, 1) with a few large values (the hidden state has outliers); token `zero` all zero
@@ -256,7 +276,8 @@ struct Err {
 };
 // y_a[row_a(i)] against y_b[row_b(i)] for every pair i (rows of N values)
 template <typename RA, typename RB>
-Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, RB row_b, size_t pairs) {
+Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, RB row_b, size_t pairs,
+            const char* what = "a") {
     double e2 = 0, r2 = 0;
     Err out;
     for (size_t i = 0; i < pairs; ++i) {
@@ -264,7 +285,12 @@ Err compare(const std::vector<float>& a, RA row_a, const std::vector<float>& b, 
         const float* yb = b.data() + (size_t) row_b(i) * N;
         double me = 0, mr = 0;
         for (int o = 0; o < N; ++o) {
-            if (!std::isfinite(ya[o])) throw std::runtime_error("a non-finite output");
+            if (!std::isfinite(ya[o])) {
+                char msg[160];
+                std::snprintf(msg, sizeof msg, "a non-finite output (%s: pair %zu of %zu, row %lld, offset %d)",
+                              what, i, pairs, (long long) (int64_t) row_a(i), o);
+                throw std::runtime_error(msg);
+            }
             const double d = (double) ya[o] - yb[o];
             e2 += d * d;
             r2 += (double) yb[o] * yb[o];
@@ -388,13 +414,31 @@ void reference_part(const Pair& p, cudaStream_t s) {
         });
     for (auto& t : th) t.join();
 
+    {   // диагностика покрытия: гистограмма NaN dm-строк по экспертам
+        std::vector<int64_t> nan_rows;
+        for (int64_t rr = 0; rr < rows; ++rr)
+            if (!std::isfinite(y_f[(size_t) rr * N])) nan_rows.push_back(rr);
+        if (!nan_rows.empty()) {
+            std::vector<int> per_e(E, 0);
+            std::vector<char> isnan_row((size_t) rows, 0);
+            for (int64_t rr : nan_rows) isnan_row[(size_t) rr] = 1;
+            int matched = 0;
+            for (int64_t i = 0; i < rows; ++i)
+                if (isnan_row[(size_t) slot[(size_t) i]]) { ++per_e[(size_t) ids[(size_t) i]]; ++matched; }
+            std::printf("  fused NaN dm rows: %zu, matched routes %d; per expert", nan_rows.size(), matched);
+            for (int e = 0; e < E; ++e)
+                if (per_e[(size_t) e]) std::printf(" e%d:%d(cnt %d, off %d)", e, per_e[(size_t) e], r.cnt[(size_t) e],
+                                                   r.off[(size_t) e]);
+            std::printf("\n");
+        }
+    }
     auto pair = [](size_t i) { return (int64_t) i; };
     auto mrow = [&](size_t i) { return (int64_t) r.row_of[i]; };
     auto frow = [&](size_t i) { return (int64_t) slot[i]; };
-    const Err em = mq ? compare(y_mmq, mrow, ref, pair, (size_t) rows) : Err{};
-    const Err ef = compare(y_f, frow, ref, pair, (size_t) rows);
-    const Err efm = mq ? compare(y_f, frow, y_mmq, mrow, (size_t) rows) : Err{};
-    const Err e2 = compare(y_f, frow, ref2, pair, (size_t) rows);
+    const Err em = mq ? compare(y_mmq, mrow, ref, pair, (size_t) rows, "MMQ") : Err{};
+    const Err ef = compare(y_f, frow, ref, pair, (size_t) rows, "fused");
+    const Err efm = mq ? compare(y_f, frow, y_mmq, mrow, (size_t) rows, "fused-vs-MMQ") : Err{};
+    const Err e2 = compare(y_f, frow, ref2, pair, (size_t) rows, "fused-vs-model");
     std::printf("  fused vs the int8-rounded model (same activation / H rounding, double sums): rel RMS %.3e  worst %.3e\n",
                 e2.rms, e2.worst);
     if (e2.rms > 2e-3 || e2.worst > 3e-2)
@@ -639,12 +683,14 @@ int main(int argc, char** argv) {
 #else
         setenv("DACAN_PF_FUSED", "1", 1);
         setenv("DACAN_PF_FUSED_KQ", "1", 1);   // (the HIP build's Q4_K / Q5_K / Q5_1 / Q8_0 pairs)
+        setenv("DACAN_PF_FUSED_NVFP4", "1", 1);   // DACAN (08.12.2026): the NVFP4 pair (and its MMQ arm)
+        setenv("DACAN_MMQ_NVFP4", "1", 1);
 #endif
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
         // gfx12: only the native kernels exist (fused::available() is the Q2_0 pack's), so they decide there
         if (!fused::available() && !fused::native_supported(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL)) {
-            std::printf("the fused kernels need sm_80 or newer (or gfx11 / gfx12 matrix cores): skipped\n");
+            std::printf("the fused kernels need sm_75 or newer (or gfx11 / gfx12 matrix cores): skipped\n");
             return 77;
         }
         if (!mmq::built()) { std::printf("no MMQ in this build\n"); return 1; }
@@ -657,7 +703,9 @@ int main(int argc, char** argv) {
             {GGML_TYPE_Q5_K, GGML_TYPE_Q5_1, "Q5_K / Q5_1"},         {GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, "Q5_K / Q8_0"},
             // the Coder IQ1_M pack's other pairs (appended: the default timing set takes pairs 0, 1, 4, 3 by index)
             {GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL, "IQ2_S / IQ4_NL"},   {GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0, "IQ3_XXS / Q2_0"},
-            {GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, "IQ3_S / Q2_0"},       {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"}};
+            {GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, "IQ3_S / Q2_0"},       {GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, "IQ4_XS / IQ4_NL"},
+            // DACAN (08.12.2026): the scaled NVFP4 pair (a {s_gate, s_up, s_down, 0} tail in the blob)
+            {GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, "NVFP4 / NVFP4"}};
         const char* only = nullptr;   // --only=NAME: the pairs whose name contains NAME
         for (int i = 1; i < argc; ++i)
             if (std::strncmp(argv[i], "--only=", 7) == 0) only = argv[i] + 7;
@@ -679,7 +727,8 @@ int main(int argc, char** argv) {
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
         for (const Pair& p : pairs) {
             if (only ? std::string(p.name).find(only) == std::string::npos : p.gu == GGML_TYPE_Q4_K || p.gu == GGML_TYPE_Q5_K) continue;
-            if (!fused::native_supported((int) p.gu, (int) p.d))
+            if (!fused::native_supported((int) p.gu, (int) p.d,
+                                         p.gu == GGML_TYPE_NVFP4 || p.d == GGML_TYPE_NVFP4))   // NVFP4 pairs are scaled
                 throw std::runtime_error(std::string(p.name) + ": not covered by the native kernels");
             if (ref) reference_part(p, s);
         }

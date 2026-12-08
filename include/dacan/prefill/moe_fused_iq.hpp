@@ -1,6 +1,7 @@
 // include/dacan/prefill/moe_fused_iq.hpp - #136: the fused int8 prompt experts (moe_fused.hpp) for the native GGUF
 // packs (tools/iq_pack.py: an expert is its raw GGUF slices [gate rows | up rows | down rows], formats per layer in
-// expert_layout().fmt), opt-in with the same DACAN_PF_FUSED=1 (NVIDIA sm_80 and newer; sm_75 and HIP: MMQ).
+// expert_layout().fmt), opt-in with the same DACAN_PF_FUSED=1 (NVIDIA sm_75 and newer - Turing via m8n8k16 and
+// synchronous activation loads, DACAN 08.12.2026; HIP gfx11/gfx12 via the w11 kernels; elsewhere MMQ).
 //
 // The grouping on the GPU (fused::group), the per-expert pointers (fused::Batch: a cache slot or a ring slot, no
 // gather) and the launch shape are the Q2_0 path's.  What differs is the load stage: the i-quant blocks are decoded to
@@ -10,6 +11,8 @@
 //
 // Covered: gate/up IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; down Q2_0, IQ4_NL - every layer of the IQ2_XS,
 // IQ3_XXS and IQ3_S packs but the IQ1_M ones (which MMQ does not cover either).  Other layers keep MMQ.
+// DACAN (08.12.2026): NVFP4 (40) gate/up and down too - opt-in DACAN_PF_FUSED_NVFP4=1 (CUDA sm_75+, the w11 kernels
+// on gfx906/gfx11), the layer must be scaled (the blob's {s_gate, s_up, s_down, 0} tail at NativeGeom::scale_off).
 #pragma once
 
 #include "dacan/prefill/moe_fused.hpp"
@@ -24,10 +27,13 @@ struct NativeGeom {
     int gu_type = -1, d_type = -1;    ///< ggml types
     size_t gu_row = 0, d_row = 0;     ///< bytes per gate/up row and per down row
     size_t up_off = 0, down_off = 0;  ///< inside the blob
+    size_t scale_off = 0;             ///< NVFP4: the blob's tail {s_gate, s_up, s_down, 0} (scaled layouts)
 };
 
-/// enabled() (DACAN_PF_FUSED=1 on sm_80+), and the kernels cover this gate/up and down pair on this device.
-bool native_supported(int gu_type, int d_type);
+/// enabled() (DACAN_PF_FUSED=1 on sm_75+ / the WMMA cores), and the kernels cover this gate/up and down pair on this device.
+/// NVFP4 (type 40) requires a scaled layer (the blob's {s_gate, s_up, s_down, 0} tail): without it the kernels would
+/// read the first bytes of the quantized weights as the global scales, so `scaled` defaults to false (safe).
+bool native_supported(int gu_type, int d_type, bool scaled = false);
 
 /// x [rows][cols] FP32 -> `xa` (act_bytes(rows, cols)): int8 per 32 values in natural order, the native kernels' form.
 void quantize_act_native(const float* x, int64_t rows, int64_t cols, void* xa, void* stream);

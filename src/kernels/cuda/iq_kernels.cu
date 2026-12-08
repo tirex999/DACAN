@@ -651,13 +651,13 @@ template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each CUDA architecture of the build, hence two lists rather than one.
 // DACAN: 40 (NVFP4) in all three - no Split<40>, so it takes the per-entry kernels (Fmt<40>::dot per column).
-#ifdef DACAN_Q6K_EXPERTS   // opt-in build (-DDACAN_Q6K_EXPERTS=ON): one more instance per kernel, loaded at start
+// DACAN (08.12.2026): Q6_K (14) - gu and mmvq unconditionally (the Fmt<14> kernel exists; only the FP16 decoder
+// stays under DACAN_Q6K_EXPERTS); the down role gains 14 and the i-quants/K-quants the packs used to leave on
+// other paths, so every listed format can take any role (all quants, all roles).
 #define DACAN_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(14) X(6) X(2) X(3) X(8) X(40)
-#else
-#define DACAN_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(6) X(2) X(3) X(8) X(40)
-#endif
-#define DACAN_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(40)
-#define DACAN_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(7) X(6) X(2) X(3) X(8) X(40)
+#define DACAN_D_FMTS(X) X(20) X(23) X(42) X(7) X(6) X(2) X(3) X(8) X(40) \
+                        X(12) X(13) X(14) X(16) X(17) X(18) X(21) X(22) X(29)
+#define DACAN_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(14) X(7) X(6) X(2) X(3) X(8) X(40)
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -2020,6 +2020,36 @@ __device__ void dq_nvfp4(const void* vx, int64_t ibs, dst_t* yy, int tid, float 
     }
 }
 
+// DACAN (08.12.2026): MXFP4 (39), llama.cpp's dequantize_block_mxfp4 folded onto a 256-value superblock: 8 blocks of
+// 32; the scale is E8M0 (a power of two), the codes are the doubled kvalues_fp4 - hence * 0.5.
+template<typename dst_t>
+__device__ void dq_mxfp4(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_mxfp4* x = (const block_mxfp4*) vx + ibs * (QK_K / QK_MXFP4);
+    const int ib = tid % 8, il = tid / 8;
+    const float d = exp2f((float) ((int) x[ib].e - 127)) * 0.5f;
+    dst_t* y = yy + 32 * ib;
+    for (int j = 0; j < 4; ++j) {
+        const int iqs = 4 * il + j;                   // llama.cpp's dequantize_block_mxfp4 for pairs iqs, iqs + 16
+        y[iqs] = cvt<dst_t>(d * (float) kvalues_fp4[x[ib].qs[iqs] & 0x0F]);
+        y[iqs + 16] = cvt<dst_t>(d * (float) kvalues_fp4[x[ib].qs[iqs] >> 4]);
+    }
+}
+// DACAN (08.12.2026): Q2_K (10), llama.cpp's dequantize_row_q2_K folded onto 32 threads: thread tid writes the 8
+// values 16 c + 8 hh (c = tid / 2, hh = tid % 2) of the super-block; chunk c takes its scale from scales[2 c]'s low
+// nibble and its min from scales[2 c + 1]'s high nibble, qs 32 bytes a 4-chunk group, 2-bit shift 2 (c % 4).
+template<typename dst_t>
+__device__ void dq_q2_k(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const block_q2_K* x = (const block_q2_K*) vx + ibs;
+    const int c = tid / 2, hh = tid % 2;
+    const float2 dm = __half22float2(x->dm);
+    const float dl = dm.x * (float) (x->scales[2 * c] & 0xF);
+    const float ml = dm.y * (float) (x->scales[2 * c + 1] >> 4);
+    const uint8_t* q = x->qs + 32 * (c / 4) + 8 * hh;
+    const int shift = 2 * (c % 4);
+    dst_t* y = yy + 16 * c + 8 * hh;
+    for (int l = 0; l < 8; ++l) y[l] = cvt<dst_t>(dl * (float) ((q[l] >> shift) & 3) - ml);
+}
+
 #ifdef DACAN_SM75_NVFP4_PREFILL
 // NVFP4 stores eight positive magnitudes followed by the same magnitudes with
 // a negative sign. An immediate lookup avoids divergent constant-memory loads.
@@ -2062,6 +2092,8 @@ template<typename dst_t>
 __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs, dst_t* y, int tid, float gs = 1.0f) {
     switch (ty) {
         case 40: dq_nvfp4(vx, ibs, y, tid, gs); break;
+        case 39: dq_mxfp4(vx, ibs, y, tid); break;   // DACAN (08.12.2026)
+        case 10: dq_q2_k(vx, ibs, y, tid); break;    // DACAN (08.12.2026)
         case 16: dq_iq2_xxs(vx, ibs, y, tid); break;
         case 17: dq_iq2_xs(vx, ibs, y, tid); break;
         case 18: dq_iq3_xxs(vx, ibs, y, tid); break;
@@ -2107,6 +2139,7 @@ __global__ void dequant_gu_kernel(int ty, const void* __restrict__ gate, const v
 // the types dq_dispatch dequantizes
 bool is_iq(int t) {
     return t == 40 ||   // DACAN: NVFP4
+           t == 39 || t == 10 ||   // DACAN (08.12.2026): MXFP4, Q2_K - the decoders above
            t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 22 || t == 23 || t == 29 || t == 42 || t == 11 ||
 #ifdef DACAN_Q6K_EXPERTS
            t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 2 || t == 3 || t == 8;
@@ -2942,6 +2975,8 @@ size_t iq_row_bytes(int t, int64_t n) noexcept {
         case 3: return (size_t) (n / 32) * sizeof(block_q4_1);
         case 8: return (size_t) (n / 32) * sizeof(block_q8_0);
         case 40: return (size_t) (n / QK_NVFP4) * sizeof(block_nvfp4);   // DACAN: NVFP4
+        case 39: return (size_t) (n / QK_MXFP4) * sizeof(block_mxfp4);   // DACAN (08.12.2026): MXFP4
+        case 10: return (size_t) (n / QK_K) * sizeof(block_q2_K);        // DACAN (08.12.2026): Q2_K
         case 30: return (size_t) n * 2;   // BF16: the token embedding only (iq_embed_rows, iq_dequant_f32)
         default: return 0;
     }

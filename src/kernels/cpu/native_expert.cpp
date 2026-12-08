@@ -7,6 +7,7 @@
 #include "dacan/kernels/cpu/iq_avx2.hpp"
 #include "dacan/kernels/cpu/iq_avx1.hpp"
 #include "dacan/kernels/cpu/kq_avx2.hpp"
+#include "dacan/kernels/cpu/kq_avx512.hpp"
 #include "dacan/kernels/cpu/nvfp4_avx512.hpp"
 #include "dacan/kernels/cpu/expert_layout.hpp"
 
@@ -38,7 +39,8 @@ bool native_experts_available() noexcept { return true; }
 // has checked what the CPU can run.  A function in a wide-ISA file may use that ISA anywhere in its body, so an
 // answer that is only a comparison must not come from one (#795).
 bool iq512_supported(int type) noexcept {
-    return type == 16 || type == 17 || type == 18 || type == 21 || type == 22;
+    // 23 (IQ4_XS): DACAN 08.12.2026 — Fmt<23> в iq_avx512.cpp (та же арифметика, что AVX2 Fmt32<23>)
+    return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 23;
 }
 
 bool iq256_supported(int type) noexcept {
@@ -46,6 +48,10 @@ bool iq256_supported(int type) noexcept {
 }
 
 bool kq256_supported(int type) noexcept { return type == 12 || type == 7 || type == 8; }
+
+// DACAN (08.12.2026): Q4_K and Q6_K on AVX-512 (kq_avx512.cpp), bit-exact with ggml's AVX2 dot.  Q5_1/Q8_0 stay
+// on kq_avx2: their 32-value blocks mean a 512-bit vector spans two blocks, and that changes ggml's float sum order.
+bool kq512_supported(int type) noexcept { return type == 12 || type == 13 || type == 14; }
 
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
     init_once();
@@ -91,9 +97,13 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 
 namespace {
 // Q8_K (the activations of every i-quant row): ggml-cpu's x86 quantizer is the scalar reference, ~3 us per token
-// and layer on the host before the pool can start; q8k_quant_avx2 writes the same bytes.  cpu_avx2_ok() too:
-// iq_avx2.cpp is compiled for AVX2 (an AVX-only CPU, or DACAN_FORCE_ISA=avx, keeps ggml's).  DACAN_NO_Q8K_AVX2=1:
-// ggml's on any CPU.
+// and layer on the host before the pool can start; q8k_quant_avx512 / q8k_quant_avx2 write the same bytes.
+// DACAN (08.12.2026): AVX-512 first (iq_avx512.cpp), then AVX2; DACAN_NO_Q8K_AVX512=1 / DACAN_NO_Q8K_AVX2=1 keep
+// the narrower copy, DACAN_NO_Q8K_AVX1=1 keeps ggml's scalar reference on AVX-only CPUs.
+bool q8k_avx512(int type) {
+    static const bool on = cpu_avx512_ok() && std::getenv("DACAN_NO_Q8K_AVX512") == nullptr;
+    return on && type == (int) GGML_TYPE_Q8_K;
+}
 bool q8k_avx2(int type) {
     static const bool on = cpu_avx2_ok() && std::getenv("DACAN_NO_Q8K_AVX2") == nullptr;
     return on && type == (int) GGML_TYPE_Q8_K;
@@ -107,12 +117,14 @@ bool q8k_avx1(int type) {
 }  // namespace
 
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
+    if (q8k_avx512(f.gu_act)) { q8k_quant_avx512(x, dst, f.n_embd); return; }
     if (q8k_avx2(f.gu_act)) { q8k_quant_avx2(x, dst, f.n_embd); return; }
     if (q8k_avx1(f.gu_act)) { q8k_quant_avx1(x, dst, f.n_embd); return; }
     traits(f.gu_act)->from_float(x, dst, f.n_embd);
 }
 
 void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
+    if (q8k_avx512(f.d_act)) { q8k_quant_avx512(h, dst, f.n_ff); return; }
     if (q8k_avx2(f.d_act)) { q8k_quant_avx2(h, dst, f.n_ff); return; }
     if (q8k_avx1(f.d_act)) { q8k_quant_avx1(h, dst, f.n_ff); return; }
     traits(f.d_act)->from_float(h, dst, f.n_ff);
@@ -166,6 +178,8 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     // size, no #152 rule).  Opt-in, DACAN_KQ256=1: measured no faster in the engine (a window's expert groups hold
     // ~1.4 tokens and the weights stay in L1 across ggml's per-token calls; 1.01-1.13x in native_expert_parity).
     static const bool kq = [] { const char* v = std::getenv("DACAN_KQ256"); return cpu_avx2_ok() && v != nullptr && std::atoi(v) != 0; }();
+    // DACAN (08.12.2026): the AVX-512 Q4_K kernel, opt-in like kq256 (DACAN_KQ512=1) and preferred over it.
+    static const bool kq512 = [] { const char* v = std::getenv("DACAN_KQ512"); return cpu_avx512_ok() && v != nullptr && std::atoi(v) != 0; }();
     // DACAN (27.09.2026): the expert's global scales (NVFP4 from ModelOpt), on the row results before SiLU - as
     // llama.cpp applies its `.scale` tensors
     float sg = 1.f, su = 1.f;
@@ -190,6 +204,10 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
                 ff[t][r] = (g / (1.f + std::exp(-g))) * u;
             }
         }
+        return;
+    }
+    if (kq512 && kq512_supported(f.gu_type) && nt >= 2) {
+        kq512_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
     if (kq && f.gu_type == 12 && nt >= 2) {   // one token: ggml's own dot below (the same bits, less overhead)
@@ -264,9 +282,28 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         }
         return;
     }
+    static const bool kq512 = [] { const char* v = std::getenv("DACAN_KQ512"); return cpu_avx512_ok() && v != nullptr && std::atoi(v) != 0; }();
+    if (kq512 && kq512_supported(f.d_type) && nt >= 2) {   // Q4_K down on AVX-512 (bit-exact, see kq_avx512.cpp)
+        kq512_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
     if (cpu_avx2_ok() && kq && nt >= 2 && (f.d_type == 7 || f.d_type == 8)) {   // Q5_1 / Q8_0 down: bit-exact, any group size
         kq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
+    }
+    // DACAN (08.12.2026): i-квантовые down-строки (IQ2_S, IQ3_S, IQ4_XS и т.д.) - те же мультитокенные ядра, что
+    // у gate/up: на AVX-512 CPU - iq512_rows, на AVX2 - iq256_rows.  Раньше такие типы падали в однопоточный vec_dot.
+    static const bool cpu512 = cpu_avx512_ok();
+    static const bool iq512_on = std::getenv("DACAN_NO_IQ512") == nullptr;
+    if (iq512_on && nt >= mt_min && (iq512_supported(f.d_type) || (!cpu512 && iq256_supported(f.d_type)))) {
+        if (cpu512 && iq512_supported(f.d_type)) {
+            iq512_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+            return;
+        }
+        if (cpu_avx2_ok() && iq256_supported(f.d_type)) {
+            iq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+            return;
+        }
     }
     if (cpu_avx2_ok() && nt >= mt_min && f.d_type == 20 && iq4nl_mt) {   // #152: the same rule as the gate/up rows
         iq4nl256_down_rows(blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);

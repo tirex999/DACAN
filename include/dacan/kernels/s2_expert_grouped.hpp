@@ -105,6 +105,11 @@ void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start,
 void moe_group_resident(const int32_t* ids, int n, int k_per_tok, const uint8_t* base, int64_t blob,
                         unsigned long long* grp_ptr, int32_t* grp_start, int32_t* counts, int32_t* ent_dst,
                         int32_t* ent_tok, void* stream);
+/// The same grouping for Q8_0 expert blobs (DACAN 08.12.2026): `blob` is the Q8_0 layout from tools/mtp_rt.py's
+/// `blob_of_q8` (3*H*FF code bytes + H*FF*17/16 scale bytes).
+void moe_grouped_s2_q8(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
+                       const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries,
+                       const uint8_t* x_q8_0, const float* x_scales, void* scratch, float* out, void* stream);
 void moe_hit_select_multi(const int32_t* ids, const int32_t* res_row, int n, int n_expert, int32_t* slot, int32_t* dst,
                           int32_t* count, void* stream);
 void moe_hit_grouped_s2_multi(const uint8_t* blob_base, const int32_t* slot_index, const int32_t* dst_index,

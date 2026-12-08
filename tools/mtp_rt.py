@@ -39,6 +39,27 @@ def q8_0(x: np.ndarray) -> bytes:
     return out.tobytes()
 
 
+def blob_of_q8(gu: np.ndarray, dn: np.ndarray) -> bytes:
+    """Interleave a Q8_0 gate/up pair and separate code and scale planes: [gu codes | dn codes | gu d | dn d].
+
+    A Q8_0 block is 34 bytes (fp16 d + 32 int8), so the blob is 3*H*FF code bytes plus H*FF*17/16 scale bytes -
+    the engine's q8 MTP path (`moe_grouped_s2_q8`) reads exactly this layout.
+    """
+    hidden = dn.shape[0]
+    ff = gu.shape[0] // 2
+    if hidden % 32 or ff % 32 or gu.shape != (2 * ff, hidden // 32 * 34) or dn.shape != (hidden, ff // 32 * 34):
+        raise ValueError(f"inconsistent Q8_0 expert rows: {gu.shape} and {dn.shape}")
+    gub = gu.reshape(2 * ff, hidden // 32, 34)
+    inter = np.empty_like(gub)
+    inter[0::2] = gub[:ff]
+    inter[1::2] = gub[ff:]
+    dnb = dn.reshape(hidden, ff // 32, 34)
+    parts = [inter[:, :, 2:].tobytes(), dnb[:, :, 2:].tobytes(), inter[:, :, :2].tobytes(), dnb[:, :, :2].tobytes()]
+    out = b"".join(parts)
+    assert len(out) == gu.nbytes + dn.nbytes, len(out)
+    return out
+
+
 def blob_of(gu: np.ndarray, dn: np.ndarray) -> bytes:
     """Interleave a Q2_0 gate/up pair and separate code and scale planes."""
     hidden = dn.shape[0]
@@ -69,13 +90,17 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     r = gguf.GGUFReader(a.gguf)
     tens = {t.name: t for t in r.tensors}
-    gu = np.asarray(tens["mtp.layers.0.mlp.experts.gate_up_proj"].data)
+    gu_t = tens["mtp.layers.0.mlp.experts.gate_up_proj"]
+    gu = np.asarray(gu_t.data)
     dn = np.asarray(tens["mtp.layers.0.mlp.experts.down_proj"].data)
     if gu.ndim != 3 or dn.ndim != 3 or gu.shape[0] != dn.shape[0]:
         raise ValueError(f"inconsistent expert counts: {gu.shape} and {dn.shape}")
+    fmt = "q8_0" if int(gu_t.tensor_type) == 8 else "q2_0"   # ggml: GGML_TYPE_Q8_0 == 8
+    blob = blob_of_q8 if fmt == "q8_0" else blob_of
     with open(out / "experts.bin", "wb") as f:
         for e in range(gu.shape[0]):
-            f.write(blob_of(gu[e], dn[e]))
+            f.write(blob(gu[e], dn[e]))
+    (out / "experts.fmt").write_text(fmt + "\n", encoding="utf-8")
     lines = []
     off = 0
     with open(out / "dense.bin", "wb") as f:

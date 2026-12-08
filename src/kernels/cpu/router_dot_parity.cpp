@@ -6,6 +6,7 @@
 #include "dacan/kernels/cpu/expert_layout.hpp"
 #include "dacan/kernels/cpu/kq_avx1.hpp"
 #include "dacan/kernels/cpu/kq_avx2.hpp"
+#include "dacan/kernels/cpu/kq_avx512.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -63,6 +64,7 @@ int main() {
     };
     std::printf("router_dot_parity: %s (avx2 %d, avx %d)\n", cpu::cpu_name().c_str(), (int) cpu::cpu_avx2_ok(),
                 (int) cpu::cpu_avx1_ok());
+    if (cpu::cpu_avx512_ok()) run("avx512", cpu::bf16_rows_dot_multi_512);
     if (cpu::cpu_avx2_ok()) run("avx2", cpu::bf16_rows_dot_multi);
     if (cpu::cpu_avx1_ok()) run("avx", cpu::bf16_rows_dot_multi_avx1);
     std::printf("router_dot_parity: %d failures\n", failures);

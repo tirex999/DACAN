@@ -7914,8 +7914,15 @@ int main(int argc, char** argv) {
                 const int w = (st == 0) ? cur_dev : split_devs[(size_t) st - 1];   // the writer stage's card
                 const int r = split_devs[(size_t) st];                             // the reader stage's card
                 if (w == r) continue;
+                // DACAN_NO_PEER / DACAN_PEER_NO_P2P (test knob, same as peer_experts.cpp's): the hand-off
+                // pretends the pair has no P2P path, which sends it through mapped host memory instead.
+                static const bool no_peer = [] {
+                    const char* a = std::getenv("DACAN_NO_PEER");
+                    const char* b = std::getenv("DACAN_PEER_NO_P2P");
+                    return (a != nullptr && std::atoi(a) != 0) || (b != nullptr && std::atoi(b) != 0);
+                }();
                 int can = 0;
-                if (cudaDeviceCanAccessPeer(&can, r, w) != cudaSuccess || !can) {
+                if (no_peer || cudaDeviceCanAccessPeer(&can, r, w) != cudaSuccess || !can) {
                     std::fprintf(stderr, "dacan serve: the hand-off %d->%d has no peer link (CUDA%d -> CUDA%d)\n",
                                  st, st + 1, w, r);
                     continue;

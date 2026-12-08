@@ -15,6 +15,7 @@
 #include "dacan/kernels/s2_expert_grouped.hpp"
 #include "dacan/kernels/cpu/kq_avx1.hpp"
 #include "dacan/kernels/cpu/kq_avx2.hpp"
+#include "dacan/kernels/cpu/kq_avx512.hpp"
 
 #include <cuda_runtime.h>
 
@@ -2273,11 +2274,15 @@ void RouterLookahead::run() {
         for (int dj = 0; dj < depth_ && layer0 + dj < (int64_t) routers_.size(); ++dj) {
         layer = layer0 + dj;
         want.clear();
-        // The router dot is AVX2 (kq_avx2.cpp); a CPU without AVX2 (the experimental older-CPU builds) takes the AVX1
-        // one (kq_avx1.cpp) or, without AVX, the same sums in plain C++.  From the Dacan_Dirigo fork (rwkeyes): an
-        // AVX-only Xeon E5-2687W died here (vpmovzxwd) on its first request.  An estimate only (which experts to
-        // prefetch); the order of the additions differs between the three, the output does not depend on it.
-        if (dacan::kernels::cpu::cpu_avx2_ok()) {
+        // The router dot is AVX-512 (kq_avx512.cpp) where the CPU has it, else AVX2 (kq_avx2.cpp); a CPU without AVX2
+        // (the experimental older-CPU builds) takes the AVX1 one (kq_avx1.cpp) or, without AVX, the same sums in plain
+        // C++.  From the Dacan_Dirigo fork (rwkeyes): an AVX-only Xeon E5-2687W died here (vpmovzxwd) on its first
+        // request.  An estimate only (which experts to prefetch); the order of the additions differs between the
+        // four, the output does not depend on it.
+        if (dacan::kernels::cpu::cpu_avx512_ok()) {
+            dacan::kernels::cpu::bf16_rows_dot_multi_512(routers_[(size_t) layer].data(), (int) n_expert_, (int) n_embd_,
+                                                         x_.data(), (int) nt, logits.data());
+        } else if (dacan::kernels::cpu::cpu_avx2_ok()) {
             dacan::kernels::cpu::bf16_rows_dot_multi(routers_[(size_t) layer].data(), (int) n_expert_, (int) n_embd_,
                                                       x_.data(), (int) nt, logits.data());
         } else if (dacan::kernels::cpu::cpu_avx1_ok()) {

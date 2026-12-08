@@ -15,4 +15,7 @@ void iq512_gu_rows(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_
 void iq512_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                 float* const* out, int r0, int r1);
 
+/// q8_K quantization of one token's activations, ggml's reference bytes (DACAN 08.12.2026: AVX-512 branch).
+void q8k_quant_avx512(const float* x, void* y, int64_t k);
+
 }  // namespace dacan::kernels::cpu

@@ -6,6 +6,7 @@
 //     q8k_quant_parity            (DACAN_FORCE_ISA=avx: the AVX-2 copy is skipped, native_quant_* must equal ggml's)
 //     q8k_quant_parity --bench    ns per 2560-value row, ggml-cpu's and the AVX-2 copy
 #include "dacan/kernels/cpu/expert_layout.hpp"
+#include "dacan/kernels/cpu/iq_avx512.hpp"   // DACAN 08.12.2026: q8k_quant_avx512
 #include "dacan/kernels/cpu/iq_avx2.hpp"
 #include "dacan/kernels/cpu/iq_avx1.hpp"
 #include "dacan/kernels/cpu/native_expert.hpp"
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
     ggml_cpu_init();
     const ggml_from_float_t ref = quantize_row_q8_K_ref;
     const ggml_from_float_t gcpu = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
+    const bool avx512 = cpu::cpu_avx512_ok();
     const bool avx2 = cpu::cpu_avx2_ok();
     const bool avx1 = !avx2 && cpu::cpu_avx1_ok();   // the older CPUs' copy (checked wherever AVX exists)
     int failures = 0, checked = 0;
@@ -101,6 +103,7 @@ int main(int argc, char** argv) {
         const auto cs = cases(n);
         for (int ci = 0; ci < (int) cs.size(); ++ci) {
             failures += !same("ggml-cpu vs reference", n, ci, ref, gcpu, cs[(size_t) ci], bytes);
+            if (avx512) failures += !same("AVX-512 vs reference", n, ci, ref, cpu::q8k_quant_avx512, cs[(size_t) ci], bytes);
             if (avx2) failures += !same("AVX-2 vs reference", n, ci, ref, cpu::q8k_quant_avx2, cs[(size_t) ci], bytes);
             if (avx1) failures += !same("AVX1 vs reference", n, ci, ref, cpu::q8k_quant_avx1, cs[(size_t) ci], bytes);
             ++checked;
@@ -118,7 +121,8 @@ int main(int argc, char** argv) {
         failures += !same("native_quant_act", 2560, 0, ref, via_act, x, ggml_row_size(GGML_TYPE_Q8_K, 2560));
     for (const auto& x : cases(512))
         failures += !same("native_quant_h", 512, 0, ref, via_h, x, ggml_row_size(GGML_TYPE_Q8_K, 512));
-    std::printf("q8k_quant_parity: %d rows x 4 sizes, AVX-2 copy %s, AVX1 copy %s: %s\n", checked / 4,
+    std::printf("q8k_quant_parity: %d rows x 4 sizes, AVX-512 copy %s, AVX-2 copy %s, AVX1 copy %s: %s\n", checked / 4,
+                avx512 ? "checked" : "skipped (no AVX-512, or DACAN_FORCE_ISA)",
                 avx2 ? "checked" : "skipped (no AVX2, or DACAN_FORCE_ISA)",
                 avx1 ? "checked" : "skipped (AVX2 present, no AVX, or DACAN_FORCE_ISA)", failures ? "FAILED" : "identical");
     if (bench && (avx2 || avx1)) {
@@ -142,7 +146,8 @@ int main(int argc, char** argv) {
         };
         const double a = time("ggml-cpu", gcpu);
         const double b = avx2 ? time("AVX-2", cpu::q8k_quant_avx2) : time("AVX1", cpu::q8k_quant_avx1);
-        std::printf("  %.1fx\n", a / b);
+        const double c512 = avx512 ? time("AVX-512", cpu::q8k_quant_avx512) : b;
+        std::printf("  AVX-2 %.1fx, AVX-512 %.1fx of ggml-cpu\n", a / b, a / c512);
     }
     return failures ? 1 : 0;
 }

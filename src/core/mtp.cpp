@@ -87,6 +87,8 @@ const dacan::kernels::RopeScaling& mtp_rope() {
     return plain;
 }
 constexpr int GGML_Q8_0 = 8;
+// DACAN (08.12.2026): the Q8_0 expert blob: 3*H*FF code bytes plus one fp16 d per 32-value block.
+constexpr uint64_t kMtpBlobQ8 = 3ull * (uint64_t) dacan::qwen::hidden * dacan::qwen::expert_ff * 17 / 16;
 constexpr int GGML_Q4_0 = 2;
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -322,9 +324,20 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
         vram_ += blob.size();
         if (q4_ && !make_q4_dense(blob, err)) return false;
     }
+    // DACAN (08.12.2026): the routed experts' blob may be Q8_0 (rt written by mtp_rt.py from a q8_0 MTP GGUF);
+    // experts.fmt names the layout, absent means the original Q2_0.
+    experts_q8_ = false;
+    {
+        std::FILE* ff = std::fopen((rt_dir + "/experts.fmt").c_str(), "rb");
+        if (ff != nullptr) {
+            char b[16] = {};
+            if (std::fgets(b, sizeof b, ff) != nullptr) experts_q8_ = std::strstr(b, "q8_0") != nullptr;
+            std::fclose(ff);
+        }
+    }
     // ---- the 512 routed experts, one blob each
     if (shared == nullptr) {
-        const uint64_t bytes = (uint64_t) g.n_expert * dacan::kernels::cpu::BLOB;
+        const uint64_t bytes = (uint64_t) g.n_expert * (experts_q8_ ? kMtpBlobQ8 : (uint64_t) dacan::kernels::cpu::BLOB);
         // Loader fix (0.1.15+loaderfix.2): each 64 MiB read below reached the disk as ~16k 4095-byte reads under
         // MSVC's `basic_filebuf::xsgetn`, which is what made 675 MiB of drafter experts take minutes.
         FILE* f = std::fopen((rt_dir + "/experts.bin").c_str(), "rb");
@@ -995,11 +1008,16 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
                 native_route_resident(logits_, ids_, w_, rr_res_, T, rr_margin_, rr_lo_, rr_hi_, nullptr, cs);
             } catch (const std::exception& e) { err = std::string("mtp route-resident: ") + e.what(); return false; }
         }
-        moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) dacan::kernels::cpu::BLOB, grp_ptr_,
+        moe_group_resident(ids_, (int) (T * K), (int) K, experts_,
+                           (int64_t) (experts_q8_ ? kMtpBlobQ8 : (uint64_t) dacan::kernels::cpu::BLOB), grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
         quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
-        moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
-                       hit_xs_, hit_scratch_, parts_, cs);
+        if (experts_q8_)
+            moe_grouped_s2_q8(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K,
+                              hit_xq_, hit_xs_, hit_scratch_, parts_, cs);
+        else
+            moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
+                           hit_xs_, hit_scratch_, parts_, cs);
         if (branch_on) {
             if (cudaStreamWaitEvent(cs, sh_join_, 0) != cudaSuccess) { err = "mtp: the shared expert's join"; return false; }
         } else {

@@ -152,6 +152,31 @@ template <> struct Fmt<21> {   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4]
     }
 };
 
+template <> struct Fmt<23> {   // IQ4_XS: d, scales_h, scales_l[4], qs[128] — 136 B, 8 под-блоков по 32 со знаком (ls - 32)
+    // Та же арифметика, что Fmt32<23> в iq_avx2.cpp: кодовая таблица IQ4_NL по 16 значений на 128-битную дорожку,
+    // ниббл-байт даёт значения j и j + 16; знак кодового слова уходит в знак активации (mask_sub_epi8), а знаковая
+    // 6-битная шкала под-блока (два ниббла scales_l + два бита scales_h, минус 32) — в int16-операнд madd_epi16.
+    static constexpr int bytes = 136;
+    static constexpr float K = 1.0f;
+    static inline void decode(const uint8_t* b, int j, __m512i& g, __mmask64& m, __m512i& sc) {
+        const int H = 2 * j;
+        const __m512i values = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*) kvalues_iq4nl));
+        const __m512i bits = _mm512_loadu_si512((const void*) (b + 8 + 16 * H));
+        const __m512i m4 = _mm512_set1_epi8(0x0f);
+        const __m512i lo = _mm512_shuffle_epi8(values, _mm512_and_si512(bits, m4));
+        const __m512i hi = _mm512_shuffle_epi8(values, _mm512_and_si512(_mm512_srli_epi16(bits, 4), m4));
+        // 64 значения в естественном порядке: [низ H, верх H, низ H+1, верх H+1] (по 16 байт)
+        const __m512i idx = _mm512_set_epi64(11, 10, 3, 2, 9, 8, 1, 0);
+        const __m512i q4 = _mm512_permutex2var_epi64(lo, idx, hi);
+        g = _mm512_abs_epi8(q4);
+        m = _mm512_cmp_epi8_mask(q4, _mm512_setzero_si512(), _MM_CMPINT_LT);
+        auto ls_of = [&](int h) {
+            return (int) (((b[4 + (h >> 1)] >> (4 * (h & 1))) & 0xf) | (((u16(b + 2) >> (2 * h)) & 3) << 4)) - 32;
+        };
+        sc = scales4(ls_of(H), ls_of(H), ls_of(H + 1), ls_of(H + 1));
+    }
+};
+
 template <int TY, int NT>
 inline void row_dot(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
     __m512 accf[NT];
@@ -250,6 +275,7 @@ void iq512_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, 
         case 18: gu_rows_nt<18>(nt, blob, gu_row, up_off, n, act, ff, r0, r1); break;
         case 21: gu_rows_nt<21>(nt, blob, gu_row, up_off, n, act, ff, r0, r1); break;
         case 22: gu_rows_nt<22>(nt, blob, gu_row, up_off, n, act, ff, r0, r1); break;
+        case 23: gu_rows_nt<23>(nt, blob, gu_row, up_off, n, act, ff, r0, r1); break;
         default: break;
     }
 }
@@ -262,7 +288,62 @@ void iq512_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void*
         case 18: dot_rows_nt<18>(nt, w, row_bytes, n, act, out, r0, r1); break;
         case 21: dot_rows_nt<21>(nt, w, row_bytes, n, act, out, r0, r1); break;
         case 22: dot_rows_nt<22>(nt, w, row_bytes, n, act, out, r0, r1); break;
+        case 23: dot_rows_nt<23>(nt, w, row_bytes, n, act, out, r0, r1); break;
         default: break;
+    }
+}
+
+// ggml's quantize_row_q8_K_ref байт-в-байт, как q8k_quant_avx2 (iq_avx2.cpp), в AVX-512: та же IEEE-арифметика
+// (умножение на iscale, добавка 1.5*2^23, мантисса, MIN(127), знаковое расширение), тот же первый-по-порядку
+// максимум знака и те же bsums; DACAN_NO_Q8K_AVX512=1 оставляет AVX2/scalar (q8k_quant_parity сверяет байты).
+void q8k_quant_avx512(const float* x, void* vy, int64_t k) {
+    block_q8_K* y = (block_q8_K*) vy;
+    const int64_t nb = k / QK_K;
+    const __m512 absm = _mm512_castsi512_ps(_mm512_set1_epi32(0x7fffffff));
+    const __m512 magic = _mm512_set1_ps(12582912.f);
+    const __m512i mant = _mm512_set1_epi32(0x007fffff), off = _mm512_set1_epi32(0x00400000);
+    const __m512i c127 = _mm512_set1_epi32(127);
+    for (int64_t i = 0; i < nb; ++i, x += QK_K) {
+        __m512 m = _mm512_setzero_ps();
+        for (int j = 0; j < QK_K; j += 16) m = _mm512_max_ps(_mm512_and_ps(_mm512_loadu_ps(x + j), absm), m);
+        const float amax = _mm512_reduce_max_ps(m);
+        if (!amax) {
+            y[i].d = 0;
+            std::memset(y[i].qs, 0, QK_K);
+            continue;
+        }
+        float mx = 0.f;
+        const __m512 va = _mm512_set1_ps(amax);
+        for (int j = 0; j < QK_K; j += 16) {
+            const __mmask16 msk = _mm512_cmp_ps_mask(_mm512_and_ps(_mm512_loadu_ps(x + j), absm), va, _CMP_EQ_OQ);
+            if (msk) {
+                const int b = __builtin_ctz((unsigned) msk);
+                mx = x[j + b];
+                break;
+            }
+        }
+        const float iscale = -127.f / mx;
+        const __m512 vis = _mm512_set1_ps(iscale);
+        for (int j = 0; j < QK_K; j += 32) {
+            __m512i v[2];
+            for (int q = 0; q < 2; ++q) {
+                __m512 p = _mm512_mul_ps(vis, _mm512_loadu_ps(x + j + 16 * q));
+#if defined(__GNUC__) && !defined(__clang__)
+                // GCC fuses the multiply and the add by default; the reference rounds the product first
+                __asm__("" : "+v"(p));
+#endif
+                const __m512 t = _mm512_add_ps(p, magic);
+                v[q] = _mm512_min_epi32(
+                    _mm512_sub_epi32(_mm512_and_si512(_mm512_castps_si512(t), mant), off), c127);
+                // MIN(127, v) в int8, так же как референс (сохраняет младший байт), и bsums тех же байтов
+                v[q] = _mm512_srai_epi32(_mm512_slli_epi32(v[q], 24), 24);
+            }
+            for (int q = 0; q < 2; ++q) y[i].bsums[j / 16 + q] = (int16_t) _mm512_reduce_add_epi32(v[q]);
+            const __m128i lo = _mm512_cvtepi32_epi8(v[0]), hi = _mm512_cvtepi32_epi8(v[1]);
+            _mm_storeu_si128((__m128i*) (y[i].qs + j), lo);
+            _mm_storeu_si128((__m128i*) (y[i].qs + j + 16), hi);
+        }
+        y[i].d = 1 / iscale;
     }
 }
 

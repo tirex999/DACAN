@@ -13,7 +13,7 @@ import tempfile
 
 import numpy as np
 from mtp_pack import EXPERT_TENSORS, q2_0
-from mtp_rt import Q8, blob_of, q8_0
+from mtp_rt import Q8, blob_of, blob_of_q8, q8_0
 
 
 def load_views(checkpoint):
@@ -46,19 +46,26 @@ def f32(bf16):
     return (bf16.astype(np.uint32) << 16).view(np.float32)
 
 
-def write_runtime(checkpoint, out):
+def write_runtime(checkpoint, out, experts_fmt='q2_0'):
     weights = load_views(checkpoint)
     gu, dn = (weights[name] for name in EXPERT_TENSORS)
     ne, hidden, ff = dn.shape
+    q8_experts = experts_fmt == 'q8_0'
     if gu.shape != (ne, 2 * ff, hidden) or ff % 64 or hidden % 64:
         raise ValueError('incompatible MTP expert geometry')
     with (out / 'experts.bin').open('wb') as file:
         for i in range(ne):
-            gate_up = q2_0(f32(gu[i])).reshape(2 * ff, hidden // 64 * 18)
-            down = q2_0(f32(dn[i])).reshape(hidden, ff // 64 * 18)
-            file.write(blob_of(gate_up, down))
+            if q8_experts:
+                gate_up = np.frombuffer(q8_0(f32(gu[i])), dtype=np.uint8).reshape(2 * ff, hidden // 32 * 34)
+                down = np.frombuffer(q8_0(f32(dn[i])), dtype=np.uint8).reshape(hidden, ff // 32 * 34)
+                file.write(blob_of_q8(gate_up, down))
+            else:
+                gate_up = q2_0(f32(gu[i])).reshape(2 * ff, hidden // 64 * 18)
+                down = q2_0(f32(dn[i])).reshape(hidden, ff // 64 * 18)
+                file.write(blob_of(gate_up, down))
             if (i + 1) % 32 == 0:
                 print(f'{i + 1}/{ne} draft experts', flush=True)
+    (out / 'experts.fmt').write_text(experts_fmt + '\n', encoding='utf-8')
     lines = []
     with (out / 'dense.bin').open('wb') as file:
         for name, data in sorted(weights.items()):
@@ -95,6 +102,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path, help='new runtime directory')
+    parser.add_argument('--experts', choices=('q2_0', 'q8_0'), default='q2_0',
+                        help='draft routed layer: Q2_0 (the old default) or Q8_0 (DACAN 08.12.2026)')
     args = parser.parse_args()
     if args.out.exists():
         parser.error('output directory already exists')
@@ -102,7 +111,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out.parent, prefix='.mtp-') as tmp:
         stage = Path(tmp) / 'runtime'
         stage.mkdir()
-        write_runtime(args.checkpoint, stage)
+        write_runtime(args.checkpoint, stage, args.experts)
         stage.rename(args.out)
 
 
