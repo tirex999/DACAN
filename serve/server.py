@@ -211,6 +211,12 @@ LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads
 # periodic until late. Measured distinct-word share over 1,000 words: 0.02-0.15 for that output, 0.29-0.48 for normal
 # cron answers. Below this share a 1,000-word answer window is a degenerated reply, not prose.
 ANSWER_DIVERSITY_MIN = 0.18
+# The same day: the xakep-watch cron got 1,904 U+FFFD characters in a row (a broken detokenisation, period 1) —
+# shorter than LOOP_TAIL_CHARS and with fewer than 1,000 words, so both earlier tests missed it.  A short tail that
+# is strictly periodic, or a tail dense in U+FFFD (normal text has none), is a degenerated answer.
+ANSWER_TAIL_SHORT_CHARS = 256
+ANSWER_TAIL_SHORT_PERIOD = 8
+ANSWER_BAD_CHARS_MIN = 128       # U+FFFD characters in the last 1,024 chars of the answer
 
 
 def reasoning_repeat_coverage(text):
@@ -4508,8 +4514,14 @@ class Service:
                                     periodic = (len(answer_tail) == LOOP_TAIL_CHARS and any(
                                         answer_tail[p:] == answer_tail[:-p]
                                         for p in range(1, LOOP_TAIL_PERIOD + 1)))
-                                    if periodic or (len(answer_words) >= 1000 and
-                                                    len(set(answer_words[-1000:])) / 1000 < ANSWER_DIVERSITY_MIN):
+                                    short = answer_tail[-ANSWER_TAIL_SHORT_CHARS:]
+                                    periodic_short = (len(short) == ANSWER_TAIL_SHORT_CHARS and any(
+                                        short[p:] == short[:-p]
+                                        for p in range(1, ANSWER_TAIL_SHORT_PERIOD + 1)))
+                                    bad = answer_tail[-1024:].count("�") >= ANSWER_BAD_CHARS_MIN
+                                    if periodic or periodic_short or bad or (
+                                            len(answer_words) >= 1000 and
+                                            len(set(answer_words[-1000:])) / 1000 < ANSWER_DIVERSITY_MIN):
                                         repeated = answer_loop = True
                                         break
                                 if budget and parser.state == "reasoning":
@@ -4641,9 +4653,9 @@ class Service:
                               "dacan-<model>.json; remove it to turn this off)", flush=True)
                     elif repeated:
                         if answer_loop:
-                            print(f"[dacan] the answer degenerated (a periodic tail or a distinct-word share "
-                                  f"below {ANSWER_DIVERSITY_MIN} over 1,000 words) at {n} tokens: ended as "
-                                  "\"length\"", flush=True)
+                            print(f"[dacan] the answer degenerated (a periodic tail, a U+FFFD run, or a "
+                                  f"distinct-word share below {ANSWER_DIVERSITY_MIN} over 1,000 words) at {n} "
+                                  "tokens: ended as \"length\"", flush=True)
                         else:
                             print(f"[dacan] the reply repeated one token ({self.tok.decode([run_tok])!r}) "
                                   f"{run_len} times in a row: ended as \"length\" (repeat_stop_tokens in "
