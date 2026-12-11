@@ -206,6 +206,11 @@ LOOP_COVERAGE = 0.25             # the share of the last 2,000 words inside 12-w
 LOOP_HISTORY_WORDS = 30000       # how far back the passages are counted (bounds the cost of a look)
 LOOP_TAIL_CHARS = 2048           # chars at the end of the reasoning also checked for a short period (#1753)
 LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads as a fully repeated window
+# 12.12.2026: the answer needs its own guard. The security-audit cron of 9 and 12 December produced 43 KB of
+# "LIST/python/pid" word salad, then the right report: not one token repeated (so #606 never fired) and not exactly
+# periodic until late. Measured distinct-word share over 1,000 words: 0.02-0.15 for that output, 0.29-0.48 for normal
+# cron answers. Below this share a 1,000-word answer window is a degenerated reply, not prose.
+ANSWER_DIVERSITY_MIN = 0.18
 
 
 def reasoning_repeat_coverage(text):
@@ -4323,6 +4328,8 @@ class Service:
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
+        answer_text, answer_tail, next_answer_check = "", "", LOOP_CHECK_EVERY   # the answer's own guard
+        answer_loop = False             # the answer-side guard fired (not #606's run of one token)
         loop_wrap = False               # "recover" with no xhigh sentence to swap: the loop closes the thinking
         raw_ids = []                                    # every generated id (DACAN_DEBUG: dump raw model text)
         emb, self.embeddings.path = getattr(self.embeddings, "path", None), None   # this run's to delete now
@@ -4455,6 +4462,9 @@ class Service:
                                 self._note(n, evs, st, rate)
                                 last_print = self._progress(last_print, st=st)
                                 for ev in evs:
+                                    if ev.kind == "content" and ev.text:
+                                        answer_text = (answer_text + ev.text)[-20000:]
+                                        answer_tail = answer_text[-LOOP_TAIL_CHARS:]
                                     if self.reasoning_loop_recovery and ev.kind == "reasoning":
                                         reasoning_text += ev.text or ""
                                     if ev.kind in ("content", "tool_start", "tool_call"):
@@ -4487,6 +4497,20 @@ class Service:
                                         # recovery's temperature and presence penalty (the wrap-up below).
                                         wrap = loop_wrap = True
                                         recovery_count += 1
+                                        break
+                                # 12.12.2026: the answer's own guard. #606 sees only one identical token in a row,
+                                # and the reasoning guard above never looks at content; a degenerated answer is
+                                # either an exactly periodic tail or a window too poor in distinct words.
+                                if (parser.state == "content" and n >= next_answer_check and not parser.buf
+                                        and not parser.pending and not detok.pending()):
+                                    next_answer_check = n + LOOP_CHECK_EVERY
+                                    answer_words = re.findall(r"\w+|[^\w\s]", answer_text.lower())
+                                    periodic = (len(answer_tail) == LOOP_TAIL_CHARS and any(
+                                        answer_tail[p:] == answer_tail[:-p]
+                                        for p in range(1, LOOP_TAIL_PERIOD + 1)))
+                                    if periodic or (len(answer_words) >= 1000 and
+                                                    len(set(answer_words[-1000:])) / 1000 < ANSWER_DIVERSITY_MIN):
+                                        repeated = answer_loop = True
                                         break
                                 if budget and parser.state == "reasoning":
                                     thought += 1
@@ -4616,10 +4640,15 @@ class Service:
                               f"{n} tokens: ended as \"length\" (reasoning_loop_recovery: \"stop\" in "
                               "dacan-<model>.json; remove it to turn this off)", flush=True)
                     elif repeated:
-                        print(f"[dacan] the reply repeated one token ({self.tok.decode([run_tok])!r}) "
-                              f"{run_len} times in a row: ended as \"length\" (repeat_stop_tokens in "
-                              "dacan-<model>.json; 0 turns this off). If a new request with a short prompt does the "
-                              "same, restart the server and report it (#606)", flush=True)
+                        if answer_loop:
+                            print(f"[dacan] the answer degenerated (a periodic tail or a distinct-word share "
+                                  f"below {ANSWER_DIVERSITY_MIN} over 1,000 words) at {n} tokens: ended as "
+                                  "\"length\"", flush=True)
+                        else:
+                            print(f"[dacan] the reply repeated one token ({self.tok.decode([run_tok])!r}) "
+                                  f"{run_len} times in a row: ended as \"length\" (repeat_stop_tokens in "
+                                  "dacan-<model>.json; 0 turns this off). If a new request with a short prompt does "
+                                  "the same, restart the server and report it (#606)", flush=True)
                 except GeneratorExit:                   # the client disconnected mid-stream
                     finish = "disconnect"
                     raise
