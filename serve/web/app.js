@@ -88,16 +88,37 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 
 let tab = "chat";
 function showTab(name) {
-  tab = ["chat", "monitor", "about"].includes(name) ? name : "chat";
-  for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
-  if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  const settings = name === "settings";
+  if (settings) name = "about";
+  tab = ["chat", "monitor", "requests", "about"].includes(name) ? name : "chat";
+  for (const b of document.querySelectorAll(".st-tab")) {
+    const selected = b.dataset.tab === tab;
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = selected ? 0 : -1;
+  }
+  for (const v of ["chat", "monitor", "requests", "about"]) $(`view-${v}`).hidden = v !== tab;
+  const targetHash = settings ? "settings" : tab;
+  if (location.hash.slice(1) !== targetHash) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${targetHash}`);
+  if (settings) selectSystemPage("preferences");
+  $("conversation-bar").hidden = tab !== "chat";
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
 }
-for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
+const tabs = Array.from(document.querySelectorAll(".st-tab"));
+for (const [i, button] of tabs.entries()) {
+  button.onclick = () => showTab(button.dataset.tab);
+  button.onkeydown = (event) => {
+    const next = {ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1,
+                  Home: 0, End: tabs.length - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = tabs[(next + tabs.length) % tabs.length];
+    showTab(target.dataset.tab);
+    target.focus();
+  };
+}
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
 // ------------------------------------------------------------------ server access
@@ -109,7 +130,11 @@ function headers(json = false) {
   return h;
 }
 $("api-key").value = store.get("apikey", "");
-$("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); toast("success", t("API key saved"), t("Kept in this browser only.")); };
+$("api-key").onchange = () => {
+  store.set("apikey", $("api-key").value.trim());
+  toast("success", t("API key saved"), t("Kept in this browser only."));
+  if (tab === "about") loadConfig();
+};
 
 // ------------------------------------------------------------------ simultaneous users (the config's "slots", 06.11.2026)
 // Same key as About -> Model settings, but in the header: the owner asked for the switch where he looks.  The
@@ -152,7 +177,9 @@ let health = {model: "dacan", images: false, max_context: 0}, healthLoaded = fal
 // the texts that come from /health: the attach button's tip, the empty chat's line with the model's name
 function healthTexts() {
   $("attach-btn").title = t(health.images ? "Attach a text file or a picture (or drop it here)" : "Attach a text file (or drop it here)");
-  if (healthLoaded) $("chat-empty-sub").textContent = t("{model} runs on this PC. Nothing leaves it.", {model: health.model});
+  const model = healthLoaded && health.model ? health.model : "—";
+  $("active-model").textContent = model;
+  $("active-model").title = model;
 }
 async function loadHealth() {
   try {
@@ -166,7 +193,6 @@ async function loadHealth() {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "generation_tok_s_mean"},
   {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100},
   {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
   {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
@@ -177,21 +203,16 @@ const METRICS = [
 ];
 // the eight cards, in the page's language (built again on a language switch)
 function buildMetricCards() {
-  $("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card"><div class="st-metric">
-    <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
-    ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">${esc(t("Decode"))}</span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">${esc(t("Prefill"))}</span></div>
-    </div>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
-    <span class="st-metric__sub" id="ms-${m.key}"></span>`}
-    <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
-      <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
-      stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-      ${m.key === "speed" ? `<g id="sp-prefill" class="speed-prefill"><path class="area" fill="currentColor" opacity=".12"/>
-        <path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
-        stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>
-  </div></div>`).join("");
+  $("metrics").innerHTML = METRICS.map(m => `
+    <div class="metric-card resource-row" data-metric="${m.key}">
+      <span class="resource-name">${icon(m.icon, "st-icon st-icon--sm")}${esc(t(m.label))}</span>
+      <strong class="resource-value" id="mv-${m.key}">–</strong>
+      <div class="reading-scale" id="meter-${m.key}" hidden aria-hidden="true"><i></i></div>
+      <span class="resource-note" id="ms-${m.key}"></span>
+      <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+        <path class="area" fill="currentColor" opacity=".10"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+      </svg>
+    </div>`).join("");
 }
 buildMetricCards();
 
@@ -202,45 +223,100 @@ const sparkSvg = (id, tone) => `<svg class="st-metric__spark" id="${id}" viewBox
 let devicesKey = "";
 function buildDevices(st) {
   const gpus = st.gpus || [], sockets = st.sockets || [];
-  const key = `${gpus.map((g) => `${g.index}:${g.bus}`).join(",")}|${sockets.map((s) => s.node).join(",")}`;
+  const key = JSON.stringify([LANG, st.cpu_name, gpus.map(g => [g.index, g.bus, g.name, g.numa]), sockets.map(s => [s.node, s.threads])]);
   if (key === devicesKey) return;
-  devicesKey = key;
   const box = $("devices");
-  box.hidden = gpus.length < 2 && sockets.length < 2;
-  const row = (id, label) => `<dt>${esc(t(label))}</dt><dd id="${id}">–</dd>`;
-  box.innerHTML = gpus.map((g, i) => `
-    <div class="st-card dev-card" data-kind="gpu">
-      <div class="dev-card__head">${icon("gpu", "st-icon st-icon--sm")}<span>${esc(t("GPU {n}", {n: String(g.index)}))}</span>
-        <span class="dev-card__tag">${g.numa != null ? `NUMA ${g.numa} · ` : ""}${esc((g.bus || "").replace(/^0000:/, ""))}</span></div>
-      <div class="dev-card__name">${esc(g.name || "GPU")}</div>
-      <div class="dev-card__value"><span class="st-metric__value" id="dv-gpu${i}">–</span><span class="muted small">${esc(t("load"))}</span></div>
-      ${sparkSvg(`sp-gpu${i}`)}
-      <dl class="dev-card__rows">${row(`dv-gpu${i}-mem`, "VRAM")}${row(`dv-gpu${i}-temp`, "Temperature")}
-        ${row(`dv-gpu${i}-smclock`, "SM clock")}${row(`dv-gpu${i}-memclock`, "VRAM clock")}
-        ${row(`dv-gpu${i}-hotspot`, "Hot spot")}${row(`dv-gpu${i}-vramtemp`, "VRAM temp")}
-        ${row(`dv-gpu${i}-power`, "Power")}${row(`dv-gpu${i}-pcie`, "PCIe")}</dl>
-    </div>`).join("") + sockets.map((s, i) => `
-    <div class="st-card dev-card" data-kind="cpu">
-      <div class="dev-card__head">${icon("cpu", "st-icon st-icon--sm")}<span>${esc(t("CPU socket {n}", {n: String(i)}))}</span>
-        <span class="dev-card__tag">NUMA ${s.node} · ${esc(t("{n} threads", {n: s.threads}))}</span></div>
-      <div class="dev-card__name">${esc(st.cpu_name || "CPU")}</div>
-      <div class="dev-card__value"><span class="st-metric__value" id="dv-cpu${i}">–</span><span class="muted small">${esc(t("load"))}</span></div>
-      ${sparkSvg(`sp-cpu${i}`, "info")}
-      <dl class="dev-card__rows">${row(`dv-cpu${i}-ram`, "RAM of this node")}${row(`dv-cpu${i}-gpu`, "GPU on this node")}</dl>
-    </div>`).join("");
+  devicesKey = key;
+  box.hidden = !gpus.length && !sockets.length;
+  $("devices-empty").hidden = !box.hidden;
+  const row = (id, label) => `<div><dt>${esc(t(label))}</dt><dd id="${id}">–</dd></div>`;
+  function device(kind, i, identity, label, name, bus, data) {
+    const id = `${kind}${i}`;
+    return `<article class="device-line" data-kind="${kind}" data-device="${esc(identity)}">
+      <header class="device-head"><span class="device-kind">${icon(kind, "st-icon st-icon--sm")}${esc(label)}</span>
+        <span class="device-name"><strong>${esc(name)}</strong><small>${esc(bus)}</small></span>
+        ${sparkSvg("sp-" + id, kind === "cpu" ? "info" : "")}
+        <span class="device-load"><strong id="dv-${id}">–</strong><small>${esc(t("load"))}</small></span>
+      </header><dl class="device-specs">${data.map(([field, title]) => row(`dv-${id}-${field}`, title)).join("")}</dl></article>`;
+  }
+  const gpuFields = [["mem","VRAM"], ["pcie","PCIe"], ["power","Power"], ["temp","Temperature"],
+    ["smclock","SM clock"], ["memclock","VRAM clock"], ["hotspot","Hot spot"], ["vramtemp","VRAM temp"]];
+  box.innerHTML = gpus.map((g, i) => device("gpu", i, "gpu-" + (g.bus || g.index), t("GPU {n}", {n:String(g.index)}),
+    g.name || "GPU", [g.numa != null ? `NUMA ${g.numa}` : "", (g.bus || "").replace(/^0000:/,"")].filter(Boolean).join(" · "), gpuFields)).join("")
+    + sockets.map((s, i) => device("cpu", i, "cpu-" + s.node, t("CPU socket {n}", {n:String(i)}), st.cpu_name || "CPU",
+      `NUMA ${s.node} · ${t("{n} threads", {n:s.threads})}`, [["ram","RAM of this node"],["gpu","GPU on this node"]])).join("");
 }
 function setText(id, text) { const el = $(id); if (el) el.textContent = text == null || text === "" ? "–" : text; }
 
 function spark(id, values, max) {
   const svg = $(id);
-  const v = (values || []).map((x) => (x == null ? 0 : x));
-  if (v.length < 2) { svg.querySelector(".line").setAttribute("d", ""); svg.querySelector(".area").setAttribute("d", ""); return; }
-  const top = Math.max(max || 0, ...v, 1);
-  const pts = v.map((x, i) => [(i / (v.length - 1)) * 100, 30 - (x / top) * 26]);
-  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(2)},${p[1].toFixed(2)}`).join("");
+  if (!svg) return;
+  const samples = (values || []).slice(-traceWindow);
+  const top = Math.max(max || 0, ...samples.filter(Number.isFinite), 1);
+  let line = "", area = "", segment = "", start = 0, end = 0;
+  function close() {
+    if (segment) { line += segment; area += segment + "L" + end + ",32L" + start + ",32Z"; segment = ""; }
+  }
+  samples.forEach((v, i) => {
+    if (!Number.isFinite(v)) { close(); return; }
+    end = (i * 100 / Math.max(1, samples.length - 1)).toFixed(2);
+    if (!segment) start = end;
+    segment += (segment ? "L" : "M") + end + "," + (30 - 26 * v / top).toFixed(2);
+  });
+  close();
   svg.querySelector(".line").setAttribute("d", line);
-  svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
+  svg.querySelector(".area").setAttribute("d", area);
 }
+let traceWindow = Number(store.get("traceWindow", 60));
+if (![15, 30, 60].includes(traceWindow)) traceWindow = 60;
+$("plot-window").value = String(traceWindow);
+$("plot-window").onchange = () => {
+  traceWindow = Number($("plot-window").value);
+  store.set("traceWindow", traceWindow);
+  if (lastMetrics) render(lastMetrics);
+};
+
+function rateTrace(key, series) {
+  const values = Array.isArray(series) ? series.slice(-traceWindow) : [];
+  const finite = values.filter(v => Number.isFinite(v) && v >= 0);
+  const ceiling = Math.max(1, ...finite);
+  $("axis-" + key).textContent = finite.length ? fmt(ceiling, ceiling < 10 ? 1 : 0) : "—";
+  let path = "", connected = false;
+  values.forEach((v, i) => {
+    if (!Number.isFinite(v) || v < 0) { connected = false; return; }
+    const x = values.length > 1 ? i / (values.length - 1) * 100 : 50;
+    const y = 30 - 27 * v / ceiling;
+    path += `${connected ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`;
+    if (!connected) path += "l0.08,0";
+    connected = true;
+  });
+  $("sp-" + key).querySelector(".line").setAttribute("d", path);
+  $("empty-" + key).hidden = finite.length > 0;
+  setText("samples-" + key, t("Samples · {n}", {n: finite.length}));
+  $("peak-" + key).textContent = finite.length ? t("Peak · {rate} tok/s", {rate: fmt(Math.max(...finite), 1)}) : "";
+}
+function selectSystemPage(name) {
+  for (const button of document.querySelectorAll("[data-system-tab]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.systemTab === name));
+  }
+  for (const page of document.querySelectorAll("[data-system-page]")) page.hidden = page.dataset.systemPage !== name;
+  if (name === "preferences") renderChatParams();
+}
+for (const button of document.querySelectorAll("[data-system-tab]")) {
+  button.onclick = () => {
+    if (button.dataset.systemTab === "preferences") { showTab("settings"); return; }
+    selectSystemPage(button.dataset.systemTab);
+    if (location.hash === "#settings") history.replaceState(null, "", "#about");
+  };
+}
+for (const button of document.querySelectorAll("[data-trace-tab]")) {
+  button.onclick = () => {
+    const section = $(button.getAttribute("aria-controls"));
+    section.focus({preventScroll: true});
+    section.scrollIntoView({block: "start"});
+  };
+}
+
 function setMetric(key, value, unit, sub) {
   $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   $(`ms-${key}`).textContent = sub || "";
@@ -268,7 +344,7 @@ async function poll() {
       ++metricsFailures;
       markSlotPoll(true);
       setPill("error", t("API key needed"));
-      if (!keyWarned) { keyWarned = true; toast("warn", t("API key needed"), t("This server needs a key: add it under About > Settings."), 6000); }
+      if (!keyWarned) { keyWarned = true; toast("warn", t("API key needed"), t("This server needs a key: add it under System > Settings."), 6000); }
     } else if (r.ok) {
       const metrics = await r.json();
       if (!metrics.live) throw new Error("Missing live metrics");
@@ -316,8 +392,9 @@ function render(m) {
     setPill("idle", t("Idle"));
   }
   if (live.queued > 0 && !["reading", "generating"].includes(state)) setPill("queued", t("{n} queued", {n: live.queued}));
+  if (tab === "requests") DacanJournal.render(m, requestPrefillRate, requestRate);
   if (tab === "monitor") renderMonitor({...live, state}, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept, solo);
-  if (tab === "monitor") renderConvCache(m.conversation_cache);
+  if (tab === "monitor") renderConvCache(m.conversation_cache, m.api_usage);
   if (tab === "about") renderAbout(eng, hw, st);
 }
 
@@ -328,7 +405,8 @@ function since(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
   return s < 60 ? tr("just now") : s < 3600 ? tr("{x} min ago", {x: fmt(s / 60)}) : tr("{x} h ago", {x: fmt(s / 3600, 1)});
 }
-function renderConvCache(c) {
+function renderConvCache(c, usage) {
+  renderApiPrices(usage);
   $("cc-card").hidden = !c;
   if (!c) return;                                  // an older server
   const pct = (a, b) => (b ? `${Math.min(100, (100 * a) / b)}%` : "0%");
@@ -350,7 +428,10 @@ function renderConvCache(c) {
   facts($("cc-facts"), [
     [t("Parked cache lifetime"), c.enabled && c.expire_min != null ? (c.expire_min > 0 ? t("{n} minutes", {n: c.expire_min}) : t("No expiry")) : null],
     [t("Last request"), c.last_prompt != null ? t("{a} of {b} prompt tokens reused", {a: c.last_reused || 0, b: c.last_prompt}) : null],
-    [t("Reused since start"), c.requests ? t("{n} tokens", {n: c.reused_tokens || 0}) + share : null],
+    [t("Reused since start"), usage || c.requests ? t("{n} tokens", {n: usage?.cached_input_tokens ?? c.reused_tokens ?? 0}) + share : null],
+    [t("Uncached input tokens since start"), usage ? fmt(usage.uncached_input_tokens) : null],
+    [t("Output tokens since start"), usage ? fmt(usage.output_tokens) : null],
+    [t("Estimated API cost since start"), usage ? formatApiCost(usage.estimated_usd) : null],
     [t("Parked / restored"), c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? t(" · {n} evicted", {n: c.evictions}) : ""}` : null],
     [t("Last switch"), c.enabled ? event : null],
     [t("Expired"), c.enabled && c.expired != null ? fmt(c.expired) : null],
@@ -360,6 +441,53 @@ function renderConvCache(c) {
     ? t("A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
     : t("The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).");
 }
+
+function formatApiCost(amount) {
+  if (!Number.isFinite(amount)) return "—";
+  const minimum = 0.00000001;
+  const money = new Intl.NumberFormat(locale(), {style:"currency", currency:"USD", minimumFractionDigits:2, maximumFractionDigits:8});
+  return amount > 0 && amount < minimum ? "< " + money.format(minimum) : money.format(amount);
+}
+
+const priceForm = $("api-price-form");
+const priceFields = Array.from(priceForm.querySelectorAll("input[name]"));
+function renderApiPrices(usage) {
+  $("api-prices").hidden = !usage;
+  if (!usage) return;
+  for (const field of priceFields) {
+    if (field !== document.activeElement && field.value === field.defaultValue) {
+      const current = String(usage.rates[field.name]);
+      field.defaultValue = current;
+      field.value = current;
+    }
+    field.readOnly = !usage.editable;
+  }
+  $("api-price-save").hidden = !usage.editable;
+}
+
+priceForm.addEventListener("input", () => { $("api-price-status").textContent = ""; });
+priceForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = $("api-price-save"), status = $("api-price-status");
+  if (button.disabled || !lastMetrics?.api_usage?.editable || !priceForm.reportValidity()) return;
+  const changes = {};
+  for (const field of priceFields) {
+    if (field.valueAsNumber !== Number(field.defaultValue)) changes[field.name] = field.valueAsNumber;
+  }
+  if (!Object.keys(changes).length) { status.textContent = t("Nothing changed."); return; }
+  button.disabled = true;
+  try {
+    const response = await fetch("config", {method:"POST", headers:headers(true), body:JSON.stringify({set:changes})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message || `HTTP ${response.status}`);
+    for (const field of priceFields) {
+      if (Object.hasOwn(changes, field.name)) field.defaultValue = String(changes[field.name]);
+    }
+    status.textContent = t("Server rates saved.");
+  } catch (error) {
+    status.textContent = t("Not saved") + " · " + error.message;
+  } finally { button.disabled = false; }
+});
 
 function renderTotals(t) {
   if (!t || !t.requests) return "";
@@ -453,8 +581,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
   setMetric("prefill", prefill == null ? null : fmt(prefill), t("t/s"),
             live.state === "reading" ? t("Prefill now")
             : lastRead ? t("Average read incl. waiting · {n} new tokens", {n: freshOf(lastRead)}) : t("Prefill"));
-  spark("sp-speed", h.generation_tok_s_mean);
-  spark("sp-prefill", h.prefill_tok_s_mean);
+  rateTrace("speed", h.generation_tok_s_mean);
+  rateTrace("prefill", h.prefill_tok_s_mean);
+  setText("flow-queue", live.queued);
+  setText("flow-read", live.reading_count ?? (live.state === "idle" ? 0 : null));
+  setText("flow-write", live.decoding_count ?? (live.state === "idle" ? 0 : null));
   // a model split across several cards (issue #112): the cards show their total / mean / hottest, and each card's own
   const per = (f) => (hw.gpus || []).map((g) => `GPU ${g.index} ${f(g)}`).join(" · ");
   const multi = (hw.gpus || []).length > 1;
@@ -491,6 +622,21 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
   }
   spark("sp-disk", h.disk_read_mb);
 
+  const scales = {gpu: [hw.gpu_util, 100], cpu: [hw.cpu, 100], vram: [hw.gpu_mem_used, hw.gpu_mem_total],
+                  temp: [hw.gpu_temp, 100], power: [hw.gpu_power, hw.gpu_power_limit]};
+  for (const [key, [used, maximum]] of Object.entries(scales)) {
+    const meter = $("meter-" + key);
+    meter.hidden = !Number.isFinite(used) || !(maximum > 0);
+    if (!meter.hidden) meter.style.setProperty("--fill", Math.min(100, Math.max(0, 100 * used / maximum)) + "%");
+  }
+  const done = requests[0];
+  const nativeRate = done && !done.native_counters_partial && done.timing_source !== "observed_batch" ? done.decode_tok_s : null;
+  setText("timing-ttft", done?.first_token_s == null ? null : fmt(done.first_token_s, 2) + " " + t("s"));
+  setText("timing-native", nativeRate == null ? null : fmt(nativeRate, 1) + " " + t("t/s"));
+  setText("timing-drafts", done?.drafts_accepted == null || done?.drafts_offered == null ? null :
+          fmt(done.drafts_accepted) + " / " + fmt(done.drafts_offered));
+  setText("timing-hit", done?.hit_rate == null ? null : fmt(100 * done.hit_rate, 1) + "%");
+
   // DACAN: a card per GPU and per socket
   buildDevices(st);
   const sg = st.gpus || [];
@@ -510,7 +656,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
     setText(`dv-gpu${i}-power`, g.power == null ? null : `${fmt(g.power)} ${t("W")}${g.power_limit ? t(" of {x}", {x: fmt(g.power_limit)}) : ""}`);
     const gn = g.pcie_gen;
     setText(`dv-gpu${i}-pcie`, gn ? `Gen${gn} x${g.pcie_width || "?"}${g.pcie_rx_mb == null ? "" :
-            ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb || 0, (g.pcie_tx_mb || 0) < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
+            ` · ↓${fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)} ↑${fmt(g.pcie_tx_mb, g.pcie_tx_mb < 10 ? 1 : 0)} ${t("MB/s")}`}` : null);
   });
   (hw.sockets || []).forEach((s, i) => {
     setText(`dv-cpu${i}`, s.cpu == null ? null : `${fmt(s.cpu)}%`);
@@ -526,8 +672,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
   if (live.state !== "idle") used = (live.prompt_tokens || 0) + (live.generated || 0);
   else if (last) used = (last.prompt_tokens || 0) + (last.output_tokens || 0);
   const frac = ctx ? Math.min(1, used / ctx) : 0;
-  $("ctx-fill").setAttribute("stroke-dasharray", `${(235.6 * frac).toFixed(1)} 314.2`);
-  $("ctx-fill").style.opacity = 235.6 * frac >= 3 ? "1" : "0";         // a near-zero arc would draw just its round cap
+  $("ctx-fill").style.width = `${100 * frac}%`;
   $("ctx-pct").textContent = `${Math.round(frac * 100)}%`;
   $("ctx-sub").textContent = ctx ? `${kfmt(used)} / ${ctxfmt(ctx)}` : "–";
   const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
@@ -537,8 +682,6 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
   const ramPct = hw.ram_total ? (100 * hw.ram_used) / hw.ram_total : 0;
   $("ram-bar").style.width = `${ramPct}%`;
   if (ramPct > 92) $("ram-progress").dataset.tone = "danger"; else delete $("ram-progress").dataset.tone;
-  $("temp-text").textContent = hw.gpu_temp == null ? "–" : `${fmt(hw.gpu_temp)} °C`;
-  $("temp-bar").style.width = hw.gpu_temp == null ? "0%" : `${Math.min(100, hw.gpu_temp)}%`;
 
   // recent requests
   const body = $("req-body");
@@ -600,7 +743,8 @@ function renderSlots(live) {
   if (!waiting.length && live.outside_slots > readers.length)
     waiting.push(t("Requests awaiting slot or phase details: {n}", {n: live.outside_slots - readers.length}));
   cards.dataset.count = String(slots.length);
-  panel.hidden = !slots.length && !readers.length && !waiting.length && !metricsFailures;
+  panel.hidden = false;
+  $("slot-empty").hidden = !!(slots.length || readers.length || waiting.length || metricsFailures);
   const cpuNote = $("cpu-prefill-note");
   if (cpuNote) cpuNote.hidden = !live.cpu_prefill_enabled;
   $("slot-outside").textContent = live.outside_slots > 0 ? t("Outside slots: {n}", {n: live.outside_slots}) : "";
@@ -729,13 +873,23 @@ $("req-all").addEventListener("click", () => { reqShowAll = !reqShowAll; if (las
 // ------------------------------------------------------------------ MCP servers (GET /mcp)
 // Tools from the MCP servers in the run config: the chat offers them to the model (opt-in per request,
 // "dacan_mcp": true, which only this page sends); the Monitor lists the servers and what they offer.
-let mcpInfo = {servers: [], tools: 0}, mcpRetry = null;
-async function loadMcp() {
+let mcpInfo = {servers: [], tools: 0}, mcpRetry = null, mcpPending = null;
+function loadMcp() {
+  if (!mcpPending) mcpPending = fetchMcp().finally(() => { mcpPending = null; });
+  return mcpPending;
+}
+async function fetchMcp() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const r = await fetch("mcp", {headers: headers()});
-    if (!r.ok) return;
+    const r = await fetch("mcp?chat_access=1", {headers: headers(), cache:"no-store", signal:controller.signal});
+    if (!r.ok) throw new Error(String(r.status));
     mcpInfo = await r.json();
-  } catch (e) { return; /* an older server: no MCP */ }
+    setChatAccess(mcpInfo.chat_access);
+  } catch (_) {
+    setChatAccess(null);
+    return;
+  } finally { clearTimeout(timeout); }
   renderMcp();
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
@@ -744,10 +898,11 @@ const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-
                    failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
-  $("mcp-card").hidden = !servers.length;
+  $("mcp-card").hidden = false;
+  $("mcp-card").querySelector(".mcp-note").hidden = !servers.length;
   $("mcp-row").hidden = !servers.length;
-  const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
-  $("mcp-sum").textContent = servers.length ? t("{n} tools · {a} of {b} servers connected", {n: mcpInfo.tools || 0, a: ready.length, b: servers.length}) : "";
+  const ready = servers.filter((s) => s.status === "ready");
+  $("mcp-sum").textContent = servers.length ? t("{n} tools · {a} of {b} servers connected", {n: mcpInfo.tools || 0, a: ready.length, b: servers.length}) : t("No MCP servers connected");
   $("mcp-row-sub").textContent = mcpInfo.tools ? t("{n} tools from {names}; the model calls them when it decides to",
                                                    {n: mcpInfo.tools, names: ready.map((s) => s.name).join(", ")})
                                                : t("no server is connected yet (see the Monitor)");
@@ -766,12 +921,89 @@ function renderMcp() {
 // A few documented keys of the run config (dacan-<model>.json), for every client, from the next start on.  The
 // server lists them, checks every value and keeps every other key of the file as it is.
 let cfgKeys = [];
+const parkingForm = $("parking-form");
+const parkingInputs = [...parkingForm.querySelectorAll("input[name]")];
+let configRequest = 0;
+function renderParking(keys, reserve) {
+  const supported = new Set();
+  for (const input of parkingInputs) {
+    const key = reserve === 20480 && keys.find((k) => k.key === input.name);
+    input.closest("label").hidden = !key;
+    if (!key) continue;
+    supported.add(input.name);
+    const pending = input.value !== input.defaultValue || input.validity.badInput;
+    input.defaultValue = key.value == null ? "" : String(key.value);
+    if (!pending) input.value = input.defaultValue;
+    input.placeholder = key.default == null ? t("default") : String(key.default);
+    input.max = String(Math.min(key.max ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
+  }
+  parkingForm.hidden = supported.size === 0;
+  return supported;
+}
+parkingForm.addEventListener("input", () => { $("parking-msg").textContent = ""; });
+parkingForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const save = $("parking-save"), msg = $("parking-msg");
+  if (parkingForm.hidden || save.disabled) return;
+  const set = {};
+  for (const input of parkingInputs) {
+    if (input.closest("label").hidden) continue;
+    if (!input.validity.valid || (input.value !== "" && !Number.isSafeInteger(input.valueAsNumber))) {
+      msg.textContent = input.validity.rangeOverflow ? t("Maximum: {n}", {n: +input.max}) : t("Enter a nonnegative whole number.");
+      input.focus();
+      return;
+    }
+    if (input.value !== input.defaultValue) set[input.name] = input.value === "" ? null : input.valueAsNumber;
+  }
+  if (!Object.keys(set).length) { msg.textContent = t("Nothing changed."); return; }
+  save.disabled = true;
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    ++configRequest;  // an earlier GET must not replace the values just accepted
+    for (const input of parkingInputs) {
+      if (Object.hasOwn(set, input.name)) input.defaultValue = String(set[input.name] ?? "");
+    }
+    msg.textContent = t("Parking limits saved for the next server start.");
+  } catch (e) {
+    msg.textContent = `${t("Not saved")}: ${e.message || e}`;
+  } finally { save.disabled = false; }
+});
+const resourceKeys = ["max_context", "kv_cache", "kv_resident", "slots", "single_slot_pipeline", "cpu_threads", "prefill_chunk", "vram_reserve_mib"];
+function showCacheLocation(storage) {
+  const box = $("cache-location");
+  box.hidden = !storage;
+  if (!storage) return;
+  const lines = [];
+  if (storage.active_kv_resident === 0) lines.push(t("Active KV: the full context is in VRAM."));
+  else if (storage.active_kv_resident > 0) lines.push(t("Active KV: {n} recent tokens per attention layer in VRAM; older KV in system RAM.", {n: storage.active_kv_resident}));
+  lines.push(t("Parked conversations use system RAM."));
+  lines.push(storage.slot_save_path ? t("Manual session snapshots: {path}", {path: storage.slot_save_path}) : t("No on-disk session directory is configured."));
+  box.textContent = lines.join(" ");
+}
 async function loadConfig() {
+  const request = ++configRequest;
   let r;
-  try { r = await fetch("config", {headers: headers()}); } catch (e) { return; }
-  if (!r.ok) { $("cfg-card").hidden = true; return; }       // no run config, an older server, or no key yet
+  try { r = await fetch("config", {headers: headers()}); } catch (e) { r = null; }
+  if (request !== configRequest) return;
+  const status = $("config-status");
+  const needsKey = r && (r.status === 401 || r.status === 403);
+  $("cfg-auth").hidden = !needsKey;
+  status.hidden = Boolean(r && (r.ok || needsKey));
+  if (!r || !r.ok) {
+    if (!status.hidden) status.textContent = t("Could not read the installation settings.") + (r ? ` (HTTP ${r.status})` : "");
+    parkingForm.hidden = $("cfg-card").hidden = true;
+    return;
+  }
   const c = await r.json();
-  cfgKeys = c.keys || [];
+  if (request !== configRequest) return;
+  const keys = c.keys || [];
+  const parking = renderParking(keys, c.parking_min_free_mib);
+  cfgKeys = keys.filter((k) => !parking.has(k.key) && !priceFields.some((field) => field.name === k.key));
+  cfgKeys = [...resourceKeys.map(key => cfgKeys.find(k => k.key === key)).filter(Boolean),
+             ...cfgKeys.filter(k => !resourceKeys.includes(k.key))];
+  showCacheLocation(c.cache_storage);
   $("cfg-file").textContent = c.file || "";
   $("cfg-form").innerHTML = cfgKeys.map((k, i) => {
     const id = `cfg-${i}`, v = k.value;
@@ -780,7 +1012,7 @@ async function loadConfig() {
       const opts = k.kind === "bool" ? [["true", t("on")], ["false", t("off")]] : k.choices.map((x) => [x, x]);
       const cur = v == null ? "" : String(v);
       input = `<select class="st-input" id="${id}"><option value=""${cur === "" ? " selected" : ""}>${esc(t("default"))}</option>` +
-        opts.map(([val, text]) => `<option value="${esc(val)}"${cur === val ? " selected" : ""}>${esc(text)}</option>`).join("") + `</select>`;
+        opts.map(([val, text]) => `<option value="${esc(val)}"${cur === String(val) ? " selected" : ""}>${esc(text)}</option>`).join("") + `</select>`;
     } else {
       const text = v == null ? "" : Array.isArray(v) ? v.join(", ") : String(v);
       input = `<input class="st-input" id="${id}" ${k.kind === "number" ? 'type="number" step="any" min="0"' : 'type="text"'} ` +
@@ -791,12 +1023,21 @@ async function loadConfig() {
     return `<label for="${id}" title="${esc(help)}">${esc(help)}<code>${esc(k.key)}</code></label>${input}`;
   }).join("");
   $("cfg-card").hidden = false;
+  const kv = keys.find((k) => k.key === "kv_resident");
+  if (kv && $("kv-location")) {
+    const resident = Number(kv.value);
+    $("kv-location").value = resident === 0 ? "vram" : "ram";
+    $("kv-current").textContent = resident === 0
+      ? t("the whole context in VRAM")
+      : t("{n} tokens in VRAM, the rest from RAM", {n: fmt(resident)});
+  }
 }
 function configValue(k, el) {
   const s = el.value.trim();
   if (s === "") return null;
   if (k.kind === "bool") return s === "true";
   if (k.kind === "number") return Number(s);
+  if (k.kind === "enum") return k.choices.find(value => String(value) === s) ?? s;
   return s;                                         // enum, or names (the server splits them at commas)
 }
 $("cfg-save").addEventListener("click", async () => {
@@ -900,14 +1141,148 @@ let settings = (() => {
   }
   return {...DEFAULTS, ...s};
 })();
-let messages = store.get("chat", []);
-let attachments = [];                 // {name, url}
-let busy = null;                      // {controller, msg}
-
-function saveChat() {
-  store.set("chat", messages.map((m) => ({...m, images: (m.images || []).map((i) => ({name: i.name})),
-                                           files: (m.files || []).map((f) => ({name: f.name}))})));
+const CHAT_PREFIX = "dacan.conversation.";
+const chatId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join("");
+function newConversation(saved = {}) {
+  const history = Array.isArray(saved.messages) ? saved.messages : [];
+  for (const msg of history) if (msg.inProgress) { delete msg.inProgress; msg.stopped = true; msg.metaInfo = {...msg.metaInfo, stopped:true}; }
+  return {id: saved.id || chatId(), created: saved.created || Date.now(), messages:history, draft:saved.draft || "",
+          attachments:[], busy:null, internet:saved.internet === true,
+          reasoningVisible:typeof saved.reasoningVisible === "boolean" ? saved.reasoningVisible : null,
+          sshEnabled:typeof saved.sshEnabled === "boolean" ? saved.sshEnabled : !!saved.ssh,
+          ssh:typeof saved.ssh === "string" ? saved.ssh : ""};
 }
+function loadConversations() {
+  const found = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(CHAT_PREFIX)) continue;
+      try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (saved && /^[a-f0-9]{32}$/.test(saved.id) && key === CHAT_PREFIX + saved.id) found.push(newConversation(saved));
+      } catch (_) { /* A damaged record does not hide the rest of the workspace. */ }
+    }
+  } catch (_) { /* Private browsing can still run multiple chats in memory. */ }
+  if (!found.length) found.push(newConversation({messages:store.get("chat", [])}));
+  return found.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+}
+const conversations = loadConversations();
+let activeChat = conversations.find(c => c.id === store.get("activeConversation", "")) || conversations[0];
+let storageNotice = false;
+function saveChat(chat = activeChat) {
+  if (!conversations.includes(chat)) return;
+  const messages = chat.messages.map(m => ({...m, images:(m.images || []).map(i => ({name:i.name})),
+                                             files:(m.files || []).map(f => ({name:f.name}))}));
+  try {
+    localStorage.setItem(CHAT_PREFIX + chat.id, JSON.stringify({id:chat.id, created:chat.created, draft:chat.draft,
+                         messages, reasoningVisible:chat.reasoningVisible, internet:chat.internet, sshEnabled:chat.sshEnabled, ssh:chat.ssh}));
+  } catch (_) {
+    if (!storageNotice) { storageNotice = true; toast("warn", t("Chat history could not be saved"), t("Export the chat to keep a copy.")); }
+  }
+}
+function tabTitle(chat) {
+  const first = chat.messages.find(m => m.role === "user");
+  const title = first?.text || first?.files?.[0]?.name || first?.images?.[0]?.name;
+  return title?.trim().replace(/\s+/g," ").slice(0,55) || t("Chat {n}", {n:conversations.indexOf(chat) + 1});
+}
+function drawConversationTabs() {
+  const list = $("chat-tabs"), focused = document.activeElement?.dataset.conversation;
+  list.replaceChildren();
+  for (const chat of conversations) {
+    const button = document.createElement("button");
+    button.type = "button"; button.id = "thread-" + chat.id; button.dataset.conversation = chat.id;
+    button.setAttribute("role","tab"); button.setAttribute("aria-controls","chat");
+    button.setAttribute("aria-selected", String(chat === activeChat)); button.tabIndex = chat === activeChat ? 0 : -1;
+    button.dataset.running = String(!!chat.busy);
+    button.textContent = tabTitle(chat); button.title = button.textContent;
+    if (chat.busy) button.setAttribute("aria-label", button.textContent + " · " + t("Request in progress"));
+    button.onclick = () => selectChat(chat);
+    button.onkeydown = (event) => {
+      const i = conversations.indexOf(chat);
+      const n = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:conversations.length-1}[event.key];
+      if (n == null) return;
+      event.preventDefault(); selectChat(conversations[(n + conversations.length) % conversations.length], true);
+    };
+    list.append(button);
+  }
+  $("chat").setAttribute("aria-labelledby","thread-" + activeChat.id);
+  if (focused && $("thread-" + focused)) $("thread-" + focused).focus({preventScroll:true});
+}
+function selectChat(next, tabFocus = false) {
+  if (next !== activeChat) {
+    activeChat.draft = $("input").value; saveChat();
+    activeChat = next;
+  }
+  store.set("activeConversation", next.id);
+  $("input").value = next.draft; autosize(); renderAttachments(); renderChat(); setBusy(!!next.busy);
+  drawConversationTabs(); refreshAccess();
+  const active = $("thread-" + next.id);
+  active.scrollIntoView({block:"nearest", inline:"nearest"});
+  if (tabFocus) active.focus(); else $("input").focus();
+}
+function createChat() {
+  const next = newConversation(); conversations.push(next); saveChat(next); showTab("chat"); selectChat(next);
+}
+$("chat-close").onclick = () => {
+  const removed = activeChat;
+  if (!confirm(t("Close this chat and remove its saved history?"))) return;
+  if (removed.busy) removed.busy.controller.abort();
+  const i = conversations.indexOf(removed);
+  conversations.splice(i,1);
+  try { localStorage.removeItem(CHAT_PREFIX + removed.id); } catch (_) {}
+  if (!conversations.length) conversations.push(newConversation());
+  selectChat(conversations[Math.min(i,conversations.length-1)]); saveChat();
+};
+let accessInfo = {internet:false, ssh_profiles:[], supported:false};
+function unavailableAccess(chat) {
+  const issues = [];
+  if (chat.internet && !accessInfo.internet) {
+    issues.push(accessInfo.supported ? "Internet search is disabled on this server. Retry after it is enabled or turn off search to send offline." : "Could not verify Internet search. Retry or turn off search to send offline.");
+  }
+  if (chat.sshEnabled && !accessInfo.ssh_profiles.length) {
+    issues.push("SSH is selected. The owner must add an OpenSSH profile to chat_access.ssh_profiles in the model configuration.");
+  } else if (chat.sshEnabled && !accessInfo.ssh_profiles.includes(chat.ssh)) {
+    issues.push("SSH is selected. Choose the host profile to connect.");
+  }
+  return issues;
+}
+function refreshAccess() {
+  const internet = $("chat-internet"), ssh = $("chat-ssh"), profiles = $("chat-host");
+  internet.checked = activeChat.internet;
+  internet.indeterminate = activeChat.internet && !accessInfo.internet;
+  internet.title = internet.indeterminate ? t(unavailableAccess(activeChat)[0]) : "DuckDuckGo · Exa";
+  ssh.checked = activeChat.sshEnabled;
+  const names = accessInfo.ssh_profiles;
+  if (ssh.checked && !activeChat.ssh && names.length === 1) { activeChat.ssh = names[0]; saveChat(); }
+  profiles.replaceChildren(new Option(t("Choose an SSH profile"),""), ...names.map(name => new Option(name,name)));
+  profiles.value = names.includes(activeChat.ssh) ? activeChat.ssh : "";
+  profiles.hidden = !ssh.checked || !names.length;
+  const note = $("access-note");
+  note.textContent = unavailableAccess(activeChat).map(key => t(key)).join(" ");
+  note.hidden = !note.textContent;
+}
+$("chat-internet").onchange = e => {
+  if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.internet = e.target.checked; saveChat(); refreshAccess();
+  if (activeChat.internet) loadMcp();
+};
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && activeChat.internet) loadMcp();
+});
+$("chat-ssh").onchange = e => {
+  if (!e.target.checked && activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.sshEnabled = e.target.checked; refreshAccess(); saveChat();
+};
+$("chat-host").onchange = e => {
+  if (activeChat.busy) activeChat.busy.controller.abort();
+  activeChat.ssh = e.target.value; saveChat(); refreshAccess();
+};
+function setChatAccess(info) {
+  accessInfo = {internet:info?.internet === true, ssh_profiles:Array.isArray(info?.ssh_profiles) ? info.ssh_profiles : [], supported:!!info};
+  refreshAccess();
+}
+saveChat();
+
 function timeStr(ms) { return new Date(ms).toLocaleTimeString(locale(), {hour: "2-digit", minute: "2-digit"}); }
 
 function msgEl(m, i) {
@@ -945,11 +1320,13 @@ function msgEl(m, i) {
     meta.textContent = t("You · {time}", {time: timeStr(m.time)});
     el.appendChild(meta);
   } else {
-    el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
+    el.innerHTML = '<div class="answer-author"><img src="web/favicon.svg" width="18" height="18" alt="">DACAN</div>' +
+      `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(t("Copy the answer"))}" title="${esc(t("Copy"))}">${icon("copy")}</button></div>`;
-    updateAssistant(el, m, false);
+    updateAssistant(el, m, activeChat.busy?.msg === m);
+    if (m.setup && !m.inProgress && !m.stopped && !m.error) renderSetupProposal(el,m);
   }
   return el;
 }
@@ -1001,20 +1378,22 @@ function onTool(m, x) {
                       state: x.skipped ? "skipped" : x.ok ? "done" : "error"});
   }
 }
-function updateAssistant(el, m, streaming) {
+function updateReasoning(el, m, streaming) {
   const det = el.querySelector("details.think");
-  if (m.reasoning) {
-    det.hidden = false;
+  det.hidden = !m.reasoning || activeChat.reasoningVisible === false;
+  if (!det.hidden) {
     const thinkingNow = streaming && !m.text;
     el.querySelector(".think-title").textContent = thinkingNow ? t("Thinking…") :
       m.thinkSecs != null ? t("Thought for {x} s", {x: fmt(m.thinkSecs, 1)}) : t("Thoughts");
     const body = el.querySelector(".thinking");
-    if (det.open || thinkingNow) body.textContent = m.reasoning;
+    const expand = activeChat.reasoningVisible === true || (thinkingNow && settings.show);
+    if (!det.dataset.touched && det.open !== expand) { det._auto = true; det.open = expand; }
+    if (det.open) { body.textContent = m.reasoning; delete body.dataset.pending; }
     else body.dataset.pending = "1";
-    // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
-    if (thinkingNow && settings.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
-    if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
   }
+}
+function updateAssistant(el, m, streaming) {
+  updateReasoning(el, m, streaming);
   const bubble = el.querySelector(".st-bubble");
   if (m.error) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
@@ -1028,12 +1407,30 @@ function updateAssistant(el, m, streaming) {
   el.querySelector(".meta-text").textContent = metaText(m) || (streaming ? "" : m.stopped ? t("Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
 }
+function syncReasoningButton() {
+  const button = $("chat-reasoning"), shown = activeChat.reasoningVisible !== false;
+  button.setAttribute("aria-pressed", String(shown));
+  button.title = t(shown ? "Hide reasoning in this chat" : "Show reasoning in this chat");
+}
+$("chat-reasoning").onclick = () => {
+  const follow = nearBottom();
+  activeChat.reasoningVisible = activeChat.reasoningVisible === false;
+  for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
+    const m = activeChat.messages[Number(el.dataset.i)];
+    delete el.querySelector("details.think").dataset.touched;
+    updateReasoning(el, m, activeChat.busy?.msg === m);
+  }
+  syncReasoningButton(); saveChat();
+  if (follow) scrollDown(true);
+};
 function renderChat() {
+  syncReasoningButton();
   const chat = $("chat");
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
-  $("chat-empty").hidden = messages.length > 0;
-  messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
-  scrollDown(true);
+  $("chat-empty").hidden = activeChat.messages.length > 0;
+  activeChat.messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
+  if (activeChat.messages.length) scrollDown(true);
+  else $("chat-scroll").scrollTop = 0;
 }
 function nearBottom() { const s = $("chat-scroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 120; }
 function scrollDown(force) { const s = $("chat-scroll"); if (force || nearBottom()) s.scrollTop = s.scrollHeight; }
@@ -1042,15 +1439,15 @@ $("chat").addEventListener("click", (e) => {
   const cc = e.target.closest("[data-code-copy]");
   if (cc) { copyText(cc.closest(".st-code").querySelector("pre").textContent, cc); return; }
   const mc = e.target.closest("[data-msg-copy]");
-  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
+  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(activeChat.messages[i].text, mc); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
   const sum = e.target.closest(".tool-call > summary");
   if (sum) {
     e.preventDefault();
-    const el = sum.closest(".st-msg"), m = messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
+    const el = sum.closest(".st-msg"), m = activeChat.messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
     if (!t) return;
     t.open = !t.open;
-    updateAssistant(el, m, !!busy && busy.msg === m);
+    updateAssistant(el, m, activeChat.busy?.msg === m);
   }
 });
 $("chat").addEventListener("toggle", (e) => {
@@ -1059,18 +1456,18 @@ $("chat").addEventListener("toggle", (e) => {
   if (d._auto) { d._auto = false; return; }          // our own open/close, not the user's
   d.dataset.touched = "1";
   const body = d.querySelector(".thinking");
-  if (d.open && body.dataset.pending) { body.textContent = messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
+  if (d.open && body.dataset.pending) { body.textContent = activeChat.messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
 }, true);
 
-function apiMessages() {
+function apiMessages(chat) {
   const out = [];
-  for (const m of messages) {
+  for (const m of chat.messages) {
     if (m.role === "user") {
       const imgs = (m.images || []).filter((i) => i.url);
       const text = userText(m);
       out.push({role: "user", content: imgs.length ? [{type: "text", text},
         ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
-    } else if (!(busy && busy.msg === m)) {            // the answer being asked for now is not history yet
+    } else if (chat.busy?.msg !== m) {            // the answer being asked for now is not history yet
       out.push(...assistantMessages(m));
     }
   }
@@ -1125,44 +1522,81 @@ function metaText(m) {
   return s;
 }
 
+const checkingSearch = new WeakSet();
 async function send() {
+  const owner = activeChat;
+  const {messages, attachments} = owner;
   const text = $("input").value.trim();
-  if ((!text && !attachments.length) || busy) return;
+  if ((!text && !attachments.length) || owner.busy || checkingSearch.has(owner)) return;
+  if (owner.internet) {
+    checkingSearch.add(owner);
+    try { await loadMcp(); } finally { checkingSearch.delete(owner); }
+    const draft = activeChat === owner ? $("input").value : owner.draft;
+    if (!conversations.includes(owner) || !owner.internet || draft.trim() !== text) return;
+    if (!accessInfo.internet) {
+      if (activeChat === owner) toast("warn", t("Message not sent"), t(unavailableAccess(owner)[0]));
+      return;
+    }
+  }
+  const setup = owner.preparedSetup;
+  delete owner.preparedSetup;
   messages.push({role: "user", text, images: attachments.filter((a) => a.kind !== "file"),
                  files: attachments.filter((a) => a.kind === "file"), time: Date.now()});
-  attachments = [];
-  renderAttachments();
-  $("input").value = "";
-  autosize();
+  owner.attachments = [];
+  owner.draft = "";
+  if (owner === activeChat) {
+    renderAttachments();
+    $("input").value = "";
+    autosize();
+  }
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
+  if (setup) m.setup = setup;
   messages.push(m);
-  renderChat();
-  const el = $("chat").lastElementChild;
+  if (owner === activeChat) renderChat();
+  const index = messages.length - 1;
   const controller = new AbortController();
-  busy = {controller, msg: m};
-  setBusy(true);
+  owner.busy = {controller, msg: m}; m.inProgress = true;
+  saveChat(owner); drawConversationTabs();
+  if (owner === activeChat) setBusy(true);
 
-  const body = {model: health.model, messages: apiMessages(), stream: true,
+  const body = {model: health.model, messages: apiMessages(owner), stream: true,
                 reasoning_effort: settings.thinking};
   if (settings.temperature > 0) {
     Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
   } else {
     body.temperature = 0;
   }
-  if (settings.seed) body.seed = +settings.seed;
+  // An omitted seed inherits the server default; zero asks the native sampler for a random seed.
+  body.seed = Number(settings.seed || 0);
   if (settings.max) body.max_tokens = +settings.max;
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) body.dacan_mcp = true;   // this server may run MCP tools for it
+  if (setup) body.messages.unshift({role:"system", content:setupPrompt(setup)});
+  body.dacan_chat_id = owner.id;
+  body.dacan_access = {internet: owner.internet,
+                       ssh: owner.sshEnabled && accessInfo.ssh_profiles.includes(owner.ssh) ? owner.ssh : ""};
+  const missing = unavailableAccess(owner);
+  if (missing.length) {
+    const note = missing.join(" ") + " Inform the user if a task needs an unavailable tool.";
+    if (body.messages[0]?.role === "system") body.messages[0].content += "\n" + note;
+    else body.messages.unshift({role:"system", content:note});
+  }
+  if (settings.mcp !== false && accessInfo.supported && mcpInfo.tools > 0) body.dacan_mcp = true;
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
+  let savedAt = performance.now();
+  const paint = () => {
+    frame = 0;
+    if (activeChat !== owner) return;
+    const el = $("chat").querySelector(`.st-msg[data-i="${index}"]`);
+    if (el) { updateAssistant(el, m, true); scrollDown(); }
+  };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
-      if (r.status === 401) msg = t("This server needs an API key: add it under About > Settings.");
+      if (r.status === 401) msg = t("This server needs an API key: add it under System > Settings.");
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
@@ -1197,7 +1631,8 @@ async function send() {
           if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
           m.text += d.content;
         }
-        if (!frame) frame = requestAnimationFrame(paint);
+        if (performance.now() - savedAt >= 2500) { saveChat(owner); savedAt = performance.now(); }
+        if (activeChat === owner && !frame) frame = requestAnimationFrame(paint);
       }
     }
   } catch (e) {
@@ -1220,33 +1655,104 @@ async function send() {
   if (ran) info.tools = ran;
   if (m.limit) info.limit = m.limit;
   if (Object.keys(info).length) m.metaInfo = info;
-  busy = null;
-  setBusy(false);
+  owner.busy = null; delete m.inProgress;
   if (frame) cancelAnimationFrame(frame);
-  updateAssistant(el, m, false);
-  saveChat();
-  scrollDown();
-  if (chatStale) { chatStale = false; renderChat(); }   // the language changed while it was writing
+  saveChat(owner); drawConversationTabs();
+  if (activeChat === owner) { setBusy(false); renderChat(); }
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
-$("stop-btn").onclick = () => { if (busy) busy.controller.abort(); };
+$("stop-btn").onclick = () => { if (activeChat.busy) activeChat.busy.controller.abort(); };
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
-$("input").addEventListener("input", autosize);
+$("input").addEventListener("input", () => { autosize(); activeChat.draft = $("input").value; });
+window.addEventListener("pagehide", () => { activeChat.draft = $("input").value; saveChat(); for (const chat of conversations) if (chat !== activeChat && chat.busy) saveChat(chat); });
 
-$("new-btn").onclick = () => {
-  if (busy) { toast("warn", t("Still writing"), t("Stop the answer first.")); return; }
-  if (!messages.length) return;
-  const backup = messages;
-  messages = [];
-  saveChat();
-  renderChat();
-  toast("info", t("New chat"), t("The last one was cleared."), 6000, {label: t("Undo"), run: () => { messages = backup; saveChat(); renderChat(); }});
+const setupKeys = new Set(["cpu_threads","max_context","kv_cache","slots"]);
+async function setupConfig() {
+  const response = await fetch("config", {headers:headers()});
+  if (!response.ok) throw new Error(t("Could not read the installation settings."));
+  const config = await response.json();
+  return (config.keys || []).filter(k => setupKeys.has(k.key)).map(({key,value,choices,min,max}) => ({key,value,choices,min,max}));
+}
+function setupPrompt(setup) {
+  return "Help the owner configure this local DACAN installation. The measurements and allowed settings follow. Explain your reasoning in the user's language. If a change is justified, end with one fenced dacan-config JSON object containing only the changed keys and values from these choices or ranges. The owner reviews the proposal. Never assume a benchmark or guaranteed speed. " + JSON.stringify(setup);
+}
+$("setup-help").onclick = async () => {
+  const owner = activeChat;
+  if (owner.busy) return;
+  try {
+    const keys = await setupConfig();
+    if (owner !== activeChat || owner.busy) return;
+    const m = lastMetrics || {}, hw = m.hardware || {}, st = m.hardware_static || {}, engine = m.engine || {};
+    owner.preparedSetup = {keys, model:health.model, cpu:st.cpu_name, cores:st.cores, threads:st.threads,
+      ram_bytes:hw.ram_total, gpus:(st.gpus || []).map((g,i) => ({name:g.name, vram_bytes:hw.gpus?.[i]?.mem_total})),
+      context:engine.max_context, kv_resident:engine.kv_resident, slots:engine.batch_slots};
+    const input = $("input"); input.value = (input.value.trim() ? input.value.trim() + "\n" : "") + t("Recommend DACAN settings for this hardware and explain the trade-offs.");
+    send();
+  } catch (e) { toast("error", t("The request failed"), e.message); }
 };
+function renderSetupProposal(el, message) {
+  const match = /\x60{3}dacan-config\s*\n([\s\S]*?)\n\x60{3}/i.exec(message.text || "");
+  if (!match) return;
+  let proposed;
+  try { proposed = JSON.parse(match[1]); } catch (_) { return; }
+  if (!proposed || typeof proposed !== "object" || Array.isArray(proposed)) return;
+  const changes = {}, was = {};
+  for (const [key,value] of Object.entries(proposed)) {
+    const option = message.setup.keys.find(k => k.key === key && setupKeys.has(key));
+    if (!option || value === null || (option.choices?.length ? !option.choices.includes(value) :
+        !Number.isInteger(value) || option.min == null || option.max == null || value < option.min || value > option.max)) return;
+    if (value !== (option.value ?? null)) { changes[key] = value; was[key] = option.value ?? null; }
+  }
+  if (!Object.keys(changes).length) return;
+  const box = document.createElement("section"); box.className = "setup-proposal";
+  const title = document.createElement("h3"); title.textContent = t("Review proposed settings");
+  const list = document.createElement("dl");
+  for (const [key,value] of Object.entries(changes)) {
+    const name = document.createElement("dt"), oldNew = document.createElement("dd");
+    name.textContent = key; oldNew.textContent = String(was[key] ?? t("Automatic")) + " → " + String(value);
+    list.append(name,oldNew);
+  }
+  const button = document.createElement("button");button.type="button";button.className="st-btn st-btn--secondary";
+  button.textContent = t(message.setupSaved ? "Saved for the next model start." : "Save these settings");button.disabled = !!message.setupSaved;
+  const owner=activeChat;
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const current = await setupConfig();
+      if (Object.keys(was).some(key => !current.some(k => k.key === key && (k.value ?? null) === was[key]))) throw new Error(t("Configuration has changed. Request a fresh recommendation."));
+      const response = await fetch("config", {method:"POST", headers:headers(true), body:JSON.stringify({set:changes})});
+      if (!response.ok) throw new Error((await response.json()).error?.message || "HTTP " + response.status);
+      message.setupSaved = true; saveChat(owner); button.textContent = t("Saved for the next model start.");
+    } catch (e) { button.disabled=false; toast("error", t("The request failed"), e.message); }
+  };
+  box.append(title,list,button);el.append(box);
+}
+
+
+for (const button of document.querySelectorAll("[data-start]")) {
+  button.onclick = () => {
+    if (button.dataset.start === "file") {
+      $("file").click();
+      return;
+    }
+    const input = $("input");
+    const prompt = button.dataset.start === "code"
+      ? t("Review the following code and suggest improvements.")
+      : t("Help me make a step-by-step plan for this task.");
+    input.value += (input.value ? "\n\n" : "") + prompt + "\n\n";
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    autosize();
+  };
+}
+
+$("new-btn").onclick = createChat;
 $("export-btn").onclick = () => {
+  const messages = activeChat.messages;
   if (!messages.length) { toast("info", t("Nothing to save yet")); return; }
   const tools = (m) => (m.tools || []).filter((tc) => tc.result != null).map((tc) =>
     `<details><summary>${t("Tool")} ${tc.server ? `${tc.server} / ` : ""}${tc.tool || tc.name}${tc.ok ? "" : t(" (error)")}</summary>\n\n` +
@@ -1268,12 +1774,13 @@ function isTextFile(f) {
          TEXT_EXT.test(f.name) || /(^|[\\/])(makefile|dockerfile|readme|license)$/i.test(f.name);
 }
 function addFiles(files) {
+  const owner = activeChat, attachments = owner.attachments;
   for (const f of files) {
     if (f.type.startsWith("image/")) {
       if (!health.images) { toast("warn", t("Pictures are off"), t("This model was set up for text only.")); continue; }
       if (f.size > 20e6) { toast("warn", t("Picture too large"), t("{name} is over 20 MB.", {name: f.name})); continue; }
       const r = new FileReader();
-      r.onload = () => { attachments.push({kind: "image", name: f.name || t("pasted image"), url: r.result}); renderAttachments(); };
+      r.onload = () => { attachments.push({kind: "image", name: f.name || t("pasted image"), url: r.result}); if (owner === activeChat) renderAttachments(); };
       r.readAsDataURL(f);
       continue;
     }
@@ -1288,7 +1795,7 @@ function addFiles(files) {
       const text = String(r.result);
       if (text.includes("\u0000")) { toast("warn", t("Not a text file"), t("{name} looks like a binary file.", {name: f.name})); return; }
       attachments.push({kind: "file", name: f.name, text});
-      renderAttachments();
+      if (owner === activeChat) renderAttachments();
     };
     r.readAsText(f);
   }
@@ -1304,6 +1811,7 @@ function userText(m) {
   return [m.text, ...files.map(fileBlock)].filter((s) => s).join("\n\n");
 }
 function renderAttachments() {
+  const attachments = activeChat.attachments;
   const box = $("attachments");
   box.hidden = !attachments.length;
   box.innerHTML = "";
@@ -1347,10 +1855,17 @@ $("input").addEventListener("paste", (e) => {
 
 // ------------------------------------------------------------------ the sampling drawer
 function openDrawer(open) {
+  $("drawer").inert = !open;
+  $("workspace-nav").inert = open;
+  $("workspace-dock").inert = open;
+  $("conversation-bar").inert = open;
+  $("workspace").inert = open;
+  $("sampling-btn").setAttribute("aria-expanded", String(open));
+  if (!open && $("drawer").contains(document.activeElement)) $("sampling-btn").focus();
   $("drawer").dataset.open = String(open);
   $("drawer").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
-  if (open) { loadDrawer(); loadShared(); loadMcp(); loadThreads(); }
+  if (open) { $("drawer-close").focus(); loadDrawer(); loadShared(); loadMcp(); loadThreads(); }
 }
 // 19.10.2026: the CPU threads slider - the run config's cpu_threads (GET / POST /config); the server starts the
 // engine again with them.  21.10.2026 (Vadim: the context size and the KV cache's quant right in the web page): the
@@ -1443,7 +1958,7 @@ async function loadShared() {
 function sharedDefaults(s) {
   const d = {reasoning_effort: s.thinking, temperature: +s.temperature};
   if (+s.temperature > 0) Object.assign(d, {top_p: +s.top_p, top_k: +s.top_k});
-  if (s.seed) d.seed = +s.seed;
+  d.seed = Number(s.seed || 0);
   if (s.max) d.max_tokens = +s.max;
   if (projectionLoaded()) d.experimental_speed_projection = s.esp !== false;
   return d;
@@ -1471,6 +1986,9 @@ function outputs() {
   const sel = [...$("s-thinking").children].find((b) => b.getAttribute("aria-checked") === "true");
   $("o-thinking").textContent = sel ? t({none: "answers right away", low: "short", medium: "medium", high: "thorough (default)"}[sel.dataset.v]) : "";
   for (const id of ["s-topp", "s-topk"]) $(id).disabled = temp === 0;
+  const deterministic = temp === 0 || +$("s-topk").value === 1;
+  $("s-seed").disabled = deterministic;
+  $("o-seed").textContent = deterministic ? t("No random choice: temperature is 0 or top-k is 1") : t("empty = random");
 }
 for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $("s-thinking").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
@@ -1488,6 +2006,7 @@ $("s-apply").onclick = async () => {
               esp: $("s-esp").getAttribute("aria-checked") === "true",
               mcp: $("s-mcp").getAttribute("aria-checked") === "true"};
   store.set("sampling", settings);
+  renderChatParams();
   const share = $("s-share").getAttribute("aria-checked") === "true";
   saveEngine();
   openDrawer(false);
@@ -1504,33 +2023,75 @@ $("s-apply").onclick = async () => {
   toast("success", t("Sampling saved"), settings.temperature === 0 ? t("Greedy: the same question gives the same answer.") : "");
 };
 $("sampling-btn").onclick = () => openDrawer(true);
+// ---------------------------------------------------- chat parameters shown in the general scheme
+// 11.12.2026 (Vadim: «выведи параметры из вкладки чат в общую схему»): the Sampling drawer stays the place
+// where they are edited; System > Settings lists what the Chat tab will send.
+function renderChatParams() {
+  const el = $("facts-chat-params");
+  if (!el) return;
+  const s = settings;
+  const thinking = {none: t("Off"), low: t("Low"), medium: t("Medium"), high: t("High")}[s.thinking] || String(s.thinking);
+  facts(el, [
+    [t("Thinking"), thinking],
+    [t("Temperature"), String(s.temperature)],
+    ["Top-p", String(s.top_p)],
+    ["Top-k", String(s.top_k)],
+    [t("Max tokens"), s.max ? String(s.max) : t("until done")],
+    [t("Seed"), s.seed ? String(s.seed) : t("random")],
+    [t("MCP servers"), s.mcp ? t("on") : t("off")],
+  ]);
+}
+$("chat-params-open").onclick = () => { showTab("chat"); openDrawer(true); };
+// ---------------------------------------------------- where the KV cache lives (VRAM or RAM)
+// 11.12.2026 (Vadim: «сделай выбор кв кеша врам или озу»): 0 = the whole context in VRAM; 131072 = a
+// 128K-token slice in VRAM and the rest streamed from RAM. The server restarts the model with it.
+$("kv-location").onchange = async () => {
+  const vram = $("kv-location").value === "vram";
+  const ask = vram
+    ? t("Keep the whole KV cache in VRAM? It needs the room; at a 1M context it does not fit.")
+    : t("Stream the KV cache from RAM? A 128K-token slice stays in VRAM. The model restarts (about a minute).");
+  if (!confirm(ask)) { loadConfig(); return; }
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true),
+                                     body: JSON.stringify({set: {kv_resident: vram ? 0 : 131072}})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    toast("success", t("Saved"), b.engine === "restarting" ? t("The model restarts; requests wait meanwhile.") : "", 6000);
+    loadConfig();
+  } catch (e) {
+    toast("error", t("Could not save"), String(e.message || e), 6000);
+    loadConfig();
+  }
+};
 $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
 // ------------------------------------------------------------------ the page's language (web/i18n.js)
 // 26.10.2026 (Vadim: «сделай выбор языка в веб морде, на анг и рус, для совсем глупых»): EN | RU in the header and
-// under About > Settings.  A switch rewrites the fixed texts (applyI18n) and draws again what the page wrote itself;
+// under System > Settings.  A switch rewrites the fixed texts (applyI18n) and draws again what the page wrote itself;
 // an answer being written is drawn again once it ends (its element is the one the stream writes into).
-let chatStale = false;
+
 function relocalize() {
   buildMetricCards();
   devicesKey = "";                                  // the GPU / socket cards are built again by the next render
   healthTexts();
-  setBusy(!!busy);
+  setBusy(!!activeChat.busy);
   outputs();
   if (threadsKey) outputThreads();
   if ($("drawer").dataset.open === "true") loadThreads();
   renderMcp();
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
-  if (busy) chatStale = true; else renderChat();
+  drawConversationTabs(); refreshAccess(); renderChat();
 }
 for (const b of document.querySelectorAll("[data-lang]")) {
   b.addEventListener("click", () => { if (b.dataset.lang !== LANG && setLangValue(b.dataset.lang)) relocalize(); });
 }
 
 // ------------------------------------------------------------------ start
+$("input").value = activeChat.draft;
+drawConversationTabs(); refreshAccess(); autosize();
 setBusy(false);
 healthTexts();
 renderChat();

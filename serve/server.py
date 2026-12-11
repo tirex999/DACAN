@@ -57,6 +57,7 @@ sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a
 from serve.frontend import (THINK_END, ChatTemplate, Event, OutputParser, anthropic_to_messages,  # noqa: E402
                             forced_call, images_of, literal_tags, mark_think_literals, model_format,
                             openai_to_messages, tool_choice_of, unmark_think_literals)
+from serve.workspace_tools import ChatTools, capabilities as chat_capabilities
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve import runconfig  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
@@ -77,6 +78,10 @@ def _conversation_sid(req) -> int:
     """
     if not isinstance(req, dict):
         return 0
+    web_chat = req.get("dacan_chat_id")
+    if isinstance(web_chat, str) and re.fullmatch(r"[a-f0-9]{32}", web_chat):
+        digest = hashlib.sha256(b"dacan:web-chat:" + bytes.fromhex(web_chat)).digest()
+        return int.from_bytes(digest[:8], "big", signed=True) or 1
     _, conversation = responses_api._codex_turn(req)
     if conversation is not None:
         session_id, thread_id = conversation
@@ -613,6 +618,18 @@ class ConvCacheLog:
                 self.state["skipped_parks"] += 1
                 self.state["last_skip_at"] = now
         return dict(self.state)
+
+
+def api_usage_view(totals: dict, rates: dict, editable: bool) -> dict:
+    """Reprice completed chat and API traffic since startup using the current shared rates."""
+    cached = totals["reused"]
+    uncached = max(0, totals["prompt_tokens"] - cached)
+    output = totals["output_tokens"]
+    cost = (uncached / 1_000_000 * rates["uncached_input_usd_per_million"] +
+            output / 1_000_000 * rates["output_usd_per_million"])
+    return {"since": totals["since"], "cached_input_tokens": cached, "uncached_input_tokens": uncached,
+            "output_tokens": output, "rates": rates, "estimated_usd": cost if math.isfinite(cost) else None,
+            "editable": editable}
 
 
 def conversation_cache_view(info: dict, hist: list, totals: dict, parked: dict) -> dict:
@@ -1640,7 +1657,13 @@ class DacanEngine:
         prompt, left = list(ids), int(max_new)
         request_started = getattr(getattr(self, "_tl", None), "request_started", None) or time.time()
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
-        yielded_stats, yielded_last = [], None
+        completed_legs, last_leg = [], None
+
+        def remember_leg():
+            nonlocal last_leg
+            if isinstance(self.last, dict) and self.last is not last_leg:
+                last_leg = self.last
+                completed_legs.append(dict(self.last))
         fair = bool(getattr(self, "_slot_quantum_tokens", 0) and embeddings is None and
                     (self.info or {}).get("slot_cache"))
         turn_started = time.monotonic() if fair else None
@@ -1719,9 +1742,7 @@ class DacanEngine:
                         out.append(t)
                         yield t
                     if self._yielded is not None and reserved is not None and self._yielded[0] == reserved:
-                        if isinstance(self.last, dict):
-                            yielded_last = self.last
-                            yielded_stats.append(dict(self.last))
+                        remember_leg()
                         if reused0 is None:
                             reused0 = (self.last or {}).get("reused")
                         slot, reserved = reserved, None     # gave way: the read goes on in that slot (below)
@@ -1741,6 +1762,7 @@ class DacanEngine:
                             return
                         if reused0 is None:
                             reused0 = (self.last or {}).get("reused")
+                        remember_leg()
                         prompt = list(ids) + out            # promoted: it continues in a batch slot from here
                 while True:
                     if slot is None:
@@ -1842,9 +1864,7 @@ class DacanEngine:
                         out.append(t)
                         yield t
                     if not cont and self._yielded is not None and self._yielded[0] == slot and not cancel.is_set():
-                        if isinstance(self.last, dict):
-                            yielded_last = self.last
-                            yielded_stats.append(dict(self.last))
+                        remember_leg()
                         if reused0 is None:
                             reused0 = (self.last or {}).get("reused")
                         continue                            # gave way: again once the shorter request is in
@@ -1922,9 +1942,8 @@ class DacanEngine:
                             slot, gen0 = None, None
                             if reused0 is None:
                                 reused0 = (self.last or {}).get("reused")
+                            remember_leg()
                             if going_fair:
-                                yielded_last = self.last
-                                yielded_stats.append(dict(self.last))
                                 rotations += 1
                                 hints = getattr(self, "_cache_hints", None)
                                 if hints is not None:
@@ -1956,12 +1975,9 @@ class DacanEngine:
                         phase = "slot"
             except EngineDied:
                 pass
-            if yielded_stats and isinstance(self.last, dict) and self.last is not yielded_last:
-                parts = [*yielded_stats, self.last]
-                combined = request_stats(parts)
-                if all(p.get("prompt_read") is not None for p in parts):
-                    combined["prompt_read"] = sum(p["prompt_read"] for p in parts)
-                self.last = combined
+            if completed_legs:
+                remember_leg()
+                self.last = batch_request_stats(completed_legs, len(ids))
             if reused0 is not None and isinstance(self.last, dict):
                 self.last = {**self.last, "reused": reused0}
             if rotations and isinstance(self.last, dict):
@@ -2748,8 +2764,6 @@ def layer_split_value(cfg: dict) -> str:
     v = cfg.get("layer_split")
     if v is None or (isinstance(v, str) and v.strip().lower() in ("", "auto")):
         return "auto"
-    if isinstance(v, str) and v.strip().lower() == "measured":
-        return "measured"
     n = len(gpu_list(cfg))
     items = v if isinstance(v, (list, tuple)) else str(v).split(",") if isinstance(v, (str, int)) else None
     vals = []
@@ -2781,11 +2795,11 @@ def layer_split_of(cfg: dict) -> bool:
     return len(gpu_list(cfg)) > 1 and "--peer-device" not in cfg["args"]
 
 
-def engine_args(cfg: dict) -> list[str]:
+def engine_args(cfg: dict, *, parking=True) -> list[str]:
     """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
     layer_split_value)."""
-    args = list(cfg["args"])
+    args = runconfig.parking_launch_args(cfg, list(cfg["args"]), parking=parking)
     # #1322: a config with a "vision" section but without --vision in its args (written by an older setup run, or edited by
     # hand) advertised images and then refused every picture ("this engine was started without --vision").  The section
     # says images are wanted: start the engine with them, and keep the encoder's VRAM free as setup does for a GPU encoder
@@ -2811,6 +2825,10 @@ def engine_args(cfg: dict) -> list[str]:
         if isinstance(seg, int) and not isinstance(seg, bool) and seg > 0 and "--vram-segment-mib" not in args:
             args += ["--vram-segment-mib", str(seg)]
     args += parallel_args(cfg, args)
+    args = runconfig.kv_residency_args(cfg, args)
+    args = runconfig.rubber_context_args(cfg, args)
+    args = runconfig.single_slot_pipeline_args(cfg, args)
+    args = runconfig.solo_batch_args(args)
     args = learned_profile_args(cfg, args)
     runconfig.validate_slots_limit(cfg, args)
     return args
@@ -3262,6 +3280,7 @@ class Service:
         self.effort_end = False
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.config_path = None                         # #564: the run config the web page's Settings view edits
+        self.api_rates = runconfig.api_rates({})
         self.config_lock = threading.Lock()
         # #321: browser pages of these origins may call /v1/* (CORS; "*" = any page - only with an api_key that
         # matters); empty = no CORS headers at all, as before
@@ -3607,6 +3626,12 @@ class Service:
                     print(f"[dacan] idle unload: {e}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
 
+    def parking_config_supported(self):
+        # The same executable runs Qwen and MiniMax. Its CLI strings alone cannot
+        # advertise Qwen's conversation-cache flags on the MiniMax serve path.
+        info = getattr(self.engine, "info", None) or {}
+        return self.fmt.name != "minimax_m3" and info.get("arch") != "minimax_m3"
+
     def restart_engine(self, cfg: dict) -> str:
         """DACAN 19.10.2026 (the web page's CPU threads slider), 21.10.2026 (Vadim: the context size and the KV
         cache's quant right in the web page): the engine's start command takes the config's thread option
@@ -3638,7 +3663,7 @@ class Service:
             args[args.index("--batch") + 1] = str(slots)
         elif slots is not None:
             args += ["--batch", str(slots)]
-        for opt in ("--max-context", "--kv", "--prefill", "--conversation-cache-mib"):   # 21.10: context, KV;
+        for opt in ("--max-context", "--kv", "--prefill"):   # 21.10: context, KV;
                                                           # 05.11: the prompt chunk and the parked cache
             v = runconfig._arg(cfg, opt)
             if opt in args[:-1]:
@@ -3649,6 +3674,10 @@ class Service:
                     args[j + 1] = str(v)
             elif v is not None:
                 args += [opt, str(v)]
+        args = runconfig.kv_residency_args(cfg, args)
+        args = runconfig.rubber_context_args(cfg, args)
+        args = runconfig.single_slot_pipeline_args(cfg, args)
+        args = runconfig.solo_batch_args(args)
         if args == old:
             return "unchanged"
         eng.spawn = (spawn[0], args, *spawn[2:])
@@ -3658,7 +3687,7 @@ class Service:
         def val(a, opt):
             return a[a.index(opt) + 1] if opt in a[:-1] else None
         parts = []
-        for o in (flag, "--max-context", "--kv", "--batch", "--prefill", "--conversation-cache-mib"):
+        for o in (flag, "--max-context", "--kv", "--batch", "--prefill"):
             if val(args, o) != val(old, o):
                 parts.append(f"{o} {val(args, o)}" if val(args, o) is not None else
                              "every physical core" if o == flag else f"no {o} (the engine's default)")
@@ -3822,6 +3851,7 @@ class Service:
                 s = {**s, **dict(list(self.live_reqs.values())[-1][0]), "queued": s.get("queued", 0)}
             hist = list(self.history)
             totals = dict(self.totals)
+            rates = self.api_rates
         now = time.time()
         progress = getattr(engine, "progress", None)
         if s.get("busy") and s.get("first_token") is None:
@@ -3889,7 +3919,8 @@ class Service:
         parked = self.conv_log.poll(getattr(engine, "log_path", None), getattr(engine, "log_start", None))
         return {"engine": engine_info, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine_info, hist, totals, parked),
-                "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
+                "requests_kept": len(hist), "totals": totals, "api_usage": api_usage_view(totals, rates, bool(self.config_path)),
+                "hardware": tel["now"],
                 "hardware_static":
                 tel["static"], "history": tel["history"], "time": now}
 
@@ -4733,6 +4764,16 @@ def request_timings(prompt_tokens: int, generated: int, last: dict) -> dict | No
                if last.get("drafts_offered") is not None else {})}
 
 
+def batch_request_stats(legs: list[dict], input_tokens: int) -> dict:
+    """Native prompt offsets are absolute. Count each original input token once across handoffs."""
+    result = request_stats(legs)
+    if legs and all(p.get("reused") is not None and p.get("prompt_read") is not None for p in legs):
+        first = int(legs[0]["reused"])
+        reached = max(int(p["reused"]) + int(p["prompt_read"]) for p in legs)
+        result["prompt_read"] = max(0, min(input_tokens, reached) - first)
+    return result
+
+
 def request_stats(segments: list[dict]) -> dict:
     """Keep input/cache accounting at the original API boundary and total native work across continuations."""
     if not segments:
@@ -5479,7 +5520,10 @@ def make_handler(svc: Service):
             if path == "/mcp":
                 # the MCP servers, their state and tools (the web app's switch and Monitor card)
                 if self._authorized():
-                    self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
+                    status = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0}
+                    if parse_qs(urlsplit(self.path).query).get("chat_access") == ["1"]:
+                        status["chat_access"] = chat_capabilities(getattr(svc, "chat_access", {}))
+                    self._json(200, status)
                 return
             if path == "" or (path == "/api-monitor" and svc.api_monitor):
                 body = (ROOT / "serve" / "web" / ("monitor.html" if path else "index.html")).read_bytes()
@@ -5780,7 +5824,11 @@ def make_handler(svc: Service):
             except (OSError, ValueError) as e:
                 self._json(500, {"error": {"type": "server_error", "message": f"the run config cannot be read: {e}"}})
                 return
-            self._json(200, runconfig.view(cfg, svc.config_path))
+            view = runconfig.view(cfg, svc.config_path, parking=svc.parking_config_supported())
+            info = getattr(svc.engine, "info", {}) or {}
+            view["cache_storage"] = {"active_kv_resident": info.get("kv_resident"),
+                                     "slot_save_path": str(svc.slot_save_path) if svc.slot_save_path else None}
+            self._json(200, view)
 
         def _config_post(self):
             """#564: change a few documented keys of the run config - JSON from DACAN's own page only, as
@@ -5795,9 +5843,13 @@ def make_handler(svc: Service):
                 req = json.loads(body or b"{}")
                 with svc.config_lock:
                     cfg = runconfig.load(svc.config_path)
-                    new, changed = runconfig.apply(cfg, req.get("set") if isinstance(req, dict) else None)
+                    new, changed = runconfig.apply(cfg, req.get("set") if isinstance(req, dict) else None,
+                                                       parking=svc.parking_config_supported())
                     if changed:
+                        rates = runconfig.api_rates(new)
                         bak = runconfig.save(svc.config_path, new)
+                        with svc.status_lock:
+                            svc.api_rates = rates
             except ValueError as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
                 return
@@ -5806,9 +5858,12 @@ def make_handler(svc: Service):
                 return
             if changed:
                 print(f"[dacan] the Settings view changed {', '.join(changed)} in {Path(svc.config_path).name} "
-                      f"(the earlier file: {bak.name}); used from the next start", flush=True)
-            engine = svc.restart_engine(new) if set(changed) & set(runconfig.RESTART_KEYS) else None   # DACAN: now
-            self._json(200, {**runconfig.view(new, svc.config_path), "changed": changed,
+                      f"(the earlier file: {bak.name})", flush=True)
+            if runconfig.PARKING_KEYS.intersection(changed):
+                engine = "next start"   # save the entire edit; do not throw away active or parked conversations
+            else:
+                engine = svc.restart_engine(new) if set(changed) & set(runconfig.RESTART_KEYS) else None
+            self._json(200, {**runconfig.view(new, svc.config_path, parking=svc.parking_config_supported()), "changed": changed,
                              **({"engine": engine} if engine else {})})
         def _foreign_origin(self) -> bool:
             """A web page of another origin sent this.  The Origin must be this server's own address (host and port),
@@ -5908,18 +5963,25 @@ def make_handler(svc: Service):
                 tools = None
             force = forced_call(req.get("tool_choice"), tools)      # a bad value is a 400 before anything is sent
             messages, validator = prepare_format(req.get("response_format"), messages)
-            if validator is not None and (tools or req.get("dacan_mcp")):
+            access = req.get("dacan_access")
+            scoped = "dacan_access" in req
+            requested_mcp = req.get("dacan_mcp") is True
+            hub = svc.mcp if requested_mcp else None
+            if scoped:
+                hub = ChatTools(access, getattr(svc, "chat_access", {}), hub, req.get("messages"))
+            if validator is not None and (tools or req.get("dacan_mcp") or (scoped and hub.tools)):
                 raise ValueError("structured response_format with tools/MCP is not supported")
             svc.load()
             max_req = max_new = int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)   # 0/-1: the rest
             bias_api.validate_request(req, svc.engine, len(getattr(svc.tok, "tokens", ())) or None)
-            use_mcp = req.get("dacan_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
+            use_mcp = bool(hub and (not scoped or hub.tools or hub.legacy))
+            use_mcp = use_mcp and tool_choice_of(req.get("tool_choice"))[0] != "none"
             own = {t.get("name") for t in tools or [] if isinstance(t, dict)}   # #592: a second line of defence
             if use_mcp:
                 if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
                     return
-                svc.mcp.wait(10)                                  # servers still starting (only right after start)
-                extra = svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
+                hub.wait(10)                                  # servers still starting (only right after start)
+                extra = hub.template_tools(exclude=own)       # the request's own tools win a name clash
                 use_mcp = bool(extra)
                 tools = (tools or []) + extra or None
             if force and use_mcp:
@@ -5931,7 +5993,7 @@ def make_handler(svc: Service):
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431
-            run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
+            run = run_with_mcp(svc, hub, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if validator is not None:
@@ -6504,9 +6566,13 @@ def clean_shared_defaults(d) -> dict:
             if not number or value != int(value) or not 1 <= value <= 64:
                 raise ValueError("top_k: an integer 1..64")
             value = int(value)
-        elif key in ("seed", "max_tokens"):
+        elif key == "seed":
+            if not number or value != int(value) or value < 0:
+                raise ValueError("seed: a non-negative integer (0 = random)")
+            value = int(value)
+        elif key == "max_tokens":
             if not number or value != int(value) or value <= 0:
-                raise ValueError(f"{key}: a positive integer")
+                raise ValueError("max_tokens: a positive integer")
             value = int(value)
         elif key == "reasoning_budget_tokens":                 # #123: 0 means no budget, so 0 is allowed here
             if not number or value != int(value) or value < 0:
@@ -6620,7 +6686,7 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
     return out
 
 
-def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: list[str], lazy: bool):
+def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: list[str], lazy: bool, *, parking=True):
     """Opt-in data-parallel replicas (serve/replicas.py): one DacanEngine per card group, each with its own cards, log
     and CPU cores, started together; the ReplicaEngine in front spreads the requests."""
     from serve import replicas as rp
@@ -6635,12 +6701,12 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
     def one(i: int):
         rc = rp.replica_cfg(cfg, i, groups[i])
         try:
-            engines[i] = DacanEngine(exe, engine_args(rc) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
+            engines[i] = DacanEngine(exe, engine_args(rc, parking=parking) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
                                       env=child_env(rc), lazy=lazy, cpus=cpus[i] if cpus else None)
         except BaseException as e:        # noqa: BLE001
             errors.append((i, e))
     rc0 = rp.replica_cfg(cfg, 0, groups[0])
-    warn_budget_over_ram(engine_args(rc0) if "args" in rc0 else [])
+    warn_budget_over_ram(engine_args(rc0, parking=parking) if "args" in rc0 else [])
     if os.environ.get("DACAN_REPLICA_START", "") == "serial":
         for i in range(n):
             one(i)
@@ -6775,6 +6841,9 @@ def main() -> int:
         # a folder without it is Qwen's, as every pack before it
         pre = (tpath / "pre.txt").read_text(encoding="utf-8").strip() if (tpath / "pre.txt").exists() else "qwen35"
         tok = ST.Tokenizer(tokens, merges, types, pre=pre)
+    tpl = tpath / "chat_template.jinja"
+    template = ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja")
+    parking = model_format(template.source).name != "minimax_m3"
     hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
     if a.engine == "dacan":
         if not cfg:
@@ -6797,7 +6866,7 @@ def main() -> int:
                             env=vision_env(cfg, env), lazy=lazy)
         print("model unloaded; the first request loads it ..." if lazy else
               "loading the model (the first start takes a minute or two) ...", flush=True)
-        warn_budget_over_ram(engine_args(cfg) if "args" in cfg else [])      # #1080
+        warn_budget_over_ram(engine_args(cfg, parking=parking) if "args" in cfg else [])      # #1080
         if layer_split_of(cfg):
             try:
                 split = layer_split_value(cfg)          # #644: before the (minutes-long) start
@@ -6824,9 +6893,9 @@ def main() -> int:
         except rp.ReplicaConfigError as e:
             raise SystemExit(f"[dacan] config {e}")
         if groups:
-            engine = start_replicas(cfg, groups, exe, effort_end or [], lazy)
+            engine = start_replicas(cfg, groups, exe, effort_end or [], lazy, parking=parking)
         else:
-            engine = DacanEngine(exe, engine_args(cfg) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
+            engine = DacanEngine(exe, engine_args(cfg, parking=parking) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
                                   env=env, lazy=lazy)
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
         warn_tight_ram(engine.info.get("arena_mib"))
@@ -6838,9 +6907,7 @@ def main() -> int:
         effort_end = None
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."]), None, {}
-    # the model's own chat template (exported with its tokenizer), else the original model's
-    tpl = tpath / "chat_template.jinja"
-    svc = Service(engine, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja"),
+    svc = Service(engine, tok, template,
                   model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
@@ -6957,6 +7024,8 @@ def main() -> int:
                       ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
         except (OSError, ValueError):
             svc.shared = {}
+    svc.api_rates = runconfig.api_rates(cfg)
+    svc.chat_access = cfg.get("chat_access", {})
     if hub is not None:
         import atexit
         svc.mcp = hub

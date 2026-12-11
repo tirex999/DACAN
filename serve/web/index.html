@@ -7,7 +7,9 @@
 <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261119-v0.43-state">
+<link rel="stylesheet" href="web/app.css?v=20261204-parking">
+<link rel="stylesheet" href="web/telemetry.css">
+<link rel="stylesheet" href="web/workspace.css">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -18,63 +20,103 @@
 </script>
 </head>
 <body>
-<header class="st-header">
-  <span class="st-header__brand" title="DACAN"><span class="st-header__mark" aria-hidden="true"></span>DACAN<small>Dacan</small></span>
-  <nav class="st-tabs" role="tablist" aria-label="Views" data-i18n-label>
+<header class="studio-mast workspace-bar" id="workspace-nav">
+  <div class="dacan-brand"><img src="web/favicon.svg" alt="" width="34" height="34"><span>DACAN</span></div>
+  <div class="model-identity">
+      <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-cpu"/></svg><div><span class="field-caption" data-i18n>Model</span><strong id="active-model">—</strong></div>
+    </div>
+  <div class="mast-state">
+    <span class="rail-caption" data-i18n>Engine status</span>
+    <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
+    <span class="st-pill__dot"></span><span id="pill-text" data-i18n>Connecting&hellip;</span></span>
+  </div>
+  <div class="workspace-controls">
+      <a class="st-btn st-btn--icon" id="open-settings" href="#settings" title="Model settings" aria-label="Model settings" data-i18n-title data-i18n-label>
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg></a>
+      <label class="st-field" id="slots-box" hidden data-i18n-title title="Simultaneous users; a change restarts the model">
+    <svg class="st-icon slots-icon" aria-hidden="true"><use href="web/sprite.svg#i-experts"/></svg>
+    <span class="muted small" data-i18n>Users</span>
+    <select class="st-input" id="slots-quick" aria-label="Simultaneous users" data-i18n-label></select>
+  </label>
+      <div class="seg lang-switch" role="radiogroup" aria-label="Language / Язык" title="Language / Язык">
+    <button type="button" role="radio" data-lang="en" aria-checked="true">EN</button><button type="button" role="radio"
+      data-lang="ru" aria-checked="false">RU</button></div>
+      <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark"
+    data-i18n-title data-i18n-label>
+    <svg class="st-icon"><use id="theme-icon" href="web/sprite.svg#i-moon"/></svg></button>
+    </div>
+  <button type="button" class="mast-new" id="new-btn" aria-label="New chat" data-i18n-label>
+    <span class="new-plus" aria-hidden="true">+</span><span data-i18n>New chat</span>
+  </button>
+</header>
+<nav class="workspace-dock" id="workspace-dock" role="tablist" aria-label="Views" data-i18n-label>
     <button class="st-tab" role="tab" id="tab-btn-chat" aria-controls="view-chat" aria-selected="true" data-tab="chat">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n>Chat</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n>Monitor</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-requests" aria-controls="view-requests" aria-selected="false" data-tab="requests">
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n>Journal</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n>About</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n>System</span></button>
   </nav>
-  <span class="st-header__spacer"></span>
-  <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
-    <span class="st-pill__dot"></span><span id="pill-text" data-i18n>Connecting&hellip;</span></span>
-  <!-- 26.10.2026: the page's language, English or Russian (web/i18n.js); kept in this browser -->
-  <div class="seg lang-switch" role="radiogroup" aria-label="Language / Язык" title="Language / Язык">
-    <button type="button" role="radio" data-lang="en" aria-checked="true">EN</button><button type="button" role="radio"
-      data-lang="ru" aria-checked="false">RU</button></div>
-  <!-- 06.11.2026: simultaneous users (the engine's --batch N) right in the header -->
-  <label class="st-field" id="slots-box" hidden title="Simultaneous users; a change restarts the model">
-    <span class="muted small" data-i18n>Users</span>
-    <select class="st-input" id="slots-quick" aria-label="Simultaneous users"></select>
-  </label>
-  <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark"
-    data-i18n-title data-i18n-label>
-    <svg class="st-icon"><use id="theme-icon" href="web/sprite.svg#i-moon"/></svg></button>
-</header>
-
-<main>
+<div class="conversation-bar" id="conversation-bar">
+  <div id="chat-tabs" class="conversation-tabs" role="tablist" aria-label="Chats" data-i18n-label></div>
+  <button type="button" id="chat-close" title="Close current chat" aria-label="Close current chat" data-i18n-title data-i18n-label>×</button>
+  <button type="button" id="chat-reasoning" aria-pressed="true" aria-controls="chat">
+    <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-thinking"/></svg>
+    <span data-i18n>Reasoning</span>
+  </button>
+</div>
+<main id="workspace">
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
     <div class="chat-scroll" id="chat-scroll">
-      <div class="chat" id="chat">
+      <div class="chat" id="chat" role="tabpanel">
         <div class="chat-empty" id="chat-empty">
-          <div class="chat-empty__title" data-i18n>Ask anything</div>
-          <div class="chat-empty__sub" id="chat-empty-sub" data-i18n>The model runs on this PC. Nothing leaves it.</div>
+          <div class="launch-copy">
+            <h1 data-i18n>What are we working on?</h1>
+              <p data-i18n>Ask a question, paste code or attach a document.</p>
+            <div class="starters" role="group" aria-label="Start a conversation" data-i18n-label>
+            <button type="button" class="starter" data-start="code">
+              <span class="starter-icon code-icon" aria-hidden="true">&lt;/&gt;</span><span data-i18n>Review code</span>
+            </button>
+            <button type="button" class="starter" data-start="file">
+              <span class="starter-icon"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-attach"/></svg></span><span data-i18n>Read a document</span>
+            </button>
+            <button type="button" class="starter" data-start="plan">
+              <span class="starter-icon"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-layers"/></svg></span><span data-i18n>Make a plan</span>
+            </button>
+            <button type="button" class="starter" id="setup-help">
+              <span class="starter-icon"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg></span><span data-i18n>Set up DACAN</span>
+            </button>
+          </div>
+          </div>
+          <div class="welcome-cover launch-art" aria-hidden="true"></div>
         </div>
       </div>
     </div>
     <div class="composer-wrap">
       <form class="st-composer" id="composer">
+        <div class="chat-access">
+          <label><input id="chat-internet" type="checkbox" aria-describedby="access-note"> <span data-i18n>Internet search</span></label>
+          <label><input id="chat-ssh" type="checkbox" aria-describedby="access-note"> SSH</label>
+          <select id="chat-host" aria-label="SSH profile" data-i18n-label hidden></select>
+          <span id="access-note" class="muted" role="status" hidden></span>
+        </div>
         <div class="attachments" id="attachments" hidden></div>
-        <textarea id="input" rows="2" placeholder="Ask anything&hellip;" aria-label="Message" data-i18n-placeholder
+        <textarea id="input" rows="2" placeholder="Message the model&hellip;" aria-label="Message" data-i18n-placeholder
           data-i18n-label></textarea>
         <div class="st-composer__bar">
           <button type="button" class="st-btn st-btn--icon" id="attach-btn" title="Attach a text file (or drop it here)" aria-label="Attach a file"
             data-i18n-label>
             <svg class="st-icon"><use href="web/sprite.svg#i-attach"/></svg></button>
           <input type="file" id="file" multiple hidden>
-          <button type="button" class="st-btn st-btn--icon" id="new-btn" title="New chat" aria-label="New chat" data-i18n-title
-            data-i18n-label>
-            <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
           <button type="button" class="st-btn st-btn--icon" id="export-btn" title="Save this chat as Markdown" aria-label="Save this chat"
             data-i18n-title data-i18n-label>
             <svg class="st-icon"><use href="web/sprite.svg#i-download"/></svg></button>
-          <button type="button" class="st-btn st-btn--icon" id="sampling-btn" title="Sampling and thinking" aria-label="Sampling and thinking"
+          <button type="button" class="st-btn composer-tool" id="sampling-btn" aria-controls="drawer" aria-expanded="false" title="Sampling and thinking" aria-label="Sampling and thinking"
             data-i18n-title data-i18n-label>
-            <svg class="st-icon"><use href="web/sprite.svg#i-settings"/></svg></button>
+            <svg class="st-icon"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n>Parameters</span></button>
           <span class="spacer"></span>
           <span class="composer-hint" id="composer-hint"></span>
           <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
@@ -89,6 +131,48 @@
   <!-- ============================ Monitor ============================ -->
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
+      <div class="telemetry-heading"><h1 class="page-title" data-i18n>Engine telemetry</h1><a class="deck-link" href="#requests" data-i18n>Request journal</a></div>
+      <nav class="telemetry-tabs" aria-label="Telemetry sections" data-i18n-label>
+        <button type="button" data-trace-tab="flow" aria-controls="monitor-flow" data-i18n>Throughput</button>
+        <button type="button" data-trace-tab="hardware" aria-controls="monitor-hardware" data-i18n>Hardware</button>
+        <button type="button" data-trace-tab="memory" aria-controls="monitor-memory" data-i18n>Context and cache</button>
+        <button type="button" data-trace-tab="ledger" aria-controls="monitor-ledger" data-i18n>Recent requests</button>
+        <label class="plot-window"><span data-i18n>Sample window</span>
+          <select id="plot-window"><option value="15">15</option><option value="30">30</option><option value="60" selected>60</option></select></label>
+      </nav>
+      <div class="telemetry-panel" data-trace-panel="flow" id="monitor-flow" tabindex="-1">
+        <div class="trace-board"><article class="trace-channel trace-prefill">
+          <h2><i aria-hidden="true"></i><span data-i18n>Prompt prefill</span></h2>
+          <div class="trace-value" id="mv-prefill">—</div>
+          <p class="trace-meaning" id="ms-prefill"></p>
+          <div class="trace-plot">
+            <svg id="sp-prefill" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="plot-axis" aria-hidden="true"><span id="axis-prefill">—</span><span>0</span></span>
+            <span class="trace-empty" id="empty-prefill" data-i18n>Waiting for samples</span>
+          </div>
+          <div class="trace-axis"><span id="samples-prefill"></span><span id="peak-prefill"></span></div>
+        </article>
+        <article class="trace-channel trace-speed">
+          <h2><i aria-hidden="true"></i><span data-i18n>Token decode</span></h2>
+          <div class="trace-value" id="mv-speed">—</div>
+          <p class="trace-meaning" id="ms-speed"></p>
+          <div class="trace-plot">
+            <svg id="sp-speed" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="plot-axis" aria-hidden="true"><span id="axis-speed">—</span><span>0</span></span>
+            <span class="trace-empty" id="empty-speed" data-i18n>Waiting for samples</span>
+          </div>
+          <div class="trace-axis"><span id="samples-speed"></span><span id="peak-speed"></span></div>
+        </article></div>
+        <h2 class="section-title" data-i18n>System readings</h2>
+        <div class="metrics" id="metrics"></div>
+        <dl class="dispatch-counts"><div><dt data-i18n>In queue</dt><dd id="flow-queue">—</dd></div><div><dt data-i18n>Reading now</dt><dd id="flow-read">—</dd></div><div><dt data-i18n>Generating now</dt><dd id="flow-write">—</dd></div></dl>
+      <div class="timing-caption" data-i18n>Last completed request</div>
+        <dl class="timing-strip" aria-label="Last completed request" data-i18n-label>
+          <div><dt data-i18n>Time to first token</dt><dd id="timing-ttft">–</dd></div>
+          <div><dt data-i18n>Native decode</dt><dd id="timing-native">–</dd></div>
+          <div><dt data-i18n>Drafts accepted</dt><dd id="timing-drafts">–</dd></div>
+          <div><dt data-i18n>VRAM hit rate</dt><dd id="timing-hit">–</dd></div>
+        </dl>
       <div class="st-card state-card">
         <div class="state-card__head">
           <span class="card-title" data-i18n>Model state</span>
@@ -110,32 +194,58 @@
         <p class="muted" id="cpu-prefill-note" hidden data-i18n>CPU reads new text prompts; GPU slots continue generating replies.</p>
         <div class="st-card slot-solo" id="slot-solo" hidden></div>
         <div class="slot-grid" id="slot-cards"></div>
+        <p id="slot-empty" class="muted" hidden data-i18n>No parallel slot activity reported</p>
       </section>
 
-      <div class="metrics" id="metrics">
-        <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
-      </div>
-      <div class="devices" id="devices" hidden></div>
 
-      <div class="monitor-row">
+
+      </div>
+      <div class="telemetry-panel" data-trace-panel="hardware" id="monitor-hardware" tabindex="-1">
+        <h2 class="section-title" data-i18n>Compute devices</h2>
+        <div class="devices" id="devices"></div>
+        <p class="muted" id="devices-empty" hidden data-i18n>No device inventory reported</p>
+
+
+
+      </div>
+      <div class="telemetry-panel" data-trace-panel="memory" id="monitor-memory" tabindex="-1">
         <div class="st-card ctx-card">
           <span class="card-title" data-i18n>Context fill</span>
           <div class="ctx-gauge">
-            <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
-              <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round"
-                      stroke-dasharray="235.6 314.2" transform="rotate(135 60 60)"/>
-              <circle class="st-gauge__fill" id="ctx-fill" cx="60" cy="60" r="50" fill="none" stroke-width="10"
-                      stroke-linecap="round" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
-            </svg>
+            <div class="context-track" aria-hidden="true"><span id="ctx-fill"></span></div>
             <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
           </div>
           <div class="bar-row"><span data-i18n>Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
           <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
           <div class="bar-row"><span data-i18n>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
           <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
-          <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
         </div>
+      <div class="st-card cc-card" id="cc-card">
+        <div class="req-head"><span class="card-title" data-i18n>Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
+        <div class="cc-bars" id="cc-bars" hidden>
+          <div><div class="bar-row"><span data-i18n>Parked conversations</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
+            <div class="st-progress"><div class="st-progress__bar" id="cc-slots-bar" style="width:0%"></div></div></div>
+          <div><div class="bar-row"><span data-i18n>Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
+            <div class="st-progress"><div class="st-progress__bar" id="cc-mem-bar" style="width:0%"></div></div></div>
+        </div>
+        <dl class="facts" id="cc-facts"></dl>
+        <details id="api-prices" class="api-prices" hidden>
+          <summary data-i18n>API rates</summary>
+          <form id="api-price-form">
+            <p class="muted small" data-i18n>USD per million tokens. Shared rates apply to all chat and API usage since the server started.</p>
+            <div class="api-price-fields">
+              <label><span data-i18n>Uncached input</span><input class="st-input" name="uncached_input_usd_per_million" type="number" min="0" step="any" value="0" required></label>
+              <label><span data-i18n>Output tokens</span><input class="st-input" name="output_usd_per_million" type="number" min="0" step="any" value="0" required></label>
+            </div>
+            <div class="api-price-actions"><button class="st-btn st-btn--secondary" type="submit" id="api-price-save" data-i18n>Save rates</button>
+              <span class="muted small" id="api-price-status" role="status"></span></div>
+          </form>
+        </details>
+        <p class="muted small cc-note" id="cc-note"></p>
+      </div>
+
+      </div>
+      <div class="telemetry-panel" data-trace-panel="ledger" id="monitor-ledger" tabindex="-1">
         <div class="st-card req-card">
           <div class="req-head"><span class="card-title" data-i18n>Recent requests</span>
             <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n>Show all</button></div>
@@ -148,19 +258,6 @@
           </div>
           <p class="muted req-totals" id="req-totals"></p>
         </div>
-      </div>
-
-      <div class="st-card cc-card" id="cc-card">
-        <div class="req-head"><span class="card-title" data-i18n>Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
-        <div class="cc-bars" id="cc-bars" hidden>
-          <div><div class="bar-row"><span data-i18n>Parked conversations</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
-            <div class="st-progress"><div class="st-progress__bar" id="cc-slots-bar" style="width:0%"></div></div></div>
-          <div><div class="bar-row"><span data-i18n>Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
-            <div class="st-progress"><div class="st-progress__bar" id="cc-mem-bar" style="width:0%"></div></div></div>
-        </div>
-        <dl class="facts" id="cc-facts"></dl>
-        <p class="muted small cc-note" id="cc-note"></p>
-      </div>
 
       <div class="st-card mcp-card" id="mcp-card" hidden>
         <div class="req-head"><span class="card-title" data-i18n>MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
@@ -168,27 +265,82 @@
         <p class="muted small mcp-note" data-i18n>Their tools run on this PC with your rights, when the model decides to call them
           (in this page's chat only; switch it off in Sampling).</p>
       </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view view--requests" id="view-requests" role="tabpanel" aria-labelledby="tab-btn-requests" hidden>
+    <div class="journal">
+      <header class="journal-head">
+        <div class="journal-heading"><h1 data-i18n>Request journal</h1><a href="#monitor" class="journal-back" data-i18n>Engine telemetry</a></div>
+        <div class="journal-sum">
+          <div><span data-i18n>Requests retained</span><strong id="jr-count">—</strong></div>
+          <div><span data-i18n>In queue</span><strong id="jr-queued">—</strong></div>
+          <div><span data-i18n>Reading now</span><strong id="jr-reading">—</strong></div>
+          <div><span data-i18n>Generating now</span><strong id="jr-generating">—</strong></div>
+        </div>
+      </header>
+      <section class="journal-history" aria-labelledby="jr-chart-title">
+        <div class="jr-section-title"><h2 id="jr-chart-title" data-i18n>Duration by request</h2><span id="jr-scale"></span></div>
+        <div id="jr-bars" class="jr-bars"></div><div class="jr-axis"><span data-i18n>Oldest</span><span data-i18n>Newest</span></div>
+      </section>
+      <div class="jr-split">
+        <section class="jr-index"><div class="jr-section-title"><h2 data-i18n>Requests</h2>
+          <select id="jr-filter" aria-label="Request status" data-i18n-label><option value="all" data-i18n>All statuses</option><option value="done" data-i18n>Completed</option><option value="stopped" data-i18n>Stopped</option><option value="error" data-i18n>Errors</option></select>
+        </div><div id="jr-list"></div></section>
+        <section class="jr-detail" aria-labelledby="jr-title"><div class="jr-section-title"><h2 id="jr-title" data-i18n>Request details</h2><time id="jr-time"></time></div>
+          <p id="jr-empty" class="muted" data-i18n>No requests yet</p><div id="jr-data" hidden>
+            <div class="jr-result"><span id="jr-result"></span><strong id="jr-wall"></strong></div>
+            <dl class="jr-facts" id="jr-facts"></dl>
+          </div>
+        </section>
+      </div>
     </div>
   </section>
 
   <!-- ============================ About ============================ -->
   <section class="view view--about" id="view-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
     <div class="about">
-      <div class="st-card">
-        <span class="card-title" data-i18n>Model and engine</span>
+      <h1 class="page-title" data-i18n>System</h1>
+      <div class="system-navigation" role="group" aria-label="System" data-i18n-label><button type="button" data-system-tab="engine" aria-pressed="true" data-i18n>Model and engine</button><button type="button" data-system-tab="host" aria-pressed="false" data-i18n>This PC</button><button type="button" data-system-tab="access" aria-pressed="false" data-i18n>Connect your tools</button><button type="button" data-system-tab="preferences" aria-pressed="false" data-i18n>Settings</button></div>
+      <section class="system-sheet" data-system-page="engine"><h2 data-i18n>Model and engine</h2>
         <dl class="facts" id="facts-engine"></dl>
-      </div>
-      <div class="st-card">
-        <span class="card-title" data-i18n>This PC</span>
+      </section>
+      <section class="system-sheet" data-system-page="host" hidden><h2 data-i18n>This PC</h2>
         <dl class="facts" id="facts-hw"></dl>
-      </div>
-      <div class="st-card">
-        <span class="card-title" data-i18n>Connect your tools</span>
+      </section>
+      <section class="system-sheet" data-system-page="access" hidden><h2 data-i18n>Connect your tools</h2>
         <p class="muted" data-i18n>Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
         <dl class="facts" id="facts-api"></dl>
+      </section>
+      <section class="system-sheet" data-system-page="preferences" hidden><h2 data-i18n>Settings</h2>
+        <p class="muted small" id="config-status" role="status" hidden></p>
+      <div class="st-card cfg-card" id="cfg-card" hidden>
+        <div class="req-head"><span class="card-title" data-i18n>Model settings</span><span class="muted small" id="cfg-file"></span></div>
+        <p class="muted small" data-i18n>Kept in the model's run config for every client. An empty field is the default. They
+          take effect the next time the model starts (close DACAN's window and start it again).</p>
+        <p class="muted small" id="cache-location" hidden></p>
+        <form class="cfg-form" id="cfg-form"></form>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button" data-i18n>Save</button>
+          <span class="muted small" id="cfg-msg" role="status"></span></div>
       </div>
-      <div class="st-card">
-        <span class="card-title" data-i18n>Settings</span>
+      <div class="st-card" id="chat-params-card">
+        <div class="req-head"><span class="card-title" data-i18n>Chat parameters</span><span class="muted small" data-i18n>this browser only</span></div>
+        <p class="muted small" data-i18n>They apply to the Chat tab. Change them with the Parameters button under the message box.</p>
+        <dl class="facts" id="facts-chat-params"></dl>
+        <div class="cfg-actions"><button class="st-btn st-btn--secondary" id="chat-params-open" type="button" data-i18n>Open Chat parameters</button></div>
+      </div>
+      <div class="st-card" id="kv-card">
+        <div class="req-head"><span class="card-title" data-i18n>KV cache</span><span class="muted small" id="kv-current"></span></div>
+        <div class="st-field">
+          <label class="st-label" for="kv-location" data-i18n>Where to keep the KV cache</label>
+          <select class="st-input" id="kv-location">
+            <option value="ram" data-i18n>RAM (128K tokens in VRAM, the rest streamed from RAM)</option>
+            <option value="vram" data-i18n>VRAM (the whole context)</option>
+          </select>
+          <span class="muted small" data-i18n>Streaming leaves VRAM for speed; the whole context in VRAM needs the room (at 1M it does not fit). A change restarts the model.</span>
+        </div>
+      </div>
         <div class="toggle-row"><span data-i18n>Language</span>
           <div class="seg lang-switch lang-switch--wide" role="radiogroup" aria-label="Language / Язык">
             <button type="button" role="radio" data-lang="en" aria-checked="true">English</button><button type="button"
@@ -196,26 +348,44 @@
         <div class="st-field">
           <label class="st-label" for="api-key"><span data-i18n>API key</span> <output data-i18n>only if the server was started with one</output></label>
           <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" data-i18n-placeholder>
+          <span class="muted small" id="cfg-auth" hidden data-i18n>Enter a valid API key to manage model settings.</span>
         </div>
         <div class="toggle-row"><span data-i18n>Dark theme</span>
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme" data-i18n-label></button></div>
         <p class="muted small"><span data-i18n>Chats, settings and the key are kept in this browser only.</span>
           <a href="https://github.com/tirex999/DACAN" target="_blank" rel="noopener noreferrer" data-i18n>DACAN on GitHub</a></p>
-      </div>
-      <div class="st-card cfg-card" id="cfg-card" hidden>
-        <div class="req-head"><span class="card-title" data-i18n>Model settings</span><span class="muted small" id="cfg-file"></span></div>
-        <p class="muted small" data-i18n>Kept in the model's run config for every client. An empty field is the default. They
-          take effect the next time the model starts (close DACAN's window and start it again).</p>
-        <form class="cfg-form" id="cfg-form"></form>
-        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button" data-i18n>Save</button>
-          <span class="muted small" id="cfg-msg" role="status"></span></div>
-      </div>
+      <form class="st-card" id="parking-form" aria-labelledby="parking-title" novalidate hidden>
+        <div class="req-head"><span class="card-title" id="parking-title" data-i18n>Conversation parking in RAM</span></div>
+        <p class="muted small" data-i18n>The RAM budget and parking slots apply to each engine instance, including each replica. Parking keeps a fixed 20 GiB of RAM free.</p>
+        <div class="parking-fields">
+          <label class="st-field" for="parking-mib">
+            <span class="st-label" data-i18n>Parking budget (MiB)</span>
+            <input class="st-input" id="parking-mib" name="conversation_cache_mib" type="number" min="0" step="1" autocomplete="off">
+            <span class="muted small" data-i18n>0 disables parking.</span>
+          </label>
+          <label class="st-field" for="parking-slots">
+            <span class="st-label" data-i18n>RAM parking slots</span>
+            <input class="st-input" id="parking-slots" name="conversation_cache_slots" type="number" min="0" step="1" autocomplete="off">
+            <span class="muted small" data-i18n>RAM slots, not generation slots. 0 disables parking.</span>
+          </label>
+          <label class="st-field" for="parking-ttl">
+            <span class="st-label" data-i18n>Idle lifetime (minutes)</span>
+            <input class="st-input" id="parking-ttl" name="conversation_cache_expire_min" type="number" min="0" step="1" autocomplete="off">
+            <span class="muted small" data-i18n>0 disables expiry by time. A full cache can evict a conversation sooner.</span>
+          </label>
+        </div>
+        <p class="muted small" data-i18n>Clear a field to restore its default. Changes take effect the next time the server starts.</p>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="parking-save" type="submit" data-i18n>Save parking limits</button>
+          <span class="muted small" id="parking-msg" role="status"></span></div>
+      </form>
+      </section>
+
     </div>
   </section>
 </main>
 
 <!-- ============================ Sampling drawer ============================ -->
-<aside class="st-drawer" id="drawer" data-open="false" aria-label="Sampling and thinking" aria-hidden="true" data-i18n-label>
+<aside class="st-drawer" id="drawer" role="dialog" aria-modal="true" inert data-open="false" aria-label="Sampling and thinking" aria-hidden="true" data-i18n-label>
   <div class="st-drawer__head"><span class="card-title" data-i18n>Sampling</span>
     <button class="st-btn st-btn--icon" id="drawer-close" aria-label="Close" data-i18n-label>
       <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button></div>
@@ -245,7 +415,7 @@
       <input class="st-input" id="s-max" type="number" min="1" step="1" placeholder="Until done" data-i18n-placeholder>
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-seed"><span data-i18n>Seed</span> <output data-i18n>empty = random</output></label>
+      <label class="st-label" for="s-seed"><span data-i18n>Seed</span> <output id="o-seed" aria-live="polite" data-i18n>empty = random</output></label>
       <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="Random" data-i18n-placeholder>
     </div>
     <div class="st-field" id="threads-field" hidden>
@@ -285,7 +455,8 @@
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/i18n.js?v=20261119-v0.43-state"></script>
-<script src="web/app.js?v=20261119-v0.43-state"></script>
+<script src="web/i18n.js?v=20261207-seed1"></script>
+<script src="web/journal.js"></script>
+<script src="web/app.js?v=20261207-seed1"></script>
 </body>
 </html>

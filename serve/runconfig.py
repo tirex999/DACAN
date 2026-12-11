@@ -13,12 +13,17 @@ import json
 import mmap
 import os
 import shutil
+import sys
 from pathlib import Path
 
 # (key, kind, help).  kind: "bool", "int>=0", "num>=0", ("enum", values), "names", or ("sampling", check) for a key
 # of the "sampling" block, ("arg", flag) for an engine option kept in "args", ("ctx", flag) / ("kv", flag) for the
 # engine's context size / KV cache storage kept there too (a change restarts the model, as cpu_threads).
+API_RATE_KEYS = ("uncached_input_usd_per_million", "output_usd_per_million")
+
 EDITABLE = [
+    (API_RATE_KEYS[0], "rate", "USD per million uncached input tokens"),
+    (API_RATE_KEYS[1], "rate", "USD per million output tokens"),
     ("sampling.temperature", ("sampling", "num>=0"),
      "Default temperature for requests that send none (0 = greedy, the default without a sampling block)"),
     ("sampling.top_p", ("sampling", "0<x<=1"), "Default top_p for requests that send none"),
@@ -44,6 +49,9 @@ EDITABLE = [
      "thread of the CPU; empty: the engine's own count; a change restarts the model"),
     # DACAN 21.10.2026 (Vadim: the context size and the KV cache's quant right in the web page): the engine's
     # --max-context and --kv; a change starts the engine again (server.py restart_engine), as the threads slider
+    ("single_slot_pipeline", "bool", "Overlap MTP verification across the two GPUs in single-slot mode; applies at model start"),
+    ("kv_resident", ("residency", "--kv-resident"),
+     "GPU-resident KV tokens per attention layer (0: the full context in VRAM); applies at model start"),
     ("max_context", ("ctx", "--max-context"),
      "Context size in tokens - how many the model holds (prompt, thinking and answer); a change restarts the model"),
     ("kv_cache", ("kv", "--kv"),
@@ -51,8 +59,12 @@ EDITABLE = [
      "rotation, slightly less precise), k8v4 (int8 K + 4-bit V); a change restarts the model"),
     # DACAN 05.11.2026 (Vadim: the memory/speed balance right in the web page): the engine's parked cache and
     # prompt chunk; a change starts the engine again (server.py restart_engine)
-    ("conversation_cache_mib", ("arg", "--conversation-cache-mib"),
-     "Host RAM for parked conversations, MiB (0: off); a change restarts the model"),
+    ("conversation_cache_mib", ("parking", "--conversation-cache-mib"),
+     "Host RAM budget per engine for parked conversations, MiB (0: off); used on the next server start"),
+    ("conversation_cache_slots", ("parking", "--conversation-cache-slots"),
+     "Parked conversations per engine, separate from active generation slots (0: off); next server start"),
+    ("conversation_cache_expire_min", ("parking", "--conversation-cache-expire-min"),
+     "Expire idle parked conversations after this many minutes (0: no expiry by age); next server start"),
     ("prefill_chunk", ("arg", "--prefill"),
      "Prompt chunk in tokens: a smaller chunk keeps the other slots decoding while a prompt is read; a change "
      "restarts the model"),
@@ -62,8 +74,14 @@ EDITABLE = [
      "Simultaneous users: slot sessions the engine serves at once (1-4); a change restarts the model"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
-RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache", "slots",
-                "conversation_cache_mib", "prefill_chunk")   # server.py starts the engine again when one changes
+RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache", "slots", "kv_resident",
+                "prefill_chunk")   # server.py starts the engine again when one changes
+PARKING_KEYS = {key for key, kind in SPEC.items() if isinstance(kind, tuple) and kind[0] == "parking"}
+PARKING_MIN_FREE_MIB = 20 * 1024
+PARKING_LIMITS = {"conversation_cache_mib": (2**63 - 1) // 2**20, "conversation_cache_slots": 2**31 - 1,
+                  "conversation_cache_expire_min": (2**63 - 1) // 60_000_000_000}
+
+
 CTX_CHOICES = [32768, 65536, 131072, 262144, 524288, 1048576]       # the page's list (any whole number CTX_MIN..CTX_MAX is taken)
 CTX_MIN, CTX_MAX = 4096, 1048576                            # 1M is validated on the deployed Flash YaRN profile
 KV_ALL = ("fp16", "int8", "q4_0", "k8v4")                  # the engine's --kv storages (its usage text)
@@ -101,7 +119,11 @@ def validate_slots_limit(cfg: dict, args: list[str]) -> None:
 
 def engine_knows(exe, option: bytes) -> bool:
     """Whether the engine file names `option` (its usage text holds every option it takes); read once per file."""
-    key = (str(exe), option)
+    try:
+        st = os.stat(exe)
+    except (OSError, TypeError):
+        return False
+    key = (str(exe), st.st_size, st.st_mtime_ns, option)
     if key not in _KNOWS:
         try:
             with open(exe, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -199,11 +221,159 @@ def _arg(cfg: dict, flag: str):
     return None
 
 
+def _parking_exe(cfg):
+    return Path(cfg.get("cwd") or ".") / (cfg.get("exe") or "")
+
+
+def parking_supported(cfg, key):
+    exe = _parking_exe(cfg)
+    return (engine_knows(exe, b"--conversation-cache-min-free-mib") and
+            engine_knows(exe, SPEC[key][1].encode("ascii")))
+
+
+def parking_default(cfg, key):
+    if key == "conversation_cache_expire_min":
+        raw = str((cfg.get("env") or {}).get("DACAN_CONV_CACHE_EXPIRE_MIN",
+                                             os.environ.get("DACAN_CONV_CACHE_EXPIRE_MIN", "")))
+        if raw.isascii() and raw.isdigit() and len(raw) <= 19:
+            return int(raw)
+        return 480
+    return 4 if key == "conversation_cache_slots" else 0
+
+
+def _last_arg(args, flag):
+    # The native parser takes the last occurrence, including replica overrides.
+    for i in range(len(args) - 2, -1, -1):
+        if args[i] == flag:
+            return args[i + 1]
+    return None
+
+
+def _set_arg(args, flag, value):
+    out = list(args)
+    while flag in out:
+        i = out.index(flag)
+        del out[i:i + 2]
+    if value is not None:
+        out.extend((flag, str(value)))
+    return out
+
+
+def _kv_slot_key(args):
+    slots = 1
+    for flag, value in zip(args, args[1:]):
+        if flag in ("--batch", "--slots"):
+            slots = max(1, int(value))
+    return str(slots)
+
+
+def kv_residency_args(cfg, args):
+    """Apply an optional hardware-tested per-slot-count override, without altering the saved fallback."""
+    overrides = cfg.get("kv_resident_by_slots")
+    if not isinstance(overrides, dict):
+        return args
+    value = overrides.get(_kv_slot_key(args))
+    if value is None:
+        return args
+    return _set_arg(args, "--kv-resident", check("kv_resident", value, cfg))
+
+
+def rubber_context_args(cfg, args):
+    """DACAN 11.12.2026 (Vadim: «резиновый контекст»): a slot session's KV is sized by --max-context, and with
+    several slot sessions the slots stop fitting in VRAM (the engine then refuses to start).  Shrink the context
+    for that slot count instead: config key "max_context_by_slots": {"2": 131072, ...}.  The saved fallback in
+    --max-context is left alone; the override is applied at launch only, like kv_resident_by_slots."""
+    overrides = cfg.get("max_context_by_slots")
+    if not isinstance(overrides, dict):
+        return args
+    value = overrides.get(_kv_slot_key(args))
+    if value is None:
+        return args
+    value = int(value)
+    if not 4096 <= value <= 1048576:
+        print(f"[dacan] max_context_by_slots: {value} out of range, ignored", flush=True)
+        return args
+    return _set_arg(args, "--max-context", value)
+
+
+def single_slot_pipeline_args(cfg, args):
+    if cfg.get("single_slot_pipeline") is not True or _kv_slot_key(args) != "1":
+        return args
+    if "--mtp" not in args or "--layer-split" not in args or not engine_knows(_parking_exe(cfg), b"--pipeline-windows"):
+        return args
+    # The native overlapping verifier needs non-batched serve; both choices are one client.
+    args = _set_arg(args, "--slots", None)
+    args = _set_arg(args, "--batch", 0)
+    return _set_arg(args, "--pipeline-windows", 2)
+
+
+def solo_batch_args(args):
+    """11.12.2026 (Vadim: «чтобы нельзя было сломать в веб-морде»): the engine's --batch 1 is neither parallel nor
+    the solo path it names — measured 85 tok/s against 128.8–129.2 with --batch 0 — so the page's one-user choice
+    must always reach the engine as 0.  The saved config keeps 1 (that is the value the page shows); only the start
+    command is normalized, like the other launch-only overrides, and the flag keeps its place so a restart is
+    "unchanged" unless something else really changed."""
+    if "--batch" in args[:-1]:
+        i = args.index("--batch")
+        if str(args[i + 1]) != "1":
+            return args
+        out = list(args)
+        out[i + 1] = "0"
+        return out
+    if "--slots" in args[:-1]:
+        i = args.index("--slots")
+        if str(args[i + 1]) != "1":
+            return args
+        return [item for j, item in enumerate(args) if j not in (i, i + 1)] + ["--batch", "0"]
+    for i, item in enumerate(args):
+        if item == "--batch=1":
+            out = list(args)
+            out[i] = "--batch=0"
+            return out
+    return args
+
+
+def parking_launch_args(cfg, args, *, parking=True):
+    """Use one physical RAM reserve, not another reserve inside the configured cache budget."""
+    exe = _parking_exe(cfg)
+    physical = "--conversation-cache-min-free-mib"
+    reserve = "--conversation-cache-reserve-mib"
+    if not parking or not engine_knows(exe, physical.encode()):
+        # MiniMax shares an executable with Qwen but has no such serve options. An
+        # older engine without RAM admission must not park at a lower floor either.
+        flags = {v for v in args if isinstance(v, str) and v.startswith("--conversation-cache-")}
+        if flags:
+            print("[dacan] parking disabled: this model/engine cannot enforce its 20 GiB RAM floor", flush=True)
+            for flag in flags:
+                args = _set_arg(args, flag, None)
+        return args
+    args = _set_arg(args, physical, PARKING_MIN_FREE_MIB)
+    if engine_knows(exe, reserve.encode()):
+        args = _set_arg(args, reserve, 0)
+    elif reserve in args:
+        args = _set_arg(args, reserve, None)
+    # Forward only accepted parking options when opening a profile from a newer release.
+    for key in PARKING_KEYS:
+        flag = SPEC[key][1]
+        if flag in args and not engine_knows(exe, flag.encode()):
+            print(f"[dacan] ignoring unsupported parking option {flag} on this engine", flush=True)
+            args = _set_arg(args, flag, None)
+    return args
+
+
 def value_of(cfg: dict, key: str):
     kind = SPEC[key]
     if isinstance(kind, tuple) and kind[0] == "sampling":
         s = cfg.get("sampling")
         return s.get(key.split(".", 1)[1]) if isinstance(s, dict) else None
+    if key == "kv_resident" and isinstance(cfg.get("kv_resident_by_slots"), dict):
+        overrides = cfg["kv_resident_by_slots"]
+        slot = _kv_slot_key(cfg.get("args") or [])
+        if slot in overrides:
+            return overrides[slot]
+    if isinstance(kind, tuple) and kind[0] in ("parking", "residency"):
+        v = _last_arg(cfg.get("args") or [], kind[1])
+        return int(v) if v is not None and str(v).isdecimal() else v
     if isinstance(kind, tuple) and kind[0] in ("arg", "ctx", "kv"):
         return _arg(cfg, kind[1])
     if isinstance(kind, tuple) and kind[0] == "slots":
@@ -220,16 +390,26 @@ def value_of(cfg: dict, key: str):
     return cfg.get(key)
 
 
-def view(cfg: dict, path: str | Path) -> dict:
+def view(cfg: dict, path: str | Path, *, parking=True) -> dict:
     """GET /config: the editable keys with their values (None: not set, the default applies)."""
     out = []
     for key, kind, help_ in EDITABLE:
         k = kind[0] if isinstance(kind, tuple) else kind
         extra = {}
-        if k == "enum":
+        if key == "single_slot_pipeline" and not engine_knows(_parking_exe(cfg), b"--pipeline-windows"):
+            continue
+        if k == "parking":
+            if not parking or not parking_supported(cfg, key):
+                continue
+            extra = {"min": 0, "max": PARKING_LIMITS[key], "default": parking_default(cfg, key)}
+        elif k == "enum":
             extra = {"choices": kind[1]}
         elif k == "threads":
             extra = {"min": 2, "max": cpu_threads_machine(), "usable": cpu_threads_total(), "restart": True}
+        elif k == "residency":
+            if not engine_knows(_parking_exe(cfg), b"--kv-resident "):
+                continue
+            extra = {"min": 0, "max": CTX_MAX, "default": 0}
         elif k == "ctx":
             extra = {"choices": CTX_CHOICES, "min": CTX_MIN, "max": CTX_MAX, "restart": True}
         elif k == "kv":
@@ -240,10 +420,12 @@ def view(cfg: dict, path: str | Path) -> dict:
             if cfg.get("slots_limit") is not None:
                 extra["deployment_limit"] = limit
         out.append({"key": key, "value": value_of(cfg, key), "help": help_,
-                    "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0", "threads", "ctx") else
+                    "kind": "number" if k in ("rate", "sampling", "arg", "parking", "int>=0", "num>=0", "threads", "ctx", "residency") else
                             "enum" if k in ("kv", "slots") else k, **extra})
-    return {"file": Path(path).name, "keys": out,
-            "note": "Saved to the run config; used from the next start of the model."}
+    return {"file": Path(path).name, "keys": out, "parking_min_free_mib": PARKING_MIN_FREE_MIB,
+            "parking_supported": any(item["key"] in PARKING_KEYS for item in out),
+            "parking_applies": "next_server_start",
+            "note": "Saved to the run config. API rates apply immediately. Model startup settings apply on restart."}
 
 
 def _number(key, v, whole=False, lo=0.0, hi=None, lo_open=False):
@@ -254,10 +436,27 @@ def _number(key, v, whole=False, lo=0.0, hi=None, lo_open=False):
     return int(v) if whole else v
 
 
-def check(key: str, v, cfg: dict):
+def check(key: str, v, cfg: dict, *, parking=True):
     """The value to store for `key`, or a ValueError naming what is expected.  None removes the key (its default)."""
     if key not in SPEC:
         raise ValueError(f"{key!r} cannot be changed here (only the keys the Settings view lists)")
+    if key == "single_slot_pipeline" and not engine_knows(_parking_exe(cfg), b"--pipeline-windows"):
+        raise ValueError("this engine has no --pipeline-windows option")
+    if key == "kv_resident":
+        if not engine_knows(_parking_exe(cfg), b"--kv-resident "):
+            raise ValueError("this engine has no --kv-resident option")
+        if v is None:
+            return None
+        n = _number(key, v, whole=True, hi=CTX_MAX)
+        if 0 < n < 20480:
+            raise ValueError("kv_resident must be 0 (full VRAM) or at least 20480 tokens")
+        return n
+    if key in PARKING_KEYS:
+        if not parking or not parking_supported(cfg, key):
+            raise ValueError(f"{key}: parking option not supported by this model/engine")
+        if v is not None and (type(v) is not int or not 0 <= v <= PARKING_LIMITS[key]):
+            raise ValueError(f"{key}: expected a whole number between 0 and {PARKING_LIMITS[key]}")
+        return v
     if v is None:
         return None
     kind = SPEC[key]
@@ -278,6 +477,10 @@ def check(key: str, v, cfg: dict):
         if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and len(x) <= 128 for x in v):
             raise ValueError(f"{key}: expected a list of model names, not {v!r}")
         return v or None
+    if k == "rate":
+        if type(v) not in (int, float) or not 0 <= v <= sys.float_info.max:
+            raise ValueError(f"{key}: expected a finite nonnegative USD rate")
+        return v
     if k == "int>=0":
         return _number(key, v, whole=True)
     if k == "num>=0":
@@ -308,19 +511,51 @@ def check(key: str, v, cfg: dict):
     return _number(key, v, whole=True, lo=1, hi=64)
 
 
-def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
+def api_rates(cfg: dict) -> dict:
+    return {key: check(key, cfg.get(key), cfg) or 0 for key in API_RATE_KEYS}
+
+
+def apply(cfg: dict, changes: dict, *, parking=True) -> tuple[dict, list[str]]:
     """The config with `changes` ({key: value or None}) made, and the keys that changed.  Every value is checked
     first, so a request with one bad value changes nothing (ValueError)."""
     if not isinstance(changes, dict) or not changes:
         raise ValueError('send {"set": {"<key>": <value or null>, ...}}')
-    checked = {k: check(k, v, cfg) for k, v in changes.items()}
+    checked = {k: check(k, v, cfg, parking=parking) for k, v in changes.items()}
     new = json.loads(json.dumps(cfg))                  # a deep copy: the caller's dict is left alone
     changed = []
     for key, v in checked.items():
+        kind = SPEC[key]
+        if key in PARKING_KEYS:
+            flag = kind[1]
+            replicas = new.get("replicas")
+            overrides = []
+            if isinstance(replicas, list):
+                overrides = [entry for entry in replicas if isinstance(entry, dict)
+                             and flag in (entry.get("args") or [])]
+            if value_of(new, key) != v or overrides:
+                new["args"] = _set_arg(new.get("args") or [], flag, v)
+                for entry in overrides:
+                    entry["args"] = _set_arg(entry["args"], flag, None)
+                changed.append(key)
+            continue
+        if key == "kv_resident" and isinstance(new.get("kv_resident_by_slots"), dict):
+            slot = str(max(1, int(checked.get("slots") or 1))) if "slots" in checked else _kv_slot_key(cfg.get("args") or [])
+            overrides = new["kv_resident_by_slots"]
+            if v is None and slot in overrides:
+                del overrides[slot]
+                changed.append(key)
+            elif v is not None:
+                fallback = _last_arg(new.get("args") or [], "--kv-resident")
+                current = overrides.get(slot, int(fallback) if fallback is not None else None)
+                if v != current:
+                    overrides[slot] = v
+                    changed.append(key)
+            continue
         if value_of(new, key) == v:
             continue
-        kind = SPEC[key]
-        if isinstance(kind, tuple) and kind[0] == "sampling":
+        if key == "kv_resident":
+            new["args"] = _set_arg(new.get("args") or [], kind[1], v)
+        elif isinstance(kind, tuple) and kind[0] == "sampling":
             s = dict(new.get("sampling") or {}) if isinstance(new.get("sampling"), dict) else {}
             sub = key.split(".", 1)[1]
             if v is None:
