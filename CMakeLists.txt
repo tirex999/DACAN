@@ -8,7 +8,7 @@
 # below refuses anything older: silently building for a pre-Ampere arch would produce a binary that runs
 # and is wrong about its own performance, which is the worst of both outcomes.
 cmake_minimum_required(VERSION 3.24)
-project(dacan VERSION 0.49 LANGUAGES CXX)
+project(dacan VERSION 0.50 LANGUAGES CXX)
 option(DACAN_QWEN4_35B "Build the native Flash graph for Qwen4-35B-A3B instead of the 125B profile" OFF)
 if(DACAN_QWEN4_35B)
     add_compile_definitions(DACAN_QWEN4_35B=1)

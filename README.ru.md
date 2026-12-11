@@ -81,6 +81,8 @@ cd DACAN
 NVIDIA: Python 3.10+ с venv ставится через apt / dnf / pacman, если его нет (спросит пароль sudo), библиотеки CUDA 13
 приходят pip-пакетами в собственный `.venv` папки. Следующие запуски `./setup.sh` просто стартуют модель.
 
+**Одна команда целиком (0.50), без вопросов:** `git clone https://github.com/tirex999/DACAN && cd DACAN && ./setup.sh --yes`.
+
 ## Обновление
 
 **`UPDATE.bat`** (Windows) или **`./update.sh`** (Linux): свежие файлы (`git pull`), новый движок DACAN, если вышел,
