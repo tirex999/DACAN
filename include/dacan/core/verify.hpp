@@ -28,6 +28,7 @@
 #include "dacan/core/session.hpp"
 #include "dacan/kernels/sampler.hpp"
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+#include "dacan/core/native_head.hpp"
 #include "dacan/kernels/qwen4_tp_moe.hpp"
 #endif
 
@@ -137,6 +138,15 @@ public:
     /// Set before `init`.  Default: the whole model, no hand-off.
     void set_stage(int64_t layer_begin, int64_t layer_end, const float* handoff_in, float* handoff_out) {
         lb_ = layer_begin; le_ = layer_end; hand_in_ = handoff_in; hand_out_ = handoff_out;
+    }
+    /// TP головы: веса головы соседней стадии (её device); включается DACAN_QWEN4_TP_HEAD=1 на последней стадии.
+    /// Set before `init`.
+    void set_peer_head(const void* head) {
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+        peer_head_ = static_cast<const dacan::core::NativeHead*>(head);
+#else
+        (void) head;
+#endif
     }
     /// The next stage: `run` and `commit` continue into it (its pool calls get `next_user`); sampling settings
     /// and `final_R` are the last stage's.
@@ -352,6 +362,8 @@ private:
     // Optional bounded fixture from an isolated serial verify process. Disabled unless explicitly requested.
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
     std::vector<dacan::kernels::Qwen4TpMoe*> tp_layers_;
+    dacan::kernels::Qwen4TpHead* tp_head_ = nullptr;   ///< DACAN_QWEN4_TP_HEAD: голова пополам по словарю
+    const dacan::core::NativeHead* peer_head_ = nullptr;   ///< голова соседней стадии (её device-веса)
 #endif
     std::FILE* replay_file_ = nullptr;
     float* replay_x_ = nullptr;

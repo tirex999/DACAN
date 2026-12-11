@@ -1291,6 +1291,27 @@ void ban_tokens(float* logits, int n_rows, int n_vocab, void* stream) {
     ban_tokens_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(logits, n_vocab, g_ban_dev[dev], g_ban_n);
 }
 
+// TP: the ban list against a vocabulary slice [v_start, v_start + v_count) (the rank's head half).
+// Ids outside the slice are skipped: logits holds only that half.
+static __global__ void ban_tokens_range_kernel(float* logits, int v_start, int v_count, const int* __restrict__ ids,
+                                               int n) {
+    float* row = logits + (size_t) blockIdx.y * (size_t) v_count;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+        const int id = ids[i];
+        if (id >= v_start && id < v_start + v_count) row[id - v_start] = __int_as_float(0xff800000);
+    }
+}
+
+void ban_tokens_range(float* logits, int n_rows, int v_start, int v_count, void* stream) {
+    if (g_ban_n <= 0 || n_rows <= 0 || v_count <= 0) return;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kBanMaxDevices || g_ban_dev[dev] == nullptr) return;
+    const dim3 grid((unsigned) ((g_ban_n + 255) / 256 < 64 ? (g_ban_n + 255) / 256 : 64), (unsigned) n_rows);
+    ban_tokens_range_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(logits, v_start, v_count, g_ban_dev[dev], g_ban_n);
+}
+
+bool ban_tokens_has() { return g_ban_n > 0; }
+
 void sample_tokens(const float* logits, int n_tokens, int n_vocab, const int* history, int history_len,
                    const SamplerParams& p_in, int* out, void* stream) {
     SamplerParams p = p_in;

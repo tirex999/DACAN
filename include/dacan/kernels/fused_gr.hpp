@@ -48,6 +48,8 @@ struct FusedGrArgs {
 };
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr);
+/// The compiled-in N / HC / LR (test and TP helpers).
+int fused_gr_dims(int* n_embd, int* hc, int* hc_rank);
 void fused_gr_read(const FusedGrArgs& a, void* stream);
 
 /// Plan v0.3 P6: the same read for up to 8 tokens that share the weights (a verify window): the weights are read
@@ -58,6 +60,12 @@ constexpr int kFusedGrMaxT = 8;
 /// Returns true when it also wrote the q8_1 images (every token's q8_mixed set and this read supports it).
 bool fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream,
                          unsigned long long* stamp_buf = nullptr, int stamp_i0 = 0);
+
+/// TP prototype: the up projection of the multi read over the output-row range [row0, row0 + nrows) of `mixed`
+/// (nrows = n_embd: the whole range).  Plain multi kernel only; returns false on invalid arguments.
+bool fused_gr_up_range(const FusedGrArgs* a, int n_tok, int row0, int nrows, void* stream);
+/// TP prototype: the down projection's `lo` rows [row0, row0 + nrows) (plain multi kernel).
+bool fused_gr_down_range(const FusedGrArgs* a, int n_tok, const float* xn, int row0, int nrows, void* stream);
 
 /// The bench only: the AMD latency-hidden kernels on (1) or off (0); -1 = DACAN_GR_FAST.
 void fused_gr_set_fast(int on);

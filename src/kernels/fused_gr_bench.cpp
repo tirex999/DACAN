@@ -111,6 +111,93 @@ int main(int argc, char** argv) {
                             same ? "bitwise equal" : "DIFFERS");
                 if (!same) ++failures;
             }
+    // TP prototype: the up projection over two output-row halves vs the whole range, bit for bit, and the times.
+    // The kernel's N is the real hidden (probe it); the bench's own N above is only its buffer size.
+    int gn = 0, ghc = 0, glr = 0;
+    K::fused_gr_dims(&gn, &ghc, &glr);
+    if (K::fused_gr_supported(gn, ghc, glr)) {
+        const int NK = gn;
+        for (int T = t_lo; T <= t_hi && T <= 3; ++T) {
+            K::FusedGrArgs a[TM];
+            for (int t = 0; t < T; ++t) {
+                a[t].R = dR + (size_t) t * D; a[t].R_out = dR + (size_t) t * D; a[t].apply = 0;
+                a[t].bo_prev = dbo + (size_t) t * N; a[t].inj_prev = dinj + (size_t) t * HC;
+                a[t].w_norm = dwn; a[t].w_down = dwd; a[t].w_up = dwu; a[t].w_inject = nullptr;
+                a[t].lo = dlo + (size_t) t * LR; a[t].rs = drs + (size_t) t * HC;
+                a[t].inject_out = dio + (size_t) t * HC; a[t].mixed = dmix + (size_t) t * N;
+            }
+            K::fused_gr_set_fast(0);
+            if (!K::fused_gr_up_range(a, T, 0, NK, s)) { ++failures; continue; }
+            cudaStreamSynchronize(s);
+            std::vector<float> full((size_t) T * NK);
+            cudaMemcpy(full.data(), dmix, full.size() * 4, cudaMemcpyDeviceToHost);
+            cudaMemset(dmix, 0xee, (size_t) TM * N * 4);
+            K::fused_gr_up_range(a, T, 0, NK / 2, s);
+            K::fused_gr_up_range(a, T, NK / 2, NK / 2, s);
+            cudaStreamSynchronize(s);
+            std::vector<float> half((size_t) T * NK);
+            cudaMemcpy(half.data(), dmix, half.size() * 4, cudaMemcpyDeviceToHost);
+            const bool heq = std::memcmp(full.data(), half.data(), full.size() * 4) == 0;
+            auto timeit = [&](int row0, int nrows) {
+                for (int i = 0; i < 20; ++i) K::fused_gr_up_range(a, T, row0, nrows, s);
+                cudaEventRecord(e0, s);
+                for (int i = 0; i < iters; ++i) K::fused_gr_up_range(a, T, row0, nrows, s);
+                cudaEventRecord(e1, s);
+                cudaEventSynchronize(e1);
+                float ms = 0;
+                cudaEventElapsedTime(&ms, e0, e1);
+                return 1e3 * ms / iters;
+            };
+            const double uf = timeit(0, NK), uh = timeit(0, NK / 2);
+            std::printf("up halves T %d | full %6.1f us  half %6.1f us | %s\n", T, uf, uh,
+                        heq ? "bitwise equal" : "DIFFERS");
+            if (!heq) ++failures;
+        }
+        // down halves: the `lo` rows of the same read (its norm ran in the full read above)
+        for (int T = t_lo; T <= t_hi && T <= 3; ++T) {
+            K::FusedGrArgs a[TM];
+            for (int t = 0; t < T; ++t) {
+                a[t].R = dR + (size_t) t * D; a[t].R_out = dR + (size_t) t * D; a[t].apply = 0;
+                a[t].bo_prev = dbo + (size_t) t * N; a[t].inj_prev = dinj + (size_t) t * HC;
+                a[t].w_norm = dwn; a[t].w_down = dwd; a[t].w_up = dwu; a[t].w_inject = nullptr;
+                a[t].lo = dlo + (size_t) t * LR; a[t].rs = drs + (size_t) t * HC;
+                a[t].inject_out = dio + (size_t) t * HC; a[t].mixed = dmix + (size_t) t * N;
+            }
+            K::fused_gr_set_fast(0);
+            K::fused_gr_read_multi(a, T, dxn, s);
+            cudaStreamSynchronize(s);
+            std::vector<float> lofull((size_t) T * glr);
+            for (int t = 0; t < T; ++t)
+                cudaMemcpy(lofull.data() + (size_t) t * glr, dlo + (size_t) t * LR, (size_t) glr * 4,
+                           cudaMemcpyDeviceToHost);
+            cudaMemset(dlo, 0xee, (size_t) TM * LR * 4);
+            K::fused_gr_down_range(a, T, dxn, 0, glr / 2, s);
+            K::fused_gr_down_range(a, T, dxn, glr / 2, glr / 2, s);
+            cudaStreamSynchronize(s);
+            std::vector<float> lohalf((size_t) T * glr);
+            for (int t = 0; t < T; ++t)
+                cudaMemcpy(lohalf.data() + (size_t) t * glr, dlo + (size_t) t * LR, (size_t) glr * 4,
+                           cudaMemcpyDeviceToHost);
+            const bool deq = std::memcmp(lofull.data(), lohalf.data(), lofull.size() * 4) == 0;
+            auto timeit_d = [&](int row0, int nrows) {
+                for (int i = 0; i < 20; ++i) K::fused_gr_down_range(a, T, dxn, row0, nrows, s);
+                cudaEventRecord(e0, s);
+                for (int i = 0; i < iters; ++i) K::fused_gr_down_range(a, T, dxn, row0, nrows, s);
+                cudaEventRecord(e1, s);
+                cudaEventSynchronize(e1);
+                float ms = 0;
+                cudaEventElapsedTime(&ms, e0, e1);
+                return 1e3 * ms / iters;
+            };
+            const double df = timeit_d(0, glr), dh = timeit_d(0, glr / 2);
+            std::printf("down halves T %d | full %6.1f us  half %6.1f us | %s\n", T, df, dh,
+                        deq ? "bitwise equal" : "DIFFERS");
+            if (!deq) ++failures;
+        }
+    } else {
+        std::printf("up halves: fused_gr_dims gave N=%d HC=%d LR=%d, skipped\n", gn, ghc, glr);
+    }
+
     std::printf("fused_gr_bench: %d differing\n", failures);
     return failures ? 1 : 0;
 }

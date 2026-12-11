@@ -317,14 +317,19 @@ __device__ __forceinline__ int load_x_chunk(const uint8_t* __restrict__ xb, int 
     for (int j = 0; j < 8; ++j) v[j] = __ldg(p + j);
     v[8] = off != 0 ? __ldg(p + 8) : 0u;
     unsigned n[8];
-    int hx = 0;
+    // Same int-exactness as chunk_s: four chains instead of one, the same integer sum.
+    int q0 = 0, q1 = 0, q2 = 0, q3 = 0;
 #pragma unroll
     for (int j = 0; j < 8; ++j) {
         // natural word j: x[4j .. 4j+3]; a 64-bit shift (sh is 0, 8, 16 or 24) rather than __funnelshift_r, so the same
         // source needs no CUDA-only intrinsic.
         n[j] = (unsigned) ((((unsigned long long) v[j + 1] << 32) | v[j]) >> sh);
-        hx = DACAN_DP4A(0x01010101, (int) n[j], hx);
+        if ((j & 3) == 0) q0 = DACAN_DP4A(0x01010101, (int) n[j], q0);
+        else if ((j & 3) == 1) q1 = DACAN_DP4A(0x01010101, (int) n[j], q1);
+        else if ((j & 3) == 2) q2 = DACAN_DP4A(0x01010101, (int) n[j], q2);
+        else q3 = DACAN_DP4A(0x01010101, (int) n[j], q3);
     }
+    const int hx = (q0 + q1) + (q2 + q3);
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
         const unsigned t0 = __byte_perm(n[4 * h], n[4 * h + 1], 0x5140);      // a0 b0 a1 b1
@@ -340,11 +345,21 @@ __device__ __forceinline__ int load_x_chunk(const uint8_t* __restrict__ xb, int 
 }
 
 // `s` for one chunk: the eight expanded code words against the eight regrouped activation words.
+//
+// FOUR ACCUMULATORS, because the eight `dp4a` form one serial dependency chain of latency ~8 cycles each and the
+// kernel has no other work to hide it.  Every sum is INT and exact (|s| <= 32 * 127 * 3, no overflow), so any
+// grouping gives the same integer - the chunk value and every output stay bitwise the ones above.
 __device__ __forceinline__ int chunk_s(const int m[8], const int X[8]) {
-    int s = 0;
-#pragma unroll
-    for (int j = 0; j < 8; ++j) s = DACAN_DP4A(m[j], X[j], s);
-    return s;
+    int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    s0 = DACAN_DP4A(m[0], X[0], s0);
+    s1 = DACAN_DP4A(m[1], X[1], s1);
+    s2 = DACAN_DP4A(m[2], X[2], s2);
+    s3 = DACAN_DP4A(m[3], X[3], s3);
+    s0 = DACAN_DP4A(m[4], X[4], s0);
+    s1 = DACAN_DP4A(m[5], X[5], s1);
+    s2 = DACAN_DP4A(m[6], X[6], s2);
+    s3 = DACAN_DP4A(m[7], X[7], s3);
+    return (s0 + s1) + (s2 + s3);
 }
 
 /// `gu_kernel`, new: ONE WARP PER (gate, up) PAIR - row-slots `2r` and `2r + 1`, adjacent in the blob - so each

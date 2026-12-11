@@ -426,6 +426,7 @@ Verifier::~Verifier() {
         if (kv.second) cudaGraphExecDestroy(kv.second);
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
     for (auto* layer : tp_layers_) dacan::kernels::free_qwen4_tp_moe(layer);
+    dacan::kernels::free_qwen4_tp_head(tp_head_);
 #endif
     if (arena_b_) cudaFree(arena_b_);
     if (h_commitb_) cudaFreeHost(h_commitb_);
@@ -474,6 +475,218 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
     logit_bias_host_ = bias;
     sampling_.logit_bias = bias.empty() ? nullptr : logit_bias_device_;
     return true;
+}
+
+// ВРЕМЕННО: дамп маршрута и строк MoE слоя 0 для сверки TP против базы (DACAN_QWEN4_TP_DUMP=путь).
+// pinned-буферы выделяются в init, ДО граф-захвата: cudaHostAlloc внутри ThreadLocal-capture недопустим.
+static const char* g_tp_dump_path = nullptr;
+static int* g_tp_dump_ids = nullptr;
+static int* g_tp_dump_dst = nullptr;
+static int* g_tp_dump_cnt = nullptr;
+static float* g_tp_dump_rows = nullptr;
+static int g_tp_dump_n = 0, g_tp_dump_written_n = 0;
+static bool g_tp_dump_need_copy = false, g_tp_dump_pending = false;
+static cudaStream_t g_tp_dump_cs = nullptr;
+static const float* g_tp_dump_src_rows = nullptr;
+static const int32_t* g_tp_dump_src_cnt = nullptr;
+static const int32_t* g_tp_dump_src_ids = nullptr;
+static const int32_t* g_tp_dump_src_dst = nullptr;
+static int g_tp_dump_l = 0, g_tp_dump_K = 0, g_tp_dump_N = 0;
+// отдельный дамп q8-активации базы (сверка с hq ранок TP): DACAN_TP_GU_DUMP=путь
+static const char* g_q8_path = nullptr;
+static uint8_t* g_q8_pin = nullptr;
+static int32_t* g_q8_tok = nullptr;
+static int32_t* g_q8_exp = nullptr;
+static int32_t* g_q8_dst = nullptr;
+static int32_t* g_q8_cnt = nullptr;
+static const uint8_t* g_q8_src = nullptr;
+static const int32_t* g_q8_toksrc = nullptr;
+static const int32_t* g_q8_expsrc = nullptr;
+static const int32_t* g_q8_dstsrc = nullptr;
+static const int32_t* g_q8_cntsrc = nullptr;
+static int64_t g_dump_nff = 0;   // n_ff текущего слоя — от него зависит адрес hq в scratch
+static uint8_t* g_in_pin = nullptr;          // вход xq (4 токена) — сверка входа базы и TP
+static const void* g_in_src = nullptr;       // база: nat_xq_+tb; TP: packet->xq
+static int g_q8_n = 0, g_q8_K = 0, g_q8_cap = 0;
+static bool g_q8_pending = false;
+static cudaEvent_t g_q8_ev = nullptr;
+static cudaStream_t g_q8_cs = nullptr;   // поток-владелец дампа Q (как у R — иначе записи базы и TP разъезжаются)
+static int g_qid = 0, g_q8_pend_qid = 0, g_hq_pend_qid = 0;   // сквозной номер записи: склейка Q/R по qid
+static long long g_q8_pend_pos = 0, g_hq_pend_pos = 0, g_dump_pos = 0;   // абсолютная позиция токена: устойчивая склейка
+static int32_t g_dump_toks[8] = {}, g_q8_pend_toks[8] = {}, g_hq_pend_toks[8] = {};   // токены окна (id позиций)
+static int g_dump_tb = 0, g_dump_T = 0, g_q8_pend_tb = 0, g_q8_pend_T = 0, g_hq_pend_tb = 0, g_hq_pend_T = 0;
+// TP-половины hq: адреса берём из tp_layer, копии — в flush (вне capture, тот же поток, что и строки)
+static uint8_t* g_q8_pin2 = nullptr;
+static uint8_t* g_hq_pin_own = nullptr;
+static const void* g_hq_src[2] = {};
+static const int32_t* g_hq_cnt_src = nullptr;
+static int32_t* g_hq_tok = nullptr;
+static int32_t* g_hq_exp = nullptr;
+static int32_t* g_hq_dst = nullptr;
+static const int32_t* g_hq_toksrc = nullptr;
+static const int32_t* g_hq_expsrc = nullptr;
+static const int32_t* g_hq_dstsrc = nullptr;
+static int g_hq_layer = 0, g_hq_n = 0, g_hq_K = 0, g_hq_cap = 0;
+static int32_t* g_hq_q8_cnt = nullptr;
+static cudaEvent_t g_hq_ev[2] = {};
+static void* g_hq_helper = nullptr;
+static int g_hq_peer_dev = 1;
+static int g_device_cur = 0;
+static char g_hq_err[128] = "";
+static cudaStream_t g_hq_cs = nullptr;   // поток верификатора, чей слой 0 дампится (flush второго стейджа — мимо)
+static bool g_hq_need = false, g_hq_pending = false;
+static bool g_tp_dump_has_data = false;
+static cudaEvent_t g_tp_dump_ev = nullptr;
+static bool g_tp_dump_alloc() {
+    if (g_tp_dump_rows != nullptr) return true;
+    return cudaHostAlloc((void**) &g_tp_dump_rows, (size_t) 8 * 8 * 2048 * sizeof(float), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_tp_dump_ids, (size_t) 8 * 8 * sizeof(int), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_tp_dump_dst, (size_t) 8 * 8 * sizeof(int), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_tp_dump_cnt, sizeof(int), cudaHostAllocDefault) == cudaSuccess &&
+           cudaEventCreateWithFlags(&g_tp_dump_ev, cudaEventDisableTiming) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_pin, (size_t) 8 * 64 * 36, cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_tok, 32 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_exp, 8 * 8 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_dst, 32 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_cnt, sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_hq_tok, 32 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_hq_exp, 8 * 8 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_hq_dst, 32 * sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_hq_q8_cnt, sizeof(int32_t), cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_q8_pin2, (size_t) 8 * 8 * 8 * 36, cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_hq_pin_own, (size_t) 32 * 8 * 36, cudaHostAllocDefault) == cudaSuccess &&
+           cudaHostAlloc((void**) &g_in_pin, (size_t) 4 * 64 * 36, cudaHostAllocDefault) == cudaSuccess &&
+           cudaEventCreateWithFlags(&g_q8_ev, cudaEventDisableTiming) == cudaSuccess;
+}
+// запись дампа — только вне capture и на потоке-владельце (слой 0 живёт на одном верификаторе).
+// Синхронизироваться здесь нельзя: поток в это время раздаёт двербеллы окнам, стрим-синк его морит.
+// Поэтому копии асинхронные и упорядочены перед следующим запуском; файл пишется на следующем окне,
+// если событие предыдущих копий уже отпустило. Вызывается до стейджинга: план и строки — прошлого окна
+// идентичность окна (токены, T, pos0) — из host-стейджинга прошлого окна: лямбда дампа бежит при захвате
+// графа и видит там пустые last_*, а flush — каждый раз до перестейджинга, где они ещё держат прошлое окно
+static void tp_dump_flush(cudaStream_t cs, const int32_t* toks, int Td, long long pos0) {
+    if (g_tp_dump_path == nullptr || g_tp_dump_rows == nullptr || g_tp_dump_src_rows == nullptr) return;
+    if (cs != g_tp_dump_cs) return;
+    cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+    cudaStreamIsCapturing(cs, &cap);
+    if (cap != cudaStreamCaptureStatusNone) return;
+    if (g_tp_dump_has_data && cudaEventQuery(g_tp_dump_ev) == cudaErrorNotReady) return;   // копии в полёте — это окно теряем
+    if (g_tp_dump_has_data) {
+        const int cnt = *g_tp_dump_cnt;
+        if (FILE* f = std::fopen(g_tp_dump_path, "ab")) {
+            std::fprintf(f, "L%d T%d cnt=%d\n", g_tp_dump_l, g_tp_dump_written_n++, cnt);
+            for (int i = 0; i < g_tp_dump_n * g_tp_dump_K; ++i) std::fprintf(f, "e%d id=%d dst=%d\n", i, g_tp_dump_ids[i], g_tp_dump_dst[i]);
+            std::fwrite(g_tp_dump_rows, sizeof(float), (size_t) cnt * g_tp_dump_N, f);
+            std::fclose(f);
+        }
+        g_tp_dump_has_data = false;
+    }
+    if (g_q8_path != nullptr && g_q8_pending && cudaEventQuery(g_q8_ev) != cudaErrorNotReady) {
+        const int cnt = *g_q8_cnt, cap = g_q8_cap;
+        if (FILE* f = std::fopen(g_q8_path, "ab")) {
+            std::fprintf(f, "Q qid=%d p=%lld n=%d K=%d cap=%d cnt=%d nff=%d\n", g_q8_pend_qid, g_q8_pend_pos,
+                         g_q8_n, g_q8_K, cap, cnt, (int) g_dump_nff);
+            std::fwrite(g_q8_dst, sizeof(int32_t), (size_t) cap, f);
+            std::fwrite(g_q8_tok, sizeof(int32_t), (size_t) cap, f);
+            std::fwrite(g_q8_exp, sizeof(int32_t), (size_t) cap, f);
+            int32_t tids[32];
+            for (int s = 0; s < cap; ++s) {
+                const int t = g_q8_tok[s];
+                tids[s] = (t >= 0 && t < g_q8_pend_T) ? g_q8_pend_toks[t] : -1;
+            }
+            std::fwrite(tids, sizeof(int32_t), (size_t) cap, f);   // id токенов по слотам
+            std::fwrite(g_in_pin, 1, (size_t) 4 * 64 * 36, f);   // вход xq (4 токена) — сверка входа
+            std::fwrite(g_q8_pin, (size_t) 16 * 36, (size_t) cnt, f);   // скрытая активация: 16 блоков на строку
+            std::fclose(f);
+        }
+        g_q8_pending = false;
+    }
+    if (g_q8_path != nullptr && cs == g_hq_cs && g_hq_pending &&
+        cudaEventQuery(g_hq_ev[0]) != cudaErrorNotReady && cudaEventQuery(g_hq_ev[1]) != cudaErrorNotReady) {
+        const int cnt = *g_hq_q8_cnt, cap = g_hq_cap;
+        if (FILE* f = std::fopen(g_q8_path, "ab")) {
+            std::fprintf(f, "R qid=%d p=%lld L%d cnt=%d cap=%d pd=%d %s\n", g_hq_pend_qid, g_hq_pend_pos,
+                         g_hq_layer, cnt, cap, g_hq_peer_dev, g_hq_err);
+            std::fwrite(g_hq_dst, sizeof(int32_t), (size_t) cap, f);
+            std::fwrite(g_hq_tok, sizeof(int32_t), (size_t) cap, f);
+            std::fwrite(g_hq_exp, sizeof(int32_t), (size_t) cap, f);
+            int32_t tids[32];
+            for (int s = 0; s < cap; ++s) {
+                const int t = g_hq_tok[s];
+                tids[s] = (t >= 0 && t < g_hq_pend_T) ? g_hq_pend_toks[t] : -1;
+            }
+            std::fwrite(tids, sizeof(int32_t), (size_t) cap, f);   // id токенов по слотам
+            std::fwrite(g_in_pin, 1, (size_t) 4 * 64 * 36, f);   // вход xq (4 токена) — сверка входа
+            std::fwrite(g_hq_pin_own, (size_t) 8 * 36, (size_t) cnt, f);   // половина владельца: 8 блоков
+            std::fwrite(g_q8_pin2, (size_t) 8 * 36, (size_t) cnt, f);      // половина соседа
+            std::fclose(f);
+        }
+        g_hq_pending = false;
+    }
+    // указатели hq постоянны: копируем каждое окно, данные — прошлого (порядок на потоке это гарантирует);
+    // копии в полёте — окно теряем, буферы не перетираем
+    if (g_q8_path != nullptr && cs == g_hq_cs && g_hq_src[0] != nullptr &&
+        (!g_hq_pending || (cudaEventQuery(g_hq_ev[0]) != cudaErrorNotReady &&
+                           cudaEventQuery(g_hq_ev[1]) != cudaErrorNotReady))) {
+        const size_t hq_b = (size_t) 32 * 8 * 36;
+        const size_t cap = (size_t) g_hq_cap;
+        g_hq_pend_qid = ++g_qid;
+        g_hq_pend_pos = pos0;
+        { const int n_c = Td > 0 && Td <= 8 ? Td : 0;
+          if (toks != nullptr && n_c > 0) std::memcpy(g_hq_pend_toks, toks, (size_t) n_c * sizeof(int32_t));
+          g_hq_pend_tb = 0; g_hq_pend_T = n_c; }
+        char e0[48] = "", es[48] = "", ef[48] = "", ec[48] = "", ep[48] = "", er[48] = "";
+        if (g_hq_ev[0] == nullptr) (void) cudaEventCreateWithFlags(&g_hq_ev[0], cudaEventDisableTiming);
+        cudaMemcpyAsync(g_hq_dst, g_hq_dstsrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_hq_tok, g_hq_toksrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_hq_exp, g_hq_expsrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_hq_pin_own, g_hq_src[0], hq_b, cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_in_pin, g_in_src, 4 * 64 * 36, cudaMemcpyDeviceToHost, cs);
+        std::snprintf(e0, sizeof e0, "%s", cudaGetErrorString(cudaGetLastError()));
+        cudaEventRecord(g_hq_ev[0], cs);
+        // половина соседа — в его контексте на его потоке (кросс-девайс копия на чужом стриме вешает пайплайн);
+        // событие соседа создаётся под его устройством
+        cudaSetDevice(g_hq_peer_dev);
+        std::snprintf(es, sizeof es, "%s", cudaGetErrorString(cudaGetLastError()));
+        if (g_hq_ev[1] == nullptr) (void) cudaEventCreateWithFlags(&g_hq_ev[1], cudaEventDisableTiming);
+        std::snprintf(ef, sizeof ef, "%s", cudaGetErrorString(cudaGetLastError()));
+        cudaMemcpyAsync(g_hq_q8_cnt, g_hq_cnt_src, sizeof(int), cudaMemcpyDeviceToHost, (cudaStream_t) g_hq_helper);
+        std::snprintf(ec, sizeof ec, "%s", cudaGetErrorString(cudaGetLastError()));
+        cudaMemcpyAsync(g_q8_pin2, g_hq_src[1], hq_b, cudaMemcpyDeviceToHost, (cudaStream_t) g_hq_helper);
+        std::snprintf(ep, sizeof ep, "%s", cudaGetErrorString(cudaGetLastError()));
+        cudaEventRecord(g_hq_ev[1], (cudaStream_t) g_hq_helper);
+        std::snprintf(er, sizeof er, "%s", cudaGetErrorString(cudaGetLastError()));
+        cudaSetDevice(g_device_cur);
+        std::snprintf(g_hq_err, sizeof g_hq_err, "e0=%s es=%s ef=%s ec=%s ep=%s er=%s csrc=%p hlp=%p",
+                      e0, es, ef, ec, ep, er, (const void*) g_hq_cnt_src, g_hq_helper);
+        g_hq_pending = true;
+        g_hq_need = false;
+    }
+    const int n = g_tp_dump_n, K = g_tp_dump_K, N = g_tp_dump_N;
+    cudaMemcpyAsync(g_tp_dump_cnt, g_tp_dump_src_cnt, sizeof(int), cudaMemcpyDeviceToHost, cs);
+    cudaMemcpyAsync(g_tp_dump_ids, g_tp_dump_src_ids, (size_t) n * K * sizeof(int), cudaMemcpyDeviceToHost, cs);
+    cudaMemcpyAsync(g_tp_dump_dst, g_tp_dump_src_dst, (size_t) n * K * sizeof(int), cudaMemcpyDeviceToHost, cs);
+    cudaMemcpyAsync(g_tp_dump_rows, g_tp_dump_src_rows, (size_t) n * K * N * sizeof(float), cudaMemcpyDeviceToHost, cs);
+    cudaEventRecord(g_tp_dump_ev, cs);
+    g_tp_dump_has_data = true;
+    if (g_q8_path != nullptr && g_q8_src != nullptr && g_q8_cap > 0 && cs == g_q8_cs &&
+        (!g_q8_pending || cudaEventQuery(g_q8_ev) != cudaErrorNotReady)) {
+        const size_t cap = (size_t) g_q8_cap;
+        g_q8_pend_qid = ++g_qid;
+        g_q8_pend_pos = pos0;
+        { const int n_c = Td > 0 && Td <= 8 ? Td : 0;
+          if (toks != nullptr && n_c > 0) std::memcpy(g_q8_pend_toks, toks, (size_t) n_c * sizeof(int32_t));
+          g_q8_pend_tb = 0; g_q8_pend_T = n_c; }
+        cudaMemcpyAsync(g_q8_cnt, g_q8_cntsrc, sizeof(int), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_q8_dst, g_q8_dstsrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_q8_tok, g_q8_toksrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_q8_exp, g_q8_expsrc, cap * sizeof(int32_t), cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_in_pin, g_in_src, 4 * 64 * 36, cudaMemcpyDeviceToHost, cs);
+        cudaMemcpyAsync(g_q8_pin, g_q8_src, cap * 16 * 36, cudaMemcpyDeviceToHost, cs);
+        cudaEventRecord(g_q8_ev, cs);
+        g_q8_pending = true;
+    }
+    (void) cudaGetLastError();
 }
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
@@ -736,9 +949,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
     }
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
-    if (const char* tp = std::getenv("DACAN_QWEN4_TP_MOE"); tp && max_t >= 4 &&
-        (std::strcmp(tp,"1")==0 || std::strcmp(tp,"rows")==0 || std::strcmp(tp,"push")==0)) {
-        const bool mirror_hidden = std::strcmp(tp,"push")==0;
+    if (const char* tp = std::getenv("DACAN_QWEN4_TP_MOE"); tp && max_t >= 1 &&
+        (std::strcmp(tp,"1")==0 || std::strcmp(tp,"rows")==0 || std::strcmp(tp,"push")==0 ||
+         std::strcmp(tp,"reduce")==0)) {
+        const int tp_mode = std::strcmp(tp,"push")==0 ? 1 : std::strcmp(tp,"reduce")==0 ? 2 : 0;
         const char* layers_env = std::getenv("DACAN_QWEN4_TP_LAYERS");
         int count = 1;
         if (layers_env) {
@@ -763,12 +977,26 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             }
             try {
                 tp_layers_[l]=dacan::kernels::make_qwen4_tp_moe(device_,l,hits.cache_base,slots,
-                                           hits.slot_off,hits.blob,hits.n_slots,mirror_hidden);
+                                           hits.slot_off,hits.blob,hits.n_slots,tp_mode);
             } catch (const std::exception& e) { err=std::string("TP2 setup: ")+e.what(); return false; }
             --count;
         }
     }
+    // TP головы (DACAN_QWEN4_TP_HEAD=1): только на последней стадии, у обеих стадий голова загружена.
+    if (const char* th = std::getenv("DACAN_QWEN4_TP_HEAD"); th && std::atoi(th) != 0 && le_ == g.n_layers &&
+        head_ != nullptr && head_->loaded() && peer_head_ != nullptr && peer_head_->loaded()) {
+        try {
+            tp_head_ = dacan::kernels::make_qwen4_tp_head(device_, (int) g.n_embd, n_vocab_,
+                                                          (int) std::max<int64_t>(max_t, 4));
+        } catch (const std::exception& e) { err = std::string("TPH setup: ") + e.what(); return false; }
+    }
 #endif
+    if (const char* dp = std::getenv("DACAN_QWEN4_TP_DUMP")) {   // дамп слоя 0: буферы до захвата
+        if (dp[0] != '\0') { g_tp_dump_path = dp; g_tp_dump_alloc(); }
+    }
+    if (const char* gp = std::getenv("DACAN_TP_GU_DUMP")) {
+        if (gp[0] != '\0') { g_q8_path = gp; g_tp_dump_alloc(); }
+    }
     // E-6: a layer whose routed experts are all resident is planned on the device (DACAN_VERIFY_DEVICE_PLAN=1: on;
     // exact, but neutral on RIBPC 1-2 GPUs: off by default)
     {
@@ -1568,6 +1796,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 L.scaled = f.scaled ? 1 : 0;   // DACAN: NVFP4's per-expert global scales at the blob's tail
                 L.scale_off = f.scale_off;
                 L.bytes = f.bytes;
+                g_dump_nff = f.n_ff;   // для адреса дампа скрытой активации (hq = scratch + 3*fa)
                 native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                                       nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, dst_buf, cs, gy);
             } else {
@@ -1577,13 +1806,81 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         };
 #if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
         auto* tp_layer = !tp_layers_.empty() ? tp_layers_[l] : nullptr;
-        const bool tp_window = tp_layer && n==4 && !batch_rec_ && !remote_opt_;
+        // n<=4: the TP kernels' tables are sized for 4 tokens x K experts (entries=32)
+        const bool tp_window = tp_layer && n>=1 && n<=4 && !batch_rec_ && !remote_opt_;
         auto tp_hits = [&](float* out) {
             try {
                 dacan::kernels::run_qwen4_tp_moe(tp_layer, ids_+tb*K, w_+tb*K,
                          nat_xq_+size_t(tb)*(N/32)*36, p_ptr, p_counts, p_start, p_dst, p_tok, out, cs);
                 return true;
             } catch (const std::exception& e) { err=std::string("TP2 routed FFN: ")+e.what(); return false; }
+        };
+        // временный отладочный дамп маршрута и строк MoE слоя 0 (сверка TP vs база): DACAN_QWEN4_TP_DUMP=путь
+        // capture-safe: копии идут в закреплённые (pinned) буферы, файл пишется на СЛЕДУЮЩЕМ вызове, когда
+        // поток уже вне захвата (синхронизация внутри capture запрещена)
+        auto tp_dump = [&](const float* rows) {
+            if (g_tp_dump_path == nullptr || g_tp_dump_rows == nullptr || l != 0) return;
+            g_tp_dump_src_rows = rows;
+            g_tp_dump_src_cnt = p_counts;
+            g_tp_dump_src_ids = ids_ + tb * K;
+            g_tp_dump_src_dst = p_dst;
+            g_tp_dump_cs = cs;
+            g_tp_dump_n = n;
+            g_tp_dump_K = K;
+            g_tp_dump_N = N;
+            g_tp_dump_l = (int) l;
+            g_dump_pos = (long long) last_pos0_ + tb;
+            // статики дампа общие на два верификатора пайплайна: дамп держит ПЕРВЫЙ записавшийся поток,
+            // второй окна не перетирает (иначе между лямбдой и копией в flush статики уезжают)
+            {
+                cudaStream_t owner_cs = tp_layer != nullptr ? g_hq_cs : g_q8_cs;
+                if (owner_cs != nullptr && cs != owner_cs) return;
+            }
+            // план с host не читаем (device_plan_ держит h_plan_ пустым, а plan_ с host падает):
+            // кладём late_tokens окна, id слотов склеим в flush из уже скопированного pinned tok
+            std::memcpy(g_dump_toks, last_tokens_, (size_t) T * sizeof(int32_t));
+            g_dump_tb = tb;
+            g_dump_T = T;
+            if (g_q8_path != nullptr) {
+                // пишем только на окнах, которые TP реально обслуживает (n<=4 и те же флаги), иначе
+                // последовательности записей базы и TP разъезжаются и сверка по парам врёт
+                if (!(n <= 4 && !batch_rec_ && !remote_opt_)) {
+                } else if (tp_layer != nullptr) {   // TP: обе половины hq ранок; адреса — из tp_layer, копии в flush
+                    dacan::kernels::Qwen4TpMoeDump di{};
+                    dacan::kernels::qwen4_tp_dump_info(tp_layer, &di);
+                    g_hq_src[0] = di.half_q[0];
+                    g_hq_src[1] = di.half_q[1];
+                    g_hq_cnt_src = di.count;
+                    g_hq_layer = di.layer;
+                    g_hq_n = n;
+                    g_hq_K = (int) K;
+                    g_hq_dstsrc = p_dst;
+                    g_hq_toksrc = p_tok;
+                    g_hq_expsrc = ids_ + tb * K;
+                    // вход дампим из исходного nat_xq_ (как база), а не из packet->xq:
+                    // packet — та же q8-активация, но переставленная pack_plan, и сверка входов с базой по ней невозможна
+                    g_in_src = nat_xq_ + (size_t) tb * (N / 32) * 36;
+                    g_hq_cap = (int) cap;
+                    g_hq_helper = di.helper;
+                    g_hq_peer_dev = di.peer_dev;
+                    g_hq_cs = cs;
+                    g_device_cur = device_;
+                    g_hq_need = true;
+                } else {                     // база: скрытая q8-активация из scratch (hq = scratch + 3*fa, fa по cap)
+                    const size_t fa = ((size_t) cap * (size_t) g_dump_nff * sizeof(float) + 255) & ~(size_t) 255;
+                    g_q8_src = (const uint8_t*) hit_scratch_ + 3 * fa;
+                    g_q8_dstsrc = p_dst;
+                    g_q8_toksrc = p_tok;
+                    g_q8_expsrc = ids_ + tb * K;
+                    g_q8_cntsrc = p_counts;
+                    g_in_src = nat_xq_ + (size_t) tb * (N / 32) * 36;
+                    g_q8_n = n;
+                    g_q8_K = (int) K;
+                    g_q8_cap = (int) cap;
+                    g_q8_cs = cs;
+                }
+            }
+            g_tp_dump_need_copy = true;   // сами копии и файл — в tp_dump_flush, вне capture
         };
 #endif
         if (ar_on()) {
@@ -1592,6 +1889,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (tp_window) { if (!tp_hits(parts_out)) return false; } else
 #endif
             grouped(p_ptr, p_start, p_counts, 0, parts_out);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+            { const int32_t* keep = nullptr; (void) keep; tp_dump(parts_out); }
+#endif
             stamp(l, 20, grp);
         } else {
             if (device_plan_) {   // E-6: skipped when the device planned this group (all its experts resident)
@@ -1606,6 +1906,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (tp_window) { if (!tp_hits(hit_out)) return false; } else
 #endif
             grouped(p_ptr, p_start, p_counts, 0, hit_out);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+            tp_dump(hit_out);
+#endif
             stamp(l, 20, grp);
             if (device_plan_) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
             else wait_flag_ge(m_flagB_, ring, cs);                 // the PCIe share is in staging (DMA) or mapped
@@ -1753,9 +2056,23 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
             }
         }
+        bool tp_head_did = false;
         if (head_ != nullptr && head_->loaded()) {
             try {
                 native_quantize_q8_1(head_mixed_, xq_, (int) N, T, cs);
+#if defined(DACAN_QWEN4_35B) && !defined(DACAN_USE_HIP)
+                if (tp_head_ != nullptr) {   // голова пополам по словарю; сэмплинг собирает полные логиты
+                    std::string herr;
+                    // head_logits_ заполняется всегда: грейди пик в m_out_ нужен и хостовому сэмплеру при temperature > 0
+                    if (!dacan::kernels::run_qwen4_tp_head(
+                            tp_head_, head_->type(), head_->row_bytes(), head_->weights(), peer_head_->weights(), xq_, T,
+                            m_out_, head_logits_, cs, &herr)) {
+                        err = herr;
+                        return false;
+                    }
+                    tp_head_did = true;
+                } else
+#endif
                 if (g_mmvq_il() && dacan::kernels::native_mmvq_il_supported(head_->type(), (int) T, (int) n_vocab_)) {
                     dacan::kernels::native_q8_1_interleave(xq_, xil_, (int) N, (int) T, cs);
                     dacan::kernels::native_mmvq_il(head_->type(), head_->weights(), xq_, xil_, head_logits_, (int) N,
@@ -1771,8 +2088,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
         // fresh draw counter: a captured sampler would bake them in and replay the same draws forever.
         if (argmax_rows_wanted()) {   // sm_80 to sm_89: the pick over many blocks a row (bitwise the one-block kernel's)
-            ban_tokens(head_logits_, T, (int) n_vocab_, cs);   // 11.10.2026: the ban list, as sample_tokens applies it
-            argmax_rows(head_logits_, T, (int) n_vocab_, arg_scratch_, m_out_, cs);
+            if (!tp_head_did) {   // TP-голова уже забаннила половины и слила пики в m_out_
+                ban_tokens(head_logits_, T, (int) n_vocab_, cs);   // 11.10.2026: the ban list, as sample_tokens applies it
+                argmax_rows(head_logits_, T, (int) n_vocab_, arg_scratch_, m_out_, cs);
+            }
         } else {
             SamplerParams sp;
             sp.greedy = true;
@@ -2072,6 +2391,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     refresh_ar();
     if (!capture(T, err) || !capture_commit(err)) return false;
+    tp_dump_flush(cs_, h_tok_, last_t_, last_pos0_);   // хвост предыдущего окна: строки и план ещё не перестэйдженны
     VDBG("captured; staging\n");
     const Clock::time_point t0 = Clock::now();
     if (!staged_) stage_inputs(T, tokens, pos0);
@@ -3136,6 +3456,7 @@ bool Verifier::pl_launch(int T, const int32_t* tokens, int64_t pos0, std::string
     }
     const Clock::time_point t0 = Clock::now();
     last_batch_ = false;
+    tp_dump_flush(cs_, h_tok_, last_t_, last_pos0_);   // хвост предыдущего окна: строки и план ещё не перестэйдженны
     bool staged = pl_prestaged_ && last_t_ == T && last_pos0_ == pos0;
     for (int t = 0; staged && t < T; ++t) staged = last_tokens_[t] == tokens[t];
     if (staged && ss.ple.ready() && ple_stage())

@@ -34,6 +34,11 @@ constexpr int LR = dacan::qwen::hc_rank;         // hc_lr
 constexpr int THREADS = 256;
 constexpr int WARPS = THREADS / 32;
 constexpr int DOWN_BLOCKS = LR / WARPS;          // 40 blocks of 8 rows; one more for the inject rows
+// DACAN_GR_DOWN_4W: the down reads run 4 warps a block - 81 blocks fill all 68 SMs (the 8-warp launch leaves
+// 27 of them idle); one warp still owns one row, so every row's lane sums and warp_sum are the same bits.
+constexpr int DWARPS = WARPS / 2;                // 4
+constexpr int DTHREADS = DWARPS * 32;            // 128
+constexpr int DOWN_BLOCKS4 = LR / DWARPS;        // 80 blocks of 4 rows; one more for the inject rows
 constexpr int UP_COLS = 32;                      // columns d per `up` block (x 4 streams = 128 rows)
 constexpr int UP_BLOCKS = N / UP_COLS;           // 80
 
@@ -172,6 +177,9 @@ struct GrMulti {
     FusedGrArgs a[kFusedGrMaxT];
     float* xn;
     int T;
+    // TP ranges: the up projection over output rows [row0, row0 + nrows) (0 = the whole N)
+    int row0 = 0;
+    int nrows = 0;
 };
 
 
@@ -268,7 +276,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_multi_kernel(GrMulti m) {
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int T = m.T;
     const bool inject_block = blockIdx.x == DOWN_BLOCKS;
-    const int row = inject_block ? warp : blockIdx.x * WARPS + warp;
+    const int row = inject_block ? warp : m.row0 + blockIdx.x * WARPS + warp;
     const bool active = !(inject_block && (m.a[0].w_inject == nullptr || warp >= HC));
     const uint16_t* wrow = (inject_block ? m.a[0].w_inject : m.a[0].w_down) + (size_t) (active ? row : 0) * D;
     const uint4* w4 = reinterpret_cast<const uint4*>(wrow);
@@ -326,7 +334,7 @@ __global__ void __launch_bounds__(THREADS) gr_up_multi_kernel(GrMulti m) {
     __shared__ float g[MAX_T][HC][UPM_COLS];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int T = EXACT_T ? MAX_T : m.T;
-    const int d0 = blockIdx.x * UPM_COLS;
+    const int d0 = m.row0 + blockIdx.x * UPM_COLS;
     for (int i = t; i < T * LR; i += THREADS) lo[i / LR][i % LR] = m.a[i / LR].lo[i % LR];
     __syncthreads();
     for (int r = warp; r < HC * UPM_COLS; r += WARPS) {
@@ -371,7 +379,7 @@ __global__ void __launch_bounds__(THREADS) gr_up_multi_kernel(GrMulti m) {
         for (int c = 0; c < HC; ++c) s += g[k][c][col];
         m.a[k].mixed[d0 + col] = s / (float) HC;
     }
-    if (m.a[0].q8_mixed != nullptr) gr_q8_tail(m, d0);   // S26 DACAN_QFUSE
+    if (m.a[0].q8_mixed != nullptr && m.nrows == 0) gr_q8_tail(m, d0);   // S26 DACAN_QFUSE
 }
 
 
@@ -661,8 +669,9 @@ __device__ __forceinline__ float dot8v(const uint4 w, const float4 x0, const flo
 }
 
 // Stage tile `h` of every token into `buf`: [T][2 planes][160 chunks] float4, plane 0 = floats 0-3 of a chunk.
-__device__ __forceinline__ void stage_htile(const GrMulti& m, int T, int h, float4* buf, int t) {
-    for (int i = t; i < T * (H_TILE / 4); i += THREADS) {
+__device__ __forceinline__ void stage_htile(const GrMulti& m, int T, int h, float4* buf, int t,
+                                            int stride = THREADS) {
+    for (int i = t; i < T * (H_TILE / 4); i += stride) {
         const int k = i / (H_TILE / 4), s4 = i - k * (H_TILE / 4);   // s4: float4 of the tile, chunk s4/2, half s4&1
         const float* src = m.xn + (size_t) k * D + (size_t) h * H_TILE + (size_t) s4 * 4;
         cp_async16(buf + (size_t) k * (H_TILE / 4) + (s4 & 1) * (H_TILE / 8) + (s4 >> 1), src);
@@ -670,12 +679,12 @@ __device__ __forceinline__ void stage_htile(const GrMulti& m, int T, int h, floa
 }
 
 template <int MAX_T = kFusedGrMaxT, bool EXACT_T = false>
-__global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
+__global__ void __launch_bounds__(DTHREADS) gr_down_staged_kernel(GrMulti m) {
     extern __shared__ __align__(16) float4 hbuf[];      // 2 buffers x [T][2][160] float4
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int T = EXACT_T ? MAX_T : m.T;
-    const bool inject_block = blockIdx.x == DOWN_BLOCKS;
-    const int row = inject_block ? warp : blockIdx.x * WARPS + warp;
+    const bool inject_block = blockIdx.x == DOWN_BLOCKS4;
+    const int row = inject_block ? warp : m.row0 + blockIdx.x * DWARPS + warp;
     const bool active = !(inject_block && (m.a[0].w_inject == nullptr || warp >= HC));
     const uint16_t* wrow = (inject_block ? m.a[0].w_inject : m.a[0].w_down) + (size_t) (active ? row : 0) * D;
     const uint4* w4 = reinterpret_cast<const uint4*>(wrow);
@@ -688,9 +697,9 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
 #pragma unroll
         for (int q = 0; q < HQ; ++q) wv[q] = __ldg(w4 + lane + 32 * q);
     }
-    stage_htile(m, T, 0, hbuf, t);
+    stage_htile(m, T, 0, hbuf, t, DTHREADS);
     cp_async_commit();
-    stage_htile(m, T, 1, hbuf + buf_f4, t);
+    stage_htile(m, T, 1, hbuf + buf_f4, t, DTHREADS);
     cp_async_commit();
 #pragma unroll 1
     for (int h = 0; h < N_HTILES; ++h) {
@@ -717,7 +726,7 @@ __global__ void __launch_bounds__(THREADS) gr_down_staged_kernel(GrMulti m) {
             }
         }
         __syncthreads();                                // every warp is done with buffer h & 1
-        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t);
+        if (h + 2 < N_HTILES) stage_htile(m, T, h + 2, hbuf + (h & 1) * buf_f4, t, DTHREADS);
         cp_async_commit();                              // an empty group at the end keeps the wait counts simple
         if (h + 1 < N_HTILES) {
 #pragma unroll
@@ -906,14 +915,14 @@ void launch_multi(const GrMulti& m, int variant, cudaStream_t st, unsigned long 
         if (staged) {
             // #783 PR-g (stuchapin909): a launch of exactly ct <= 6 tokens is its own instantiation, the loop bounds
             // are compile-time (the same sums in the same order); DACAN_NO_MULTI_GR=1 keeps the generic kernels
-            if (exact_t && ct == 1) gr_down_staged_kernel<1, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (exact_t && ct == 2) gr_down_staged_kernel<2, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (exact_t && ct == 3) gr_down_staged_kernel<3, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (exact_t && ct == 4) gr_down_staged_kernel<4, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (exact_t && ct == 5) gr_down_staged_kernel<5, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (exact_t && ct == 6) gr_down_staged_kernel<6, true><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else if (max4) gr_down_staged_kernel<4><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
-            else gr_down_staged_kernel<><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
+            if (exact_t && ct == 1) gr_down_staged_kernel<1, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (exact_t && ct == 2) gr_down_staged_kernel<2, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (exact_t && ct == 3) gr_down_staged_kernel<3, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (exact_t && ct == 4) gr_down_staged_kernel<4, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (exact_t && ct == 5) gr_down_staged_kernel<5, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (exact_t && ct == 6) gr_down_staged_kernel<6, true><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else if (max4) gr_down_staged_kernel<4><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
+            else gr_down_staged_kernel<><<<DOWN_BLOCKS4 + 1, DTHREADS, smem, st>>>(c);
         } else if (tv == (N / 2)) {
             if (max4) gr_down_multi_kernel<(N / 2), 4><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
             else gr_down_multi_kernel<(N / 2)><<<DOWN_BLOCKS + 1, THREADS, smem, st>>>(c);
@@ -1780,6 +1789,76 @@ bool fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
         std::exit(1);
     }
     return q8;
+}
+
+// TP prototype: the up projection of `fused_gr_read_multi` over the output-row range [row0, row0 + nrows)
+// (nrows = N: the whole range, the unchanged read).  The rows are independent - mixed[d] depends only on
+// w_up's rows c*N+d - so two ranges run on two cards reproduce the full `mixed` bit for bit (fused_gr_bench's
+// halves check).  Plain multi kernel only: the q8_1 tail is off for a partial range, DACAN_GR_FAST is not ranged.
+bool fused_gr_up_range(const FusedGrArgs* a, int n_tok, int row0, int nrows, void* stream) {
+    if (a == nullptr || n_tok < 1 || n_tok > kFusedGrMaxT || nrows <= 0 || row0 < 0 ||
+        row0 + nrows > N || (nrows % UPM_COLS) != 0) {
+        std::fprintf(stderr, "fused_gr_up_range: invalid arguments\n");
+        return false;
+    }
+    GrMulti m;
+    for (int t = 0; t < n_tok; ++t) {
+        m.a[t] = a[t];
+        m.a[t].q8_mixed = nullptr;
+    }
+    m.xn = nullptr;
+    m.T = n_tok;
+    m.row0 = row0;
+    m.nrows = nrows;
+    cudaStream_t st = (cudaStream_t) stream;
+    const int blocks = nrows / UPM_COLS;
+    switch (n_tok) {
+        case 1: gr_up_multi_kernel<1, true><<<blocks, THREADS, 0, st>>>(m); break;
+        case 2: gr_up_multi_kernel<2, true><<<blocks, THREADS, 0, st>>>(m); break;
+        case 3: gr_up_multi_kernel<3, true><<<blocks, THREADS, 0, st>>>(m); break;
+        case 4: gr_up_multi_kernel<4, true><<<blocks, THREADS, 0, st>>>(m); break;
+        case 5: gr_up_multi_kernel<5, true><<<blocks, THREADS, 0, st>>>(m); break;
+        case 6: gr_up_multi_kernel<6, true><<<blocks, THREADS, 0, st>>>(m); break;
+        default: gr_up_multi_kernel<kFusedGrMaxT, false><<<blocks, THREADS, 0, st>>>(m); break;
+    }
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "fused_gr_up_range: %s\n", cudaGetErrorString(e));
+        return false;
+    }
+    return true;
+}
+
+// TP prototype: the down projection's `lo` rows [row0, row0 + nrows) (plain multi kernel; its sums are bitwise the
+// staged variant's, which fused_gr_check enforces).  The inject block is the full range's only.
+bool fused_gr_down_range(const FusedGrArgs* a, int n_tok, const float* xn, int row0, int nrows, void* stream) {
+    if (a == nullptr || xn == nullptr || n_tok < 1 || n_tok > kFusedGrMaxT || nrows <= 0 || row0 < 0 ||
+        row0 + nrows > LR || (nrows % WARPS) != 0) {
+        std::fprintf(stderr, "fused_gr_down_range: invalid arguments\n");
+        return false;
+    }
+    GrMulti m;
+    for (int t = 0; t < n_tok; ++t) m.a[t] = a[t];
+    m.xn = const_cast<float*>(xn);
+    m.T = n_tok;
+    m.row0 = row0;
+    m.nrows = nrows;
+    cudaStream_t st = (cudaStream_t) stream;
+    gr_down_multi_kernel<N><<<nrows / WARPS, THREADS, (size_t) n_tok * N * sizeof(float), st>>>(m);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "fused_gr_down_range: %s\n", cudaGetErrorString(e));
+        return false;
+    }
+    return true;
+}
+
+// the compiled-in dimensions (for tests and the TP experiment)
+int fused_gr_dims(int* n_embd, int* hc, int* hc_rank) {
+    if (n_embd) *n_embd = N;
+    if (hc) *hc = HC;
+    if (hc_rank) *hc_rank = LR;
+    return 1;
 }
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr) {

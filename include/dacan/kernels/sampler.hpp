@@ -53,6 +53,11 @@ bool load_banned_tokens(const char* path);
 // list's vocabulary (the draft head's narrower vocabulary is left alone).  sample_tokens calls it first; a pick that
 // does not go through sample_tokens (argmax_rows) calls it itself.  Nothing is launched without a list.
 void ban_tokens(float* logits, int n_rows, int n_vocab, void* stream);
+// TP: the same list against a vocabulary slice [v_start, v_start + v_count); ids outside the slice are skipped.
+// Use when each rank holds only its head half of the logits.
+void ban_tokens_range(float* logits, int n_rows, int v_start, int v_count, void* stream);
+// Whether a ban list is loaded at all (skip the range call otherwise).
+bool ban_tokens_has();
 
 // The greedy pick (no penalties) on a thread-block cluster of 8 CTAs per row (sm_90+, CUDA; S19): the same token as
 // sample_tokens' one-block argmax, which takes it unless DACAN_ARGMAX_MULTI=0.  False (nothing launched) where it
