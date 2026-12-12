@@ -835,6 +835,9 @@ class DacanEngine:
         if asked and self.batch != asked:
             print(f"[dacan] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
+        if self.batch and self.sampling_defaults.get("logit_bias"):
+            print("[dacan] the config sets a default logit_bias, but the engine takes biases only without --batch: "
+                  "requests will be refused with logit_bias until the batch is 0", flush=True)
         _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
         # no `--batch-groups` (the default on a layer split) or `auto`: the engine picks the groups and says so
         # (INFO batch_groups=G); a number is the group count asked for (1 = off)
@@ -6761,6 +6764,13 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
                 raise SystemExit(f"[dacan] config sampling.experimental_speed_projection={value!r}: expected true or "
                                  "false (the default for requests that leave it out, when the engine has the vector)")
             out[key] = value
+        elif key == "logit_bias":
+            # 13.12.2026: a default token bias for every request (the CJK ban against script leaks); a request's
+            # own logit_bias replaces it whole.  The engine takes biases only without --batch.
+            try:
+                out[key] = bias_api.normalize(value)
+            except ValueError as e:
+                raise SystemExit(f"[dacan] config sampling.logit_bias: {e}")
         else:
             print(f"[dacan] config sampling.{key}={value!r}: unknown key, ignored", flush=True)
     return out

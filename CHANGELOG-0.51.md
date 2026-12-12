@@ -25,6 +25,15 @@ Each item below: what was wrong, what was done and by which measurement it was c
   `/tmp/dacan_degen_<ts>.json` with the exact prompt ids, sampling settings and generated tokens — the next
   case can be replayed in the engine and A/B'd.
 
+- **The chat layout broke after the release deploy.** The tree's `app.css` lagged `index.html` (the index already
+  had the rail layout, the CSS was old) — the stand ran the correct 139 KB sheet, and the deployed copy
+  replaced it and the chat slid. **Done:** the stand's sheet (with the Settings grid fix and the GPU card
+  styles) is back in the tree; `index.html` and `app.js` already matched it. Checked with chat screenshots at
+  1280×800.
+
+- **The "Waiting for admission" pill.** Reworded: "Waiting for a free slot" when the queue is non-empty,
+  plain "Waiting" otherwise — the flag also showed on an empty queue and read as invented.
+
 - **System → Settings layout.** The configuration form drifted on the desktop when the resolution changed
   (columns overlapped, the heading broke), and at mobile width the card slid over the right edge. **Done:**
   two-column `minmax(0,1fr) minmax(220px,360px)` grid with fields and labels pinned to their columns; one
@@ -46,6 +55,12 @@ Each item below: what was wrong, what was done and by which measurement it was c
 
 ## Added
 
+- **The CJK ban by default.** The leaks live in the weights and the engine does not read the LoRA fixes, so
+  the config gained `sampling.logit_bias`: 59,943 CJK-script token ids (built from the model's own
+  vocabulary) at -100 for every request; a client's own `logit_bias` replaces it. Measured on the stand (one
+  slot, 30 × 120-token prompts): 30/30 answers without a single CJK character with the ban; the no-ban
+  control was also clean on this sample (the leaks are rare), so the ban is the guarantee, not a speedup.
+  The engine takes biases only without `--batch`; with 2 slots the server warns at start.
 - **The release version in About.** The engine reports its own number (`INFO engine=`) and the build manifest
   stays the fallback — so the service release number was visible nowhere. The About page got a "Release"
   row with the `SERVICE_VERSION` constant (also in `/health`); the engine still shows its own number on a

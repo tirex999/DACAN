@@ -387,7 +387,9 @@ function render(m) {
   } else if (state === "generating") {
     setPill("generating", t("Average · {x} tok/s", {x: fmt(liveRate(live), 1)}));
   } else if (state === "queued") {
-    setPill("queued", t("Waiting for admission"));
+    // the server says "queued" while its status still looks busy but no reader row exists; with an empty
+    // queue there is nothing to admit, so say plain "waiting" (Vadim, 13.12.2026)
+    setPill("queued", live.queued > 0 ? t("Waiting for a free slot") : t("Waiting"));
   } else {
     setPill("idle", t("Idle"));
   }
@@ -539,7 +541,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, solo)
     delete prog.dataset.tone;
     detail = decodeDetail;
   } else if (live.state === "queued") {
-    label = t("Waiting for admission");
+    label = live.queued > 0 ? t("Waiting for a free slot") : t("Waiting");
     delete prog.dataset.tone;
   } else if (last) {
     delete prog.dataset.tone;
