@@ -3028,7 +3028,7 @@ def ordered_gpus(cfg: dict, scores=None, vrams=None) -> list[int]:
     return out
 
 
-def child_env(cfg: dict) -> dict:
+def child_env(cfg: dict, args: list | None = None) -> dict:
     """The engine's environment: the CUDA libraries setup installed (pip's nvidia packages, or the toolkit that
     compiled it) first on the library search path."""
     env = dict(os.environ)
@@ -3039,6 +3039,21 @@ def child_env(cfg: dict) -> dict:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
+    # 12.12.2026: WITH --batch 2 the fused quantized decode (DACAN_QFUSE) degenerates on this engine: after
+    # ~500 generated words a lone request falls into a one-token loop (the same input decodes cleanly without
+    # QFUSE; reproduced engine-direct, isolated by A/B over the DACAN_* env).  Two slots keep the slow but
+    # correct arm; one slot keeps QFUSE and its ~30% faster decode.
+    _args = list(args) if args is not None else list(cfg.get("args") or [])
+    _n = int(_args[_args.index("--batch") + 1]) if "--batch" in _args[:-1] and _args[_args.index("--batch") + 1].isdigit() else 0
+    if _n < 2 and "--slots" in _args[:-1]:
+        _sv = _args[_args.index("--slots") + 1]
+        _n = int(_sv) if _sv.isdigit() else 0
+    if _n < 2:
+        _n = cfg.get("parallel") if isinstance(cfg.get("parallel"), int) and not isinstance(cfg.get("parallel"), bool) else _n
+    if _n >= 2:
+        env["DACAN_QFUSE"] = "0"
+        print("[dacan] --batch %d: DACAN_QFUSE=0 (the fused decode loops with batch slots; see 12.12.2026)" % _n,
+              flush=True)
     dirs = [d for d in cfg.get("lib_dirs") or [] if Path(d).is_dir()]
     if dirs:
         var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
@@ -3689,9 +3704,21 @@ class Service:
         args = runconfig.rubber_context_args(cfg, args)
         args = runconfig.single_slot_pipeline_args(cfg, args)
         args = runconfig.solo_batch_args(args)
+        # 12.12.2026: the "gpu" checkboxes - the layer split follows the number of cards actually chosen
+        if len(gpu_list(cfg)) < 2:
+            while "--layer-split" in args[:-1]:
+                i = args.index("--layer-split")
+                del args[i:i + 2]
+            args = [a for a in args if a != "--split-skip-if-fits"]
+        elif "--layer-split" in args[:-1]:
+            args[args.index("--layer-split") + 1] = layer_split_value(cfg)
+        else:
+            args += ["--layer-split", layer_split_value(cfg)]
         if args == old:
             return "unchanged"
-        eng.spawn = (spawn[0], args, *spawn[2:])
+        # 12.12.2026: the rebuild must see the EFFECTIVE batch (the QFUSE rule depends on it):
+        eng_env = child_env(cfg, args)
+        eng.spawn = (spawn[0], args, spawn[2], spawn[3], eng_env, *spawn[5:])
         if not eng.alive():
             return "saved"
 
@@ -4652,6 +4679,16 @@ class Service:
                               f"{n} tokens: ended as \"length\" (reasoning_loop_recovery: \"stop\" in "
                               "dacan-<model>.json; remove it to turn this off)", flush=True)
                     elif repeated:
+                        try:                                  # 12.12.2026: debug dump for the Тирекс degeneration
+                            _dump_path = "/tmp/dacan_degen_%d.json" % int(time.time())
+                            with open(_dump_path, "w", encoding="utf-8") as _dump_f:
+                                json.dump({"ids": list(ids), "sampling": sampling, "max_new": max_new,
+                                           "thinking": thinking, "raw_ids": list(raw_ids), "n": n,
+                                           "answer_loop": bool(answer_loop), "run_tok": run_tok,
+                                           "run_len": run_len}, _dump_f)
+                            print(f"[dacan] degeneration dump: {_dump_path}", flush=True)
+                        except Exception as _dump_e:
+                            print(f"[dacan] degeneration dump failed: {_dump_e}", flush=True)
                         if answer_loop:
                             print(f"[dacan] the answer degenerated (a periodic tail, a U+FFFD run, or a "
                                   f"distinct-word share below {ANSWER_DIVERSITY_MIN} over 1,000 words) at {n} "

@@ -72,10 +72,13 @@ EDITABLE = [
     # N slot sessions; a change starts the engine again (server.py restart_engine), as the threads slider
     ("slots", ("slots", "--batch"),
      "Simultaneous users: slot sessions the engine serves at once (1-4); a change restarts the model"),
+    # 12.12.2026 (Vadim: pick the cards right in the web page): the config's "gpu"; a change restarts the model
+    ("gpu", "gpus",
+     "GPUs the model may use: check the cards (all when none is chosen); a change restarts the model"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 RESTART_KEYS = ("cpu_threads", "max_context", "kv_cache", "slots", "kv_resident",
-                "prefill_chunk")   # server.py starts the engine again when one changes
+                "prefill_chunk", "gpu")   # server.py starts the engine again when one changes
 PARKING_KEYS = {key for key, kind in SPEC.items() if isinstance(kind, tuple) and kind[0] == "parking"}
 PARKING_MIN_FREE_MIB = 20 * 1024
 PARKING_LIMITS = {"conversation_cache_mib": (2**63 - 1) // 2**20, "conversation_cache_slots": 2**31 - 1,
@@ -361,8 +364,49 @@ def parking_launch_args(cfg, args, *, parking=True):
     return args
 
 
+_GPU_INVENTORY = None
+
+
+def gpu_inventory(cfg: dict) -> list:
+    """The cards this machine has, as the page's checkboxes: [{"index", "name", "memory_mib"?}].  Asks the driver
+    once (nvidia-smi); a machine without it falls back to a single card."""
+    global _GPU_INVENTORY
+    if _GPU_INVENTORY is not None:
+        return _GPU_INVENTORY
+    out = []
+    import subprocess
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            for line in r.stdout.strip().splitlines():
+                parts = [x.strip() for x in line.split(",")]
+                if len(parts) >= 2 and parts[0].isdigit():
+                    item = {"index": int(parts[0]), "name": parts[1]}
+                    if len(parts) > 2 and parts[2].isdigit():
+                        item["memory_mib"] = int(parts[2])
+                    out.append(item)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        out = []
+    if not out:
+        out = [{"index": 0, "name": "GPU 0"}]
+    _GPU_INVENTORY = out
+    return out
+
+
+def _gpu_values(v):
+    """The config's "gpu" (a number, "0,2" or [0, 2]) as a sorted list of card numbers, or None."""
+    if v is None or v == "":
+        return None
+    items = v if isinstance(v, (list, tuple)) else str(v).split(",")
+    val = sorted({int(str(x).strip()) for x in items if str(x).strip() != ""})
+    return val or None
+
+
 def value_of(cfg: dict, key: str):
     kind = SPEC[key]
+    if kind == "gpus":
+        return _gpu_values(cfg.get("gpu"))
     if isinstance(kind, tuple) and kind[0] == "sampling":
         s = cfg.get("sampling")
         return s.get(key.split(".", 1)[1]) if isinstance(s, dict) else None
@@ -414,6 +458,8 @@ def view(cfg: dict, path: str | Path, *, parking=True) -> dict:
             extra = {"choices": CTX_CHOICES, "min": CTX_MIN, "max": CTX_MAX, "restart": True}
         elif k == "kv":
             extra = {"choices": kv_choices(cfg), "restart": True}
+        elif k == "gpus":
+            extra = {"choices": gpu_inventory(cfg), "restart": True}
         elif k == "slots":
             limit = slots_limit(cfg)
             extra = {"choices": [n for n in SLOT_CHOICES if n <= limit], "min": SLOT_MIN, "max": limit, "restart": True}
@@ -501,6 +547,20 @@ def check(key: str, v, cfg: dict, *, parking=True):
                            whole=True, lo=SLOT_MIN, hi=slots_limit(cfg)))
     if k == "threads":
         return _number(key, v, whole=True, lo=2, hi=cpu_threads_machine())
+    if k == "gpus":
+        items = v if isinstance(v, (list, tuple)) else str(v).split(",") if isinstance(v, str) else None
+        if not items:
+            raise ValueError(f"{key}: choose at least one card")
+        try:
+            nums = sorted({int(str(x).strip()) for x in items if str(x).strip() != ""})
+        except ValueError:
+            raise ValueError(f"{key}: expected card numbers, not {v!r}")
+        if not nums or nums[0] < 0:
+            raise ValueError(f"{key}: choose at least one card")
+        have = {c["index"] for c in gpu_inventory(cfg)}
+        if not set(nums) <= have:
+            raise ValueError(f"{key}: this machine has cards {sorted(have)}")
+        return nums
     rule = kind[1]                                     # a sampling key: the server's own rules
     if rule == "num>=0":
         return float(_number(key, v))

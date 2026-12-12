@@ -982,6 +982,43 @@ function showCacheLocation(storage) {
   lines.push(storage.slot_save_path ? t("Manual session snapshots: {path}", {path: storage.slot_save_path}) : t("No on-disk session directory is configured."));
   box.textContent = lines.join(" ");
 }
+// ------------------------------------------------------------------ GPUs (the config's "gpu", 12.12.2026)
+// Checkboxes of the cards this machine has; the server lists them with their names. All checked = "gpu" unset.
+let gpuConfig = null;
+function renderGpus(k) {
+  gpuConfig = k || null;
+  const card = $("gpu-card");
+  if (!k) { card.hidden = true; return; }
+  const chosen = k.value == null ? null : new Set((k.value || []).map(String));
+  $("gpu-boxes").innerHTML = (k.choices || []).map((c) => {
+    const on = chosen == null || chosen.has(String(c.index));
+    const mem = c.memory_mib ? ` — ${Math.round(c.memory_mib / 1024)} GiB` : "";
+    return `<label class="st-field gpu-choice"><input type="checkbox" value="${esc(String(c.index))}"${on ? " checked" : ""}>` +
+      ` <span>${esc(String(c.index))}: ${esc(String(c.name || ("GPU " + c.index)))}${mem}</span></label>`;
+  }).join("");
+  card.hidden = false;
+}
+$("gpu-boxes").addEventListener("change", () => { $("gpu-msg").textContent = ""; });
+$("gpu-save").onclick = async () => {
+  if (!gpuConfig) return;
+  const boxes = [...$("gpu-boxes").querySelectorAll("input[type=checkbox]")];
+  const picked = boxes.filter((b) => b.checked).map((b) => Number(b.value)).sort((a, b) => a - b);
+  const msg = $("gpu-msg");
+  if (!picked.length) { msg.textContent = t("Choose at least one card."); return; }
+  const value = picked;   // always an explicit list: null would mean "all" and would drop the layer split
+  try {
+    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set: {gpu: value}})});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    msg.textContent = b.engine === "restarting" ? t("Saved; the model restarts with the chosen cards.") : t("Saved.");
+    ++configRequest;
+    loadConfig();
+  } catch (e) {
+    msg.textContent = "";
+    toast("error", t("Not saved"), String(e.message || e), 6000);
+  }
+};
+
 async function loadConfig() {
   const request = ++configRequest;
   let r;
@@ -1000,7 +1037,8 @@ async function loadConfig() {
   if (request !== configRequest) return;
   const keys = c.keys || [];
   const parking = renderParking(keys, c.parking_min_free_mib);
-  cfgKeys = keys.filter((k) => !parking.has(k.key) && !priceFields.some((field) => field.name === k.key));
+  renderGpus(keys.find((k) => k.key === "gpu"));
+  cfgKeys = keys.filter((k) => k.key !== "gpu" && !parking.has(k.key) && !priceFields.some((field) => field.name === k.key));
   cfgKeys = [...resourceKeys.map(key => cfgKeys.find(k => k.key === key)).filter(Boolean),
              ...cfgKeys.filter(k => !resourceKeys.includes(k.key))];
   showCacheLocation(c.cache_storage);

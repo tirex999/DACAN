@@ -63,6 +63,31 @@ server; the rest of the card was held by another process so that 5.59 / 7.59 / 1
 6 / 8 / 12 / 16 GB cards without a monitor. "Does not start" means the engine stopped with an out-of-memory error at
 the start; the number of experts on the card is what the engine reported after the start.
 
+## Measured
+
+Same model, same day, both rigs — numbers from our machines (CUDA 13, driver 620.70.10); a different card balances
+differently.
+
+**Two cards (2 × 2080 Ti 22 GB, sm75, stand).** One user: decode 127.6-128.8 tok/s, prefill 3,610-3,871 tok/s.
+Two users (`--batch 2`): answers arrive at the same time, but the aggregate is 13-105 tok/s — not faster than a
+queue, and it fluctuates. Context with two slots: 131,072 is the working point (decode 68-86); 262,144 fits at the
+price of speed. 1M × 2 slots through RAM (`--kv-resident 131072`): the engine starts and answers (~100 tok/s in one
+slot) at the cost of 34 GB of pinned RAM and a ~289 s start.
+
+**One card (2080 Ti 22 GB, Debian 13, `--threads 32`).** Decode of 256 tokens, VRAM at 21.5 of 22.5 GB in every row:
+
+| Context | Decode, tok/s | Engine RSS, GB |
+|---|---|---|
+| 128k | 82.6 | 38.7 |
+| 256k | 77.9 | 42.3 |
+| 512k | 83.3 | 45.2 |
+| 1M | 78.8 | 50.9 |
+
+Decode keeps ~6-13 cores busy with spikes over the whole pool; 1M leaves 4 GB of RAM free, so 512k is the working
+point on a busy 235 GB box. The 1M×2 and the one-card rows were taken on a short prompt (23-42 tokens): the loading,
+retention and decode profile, not long-prompt reading speed. The QFUSE fix of 0.51 is what makes `--batch 2` usable
+at all — before it, a single request under two slots fell into a one-token loop after ~500 words.
+
 ## Install
 
 **Windows**
@@ -114,6 +139,14 @@ How the next word is chosen. The defaults are the model's recommended settings, 
 - **Speed.** `temperature` 0 is the fastest: the engine guesses several tokens ahead and checks them in one step, and
   with the most likely word every time more of the guesses are kept. Sampling (temperature above 0) keeps fewer of
   them.
+
+## Language leaks (small LoRA fixes)
+
+The base Qwen4 sometimes leaks another script into the answer — a stray CJK character, Cyrillic glued to Latin. Two
+tiny community adapters to `Qwen/Qwen4-35B-A3B` repair that without touching code or English:
+[Russian-Fix-LoRA](https://huggingface.co/0xHgageface/Qwen4-35B-A3B-Russian-Fix-LoRA) (490 KiB, rank 1) and
+[Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) (17.7 MiB, rank 37,
+60+ languages). They are GGUF LoRAs for external tools; the engine does not read adapters yet.
 
 ## Blackwell mode for NVFP4 experts
 

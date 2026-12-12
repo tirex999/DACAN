@@ -71,6 +71,20 @@ Expérimental, écrit et testé par des membres de la communauté sur leurs prop
 
 La liste complète : [docs/INSTALL.md](docs/INSTALL.md#what-you-need).
 
+## Mesures
+
+Le même modèle, le même jour, les deux machines — chiffres de nos machines (CUDA 13, pilote 620.70.10) ; une autre
+carte répartit autrement. **Deux cartes (2 × 2080 Ti 22 GB) :** un utilisateur 127,6–128,8 tok/s en décodage,
+3 610–3 871 tok/s en préfill ; deux utilisateurs (`--batch 2`) reçoivent leur réponse en même temps, mais au total
+seulement 13–105 tok/s (pas plus rapide qu'une file, instable) ; avec deux créneaux, 131 072 de contexte est le point
+de travail (68–86), 262 144 tient au prix de la vitesse ; 1M × 2 créneaux via la RAM (`--kv-resident 131072`)
+démarre et répond (~100 tok/s sur un créneau) au prix de 34 GB de mémoire épinglée et de ~289 s de démarrage. **Une
+carte (2080 Ti 22 GB, `--threads 32`) :** décodage de 256 tokens, VRAM à 21,5 sur 22,5 GB à chaque ligne — 128k
+82,6 tok/s / 38,7 GB de RSS, 256k 77,9 / 42,3, 512k 83,3 / 45,2, 1M 78,8 tok/s / 50,9 GB. À 1M il reste 4 GB de RAM
+libre, donc 512k est le point de travail sur une machine chargée. Les lignes 1M × 2 et une carte viennent d'un
+prompt court (23–42 tokens) : profil de chargement, de rétention et de décodage, pas la vitesse de lecture d'un long
+prompt. Sans la correction QFUSE de 0.51, `--batch 2` ne serait pas utilisable.
+
 ## Installation
 
 ### Laissez votre IA l'installer

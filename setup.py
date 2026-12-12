@@ -179,7 +179,7 @@ PREBUILT_URL = "https://github.com/tirex999/DACAN/releases/latest/download/"
 # from somewhere the download does not.
 REPO = "tirex999/DACAN"
 PREBUILT_TAG_URL = "https://github.com/tirex999/DACAN/releases/download/v{version}/"
-ENGINE_VERSION = "0.1.42"                       # the DACAN engine version of this release
+ENGINE_VERSION = "0.1.43"                       # the DACAN engine version of this release
 PREBUILT_ASSET = "dacan-windows-x64.zip" if WIN else "dacan-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]

@@ -73,6 +73,20 @@ Experimentell, von Community-Mitgliedern auf ihren eigenen Rechnern geschrieben 
 
 Die vollständige Liste: [docs/INSTALL.md](docs/INSTALL.md#what-you-need).
 
+## Messungen
+
+Dasselbe Modell, derselbe Tag, beide Maschinen — Zahlen von unseren Rechnern (CUDA 13, Treiber 620.70.10); andere
+Karten verteilen die Arbeit anders. **Zwei Karten (2 × 2080 Ti 22 GB):** ein Nutzer 127,6–128,8 tok/s Dekodieren,
+3 610–3 871 tok/s Prefill; zwei Nutzer (`--batch 2`) antworten gleichzeitig, zusammen aber nur 13–105 tok/s (nicht
+schneller als eine Warteschlange, schwankend); 131 072 Kontext ist mit zwei Slots der Arbeitspunkt (68–86), 262 144
+passt mit Geschwindigkeitsverlust; 1M × 2 Slots über RAM (`--kv-resident 131072`) startet und antwortet (~100 tok/s
+in einem Slot) für 34 GB gepinnten Speicher und ~289 s Startzeit. **Eine Karte (2080 Ti 22 GB, `--threads 32`):**
+Dekodieren von 256 Tokens, VRAM in jeder Zeile 21,5 von 22,5 GB — 128k 82,6 tok/s / 38,7 GB RSS, 256k 77,9 / 42,3,
+512k 83,3 / 45,2, 1M 78,8 tok/s / 50,9 GB. Bei 1M bleiben 4 GB RAM frei, also ist 512k auf einem ausgelasteten
+Rechner der Arbeitspunkt. Die Zeilen zu 1M × 2 und zur einzelnen Karte stammen von einem kurzen Prompt (23–42
+Tokens): Lade-, Halte- und Dekodierprofil, nicht Lesegeschwindigkeit langer Prompts. Ohne die QFUSE-Korrektur in
+0.51 wäre `--batch 2` gar nicht nutzbar.
+
 ## Installieren
 
 ### Lass deine KI es einrichten
