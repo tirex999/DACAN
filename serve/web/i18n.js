@@ -481,6 +481,7 @@ const RU = {
 "32-bit": "32 бита",
 "Model": "Модель",
 "Engine": "Движок",
+"Release": "Релиз",
 "built from source": "собран из исходников",
 ", streamed: {n} positions per layer in VRAM, the rest in RAM": ", по частям: {n} {n|позиция|позиции|позиций} на слой в видеопамяти, остальное в ОЗУ",
 ", all in VRAM": ", весь в видеопамяти",

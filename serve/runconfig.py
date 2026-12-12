@@ -289,12 +289,20 @@ def rubber_context_args(cfg, args):
     overrides = cfg.get("max_context_by_slots")
     if not isinstance(overrides, dict):
         return args
-    value = overrides.get(_kv_slot_key(args))
+    slot = _kv_slot_key(args)
+    value = overrides.get(slot)
     if value is None:
         return args
     value = int(value)
     if not 4096 <= value <= 1048576:
         print(f"[dacan] max_context_by_slots: {value} out of range, ignored", flush=True)
+        return args
+    # With KV streaming the VRAM does not grow with the context: the resident ring is
+    # kv_resident_by_slots and the tail lives in pinned RAM, so a longer context costs RAM, not VRAM —
+    # shrinking it here would only cap the context (12.12.2026, the stand never got past 131,072 at two slots).
+    kv_ov = cfg.get("kv_resident_by_slots")
+    kv = kv_ov.get(slot) if isinstance(kv_ov, dict) else None
+    if kv is not None and int(kv) < value:
         return args
     return _set_arg(args, "--max-context", value)
 
@@ -415,6 +423,16 @@ def value_of(cfg: dict, key: str):
         slot = _kv_slot_key(cfg.get("args") or [])
         if slot in overrides:
             return overrides[slot]
+    if key == "max_context" and isinstance(cfg.get("max_context_by_slots"), dict):
+        # the launch override applies only without KV streaming (see rubber_context_args)
+        overrides = cfg["max_context_by_slots"]
+        slot = _kv_slot_key(cfg.get("args") or [])
+        value = overrides.get(slot)
+        if value is not None:
+            kv_ov = cfg.get("kv_resident_by_slots")
+            kv = kv_ov.get(slot) if isinstance(kv_ov, dict) else None
+            if kv is None or int(kv) >= int(value):
+                return int(value)
     if isinstance(kind, tuple) and kind[0] in ("parking", "residency"):
         v = _last_arg(cfg.get("args") or [], kind[1])
         return int(v) if v is not None and str(v).isdecimal() else v

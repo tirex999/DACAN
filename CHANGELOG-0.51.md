@@ -32,8 +32,24 @@ Each item below: what was wrong, what was done and by which measurement it was c
   and card width limits at ≤640 px. Checked with headless Edge screenshots at 1920×1080, 1366×768, 1024×768
   and 390×844.
 
+- **The 131k context cap with two slots (found by Vadim: "I don't see the context above 131k in the web
+  UI").** The stand config shrank the context at two slots with `max_context_by_slots["2"] = 131072`, while
+  `kv_resident_by_slots["2"] = 1004000` was larger than that context — so streaming never turned on, the
+  whole KV sat in VRAM and the page could not go above 131k. **Done:** `rubber_context_args()` no longer
+  shrinks the context when that slot count has its KV in pinned RAM (`kv_resident_by_slots` below the
+  context): then only RAM grows with the context, while the VRAM resident ring keeps its fixed length;
+  `value_of()` shows the honest per-slot value in the page. Found on the way: the batched serve with
+  streaming requires `--prefill CHUNK` (with the 131k context in VRAM no chunk was needed) — the stand
+  config got `--prefill 8192`. Checked with a unit test of three branches (streaming — not shrunk, 1M
+  shown; no streaming — shrunk to 131,072; no KV override — old behavior) and a live start (see
+  "Measurements").
+
 ## Added
 
+- **The release version in About.** The engine reports its own number (`INFO engine=`) and the build manifest
+  stays the fallback — so the service release number was visible nowhere. The About page got a "Release"
+  row with the `SERVICE_VERSION` constant (also in `/health`); the engine still shows its own number on a
+  separate row.
 - **GPU selection in the web UI.** A "GPUs" card in Settings with checkboxes for the detected cards (name and
   size from `nvidia-smi`) and a save button (config key `gpu`, a change restarts the model). The layer split
   is reconciled with the number of selected cards: one card drops `--layer-split` and
@@ -68,6 +84,10 @@ of RAM stay free — the working point of a node with 180 GB taken by a neighbor
 - 1M × 2 slots through RAM (`--kv-resident 131072`): the engine starts and answers (measured: ~100 tok/s in
   one slot), the price is 34 GB of pinned RAM and a ~289 s start; on the stand with 99 GB of RAM ~26 GB stay
   free after the start.
+- Context above 131k at two slots after the fix (evening of 12.12, the service already at 0.51): `/health`
+  returns `max_context: 1048576`, the engine args carry `--batch 2 --kv-resident 131072 --max-context
+  1048576 --prefill 8192`; two simultaneous 402-token requests — both slots decode in parallel
+  (`parallel=2` in `/metrics`), the first token in 0.01 s, 33.8 and 49.1 tok/s, no loop.
 
 ### Caveats
 

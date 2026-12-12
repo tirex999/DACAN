@@ -320,6 +320,8 @@ def engine_frozen(base: tuple[float, int], now: tuple[float, int]) -> bool:
 VISION_READY_S = _timeout_env("DACAN_VISION_READY_S", 300.0)
 VISION_ENCODE_S = _timeout_env("DACAN_VISION_ENCODE_S", 300.0)
 ENGINE_READY_S = _timeout_env("DACAN_ENGINE_READY_S", 900.0)
+# This service release (the engine reports its own version and wins in "version"); shown next to it in About.
+SERVICE_VERSION = "0.51"
 
 
 # ------------------------------------------------------------------------------------------------ engines
@@ -3952,7 +3954,7 @@ class Service:
         live["pending_first_token_count"] = live.get("reading_count", 0)
         live["reading_count"] = live["reader_count"]
         engine_info = {"model": self.model, "max_context": self.reported_ctx(), "images": self.vision is not None,
-                  **dict(getattr(engine, "info", {}) or {})}
+                  **dict(getattr(engine, "info", {}) or {}), "release": SERVICE_VERSION}
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
         parked = self.conv_log.poll(getattr(engine, "log_path", None), getattr(engine, "log_start", None))
         return {"engine": engine_info, "live": live, "requests": hist[::-1][:None if all_requests else 12],
@@ -5613,7 +5615,7 @@ def make_handler(svc: Service):
             elif path in ("/health", "/api/health"):
                 self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                                  "images": svc.vision is not None, "api_key": bool(svc.api_key),
-                                 "loaded": svc.loaded(), "service": "dacan"})
+                                 "loaded": svc.loaded(), "service": "dacan", "release": SERVICE_VERSION})
             elif path == "/status":
                 if not self._authorized():                  # #212: it shows the end of the last answer
                     return

@@ -845,6 +845,7 @@ function renderAbout(eng, hw, st) {
   facts($("facts-engine"), [
     [t("Model"), eng.model],
     [t("Engine"), eng.version ? `v${eng.version}` : t("built from source")],
+    [t("Release"), eng.release ? `v${eng.release}` : null],
     [t("Context"), eng.max_context ? t("{n} tokens", {n: eng.max_context}) : null],
     [t("KV cache"), kv ? `${kv}${eng.kv_resident ? t(", streamed: {n} positions per layer in VRAM, the rest in RAM", {n: eng.kv_resident}) : t(", all in VRAM")}` : null],
     [t("Experts in VRAM"), eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} ${t("GB")})` : null],
