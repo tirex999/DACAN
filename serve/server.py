@@ -3044,10 +3044,12 @@ def child_env(cfg: dict, args: list | None = None) -> dict:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
-    # 12.12.2026: WITH --batch 2 the fused quantized decode (DACAN_QFUSE) degenerates on this engine: after
-    # ~500 generated words a lone request falls into a one-token loop (the same input decodes cleanly without
-    # QFUSE; reproduced engine-direct, isolated by A/B over the DACAN_* env).  Two slots keep the slow but
-    # correct arm; one slot keeps QFUSE and its ~30% faster decode.
+    # 12.12.2026: the fused quantized decode (DACAN_QFUSE) degenerates on this engine: after ~500 generated
+    # words a request falls into a repeat loop (the same input decodes cleanly without QFUSE; reproduced
+    # engine-direct, isolated by A/B over the DACAN_* env).  It first showed with --batch 2; on 13.12 one slot
+    # with tools + thinking repeated a chunk too, and with QFUSE off one slot measured no slower (115-119 vs
+    # 97-115 tok/s), so the safe arm is the default at every slot count; a config that sets DACAN_QFUSE itself
+    # (fast mode) still wins.
     _args = list(args) if args is not None else list(cfg.get("args") or [])
     _n = int(_args[_args.index("--batch") + 1]) if "--batch" in _args[:-1] and _args[_args.index("--batch") + 1].isdigit() else 0
     if _n < 2 and "--slots" in _args[:-1]:
@@ -3055,9 +3057,9 @@ def child_env(cfg: dict, args: list | None = None) -> dict:
         _n = int(_sv) if _sv.isdigit() else 0
     if _n < 2:
         _n = cfg.get("parallel") if isinstance(cfg.get("parallel"), int) and not isinstance(cfg.get("parallel"), bool) else _n
-    if _n >= 2:
+    if "DACAN_QFUSE" not in (cfg.get("env") or {}):
         env["DACAN_QFUSE"] = "0"
-        print("[dacan] --batch %d: DACAN_QFUSE=0 (the fused decode loops with batch slots; see 12.12.2026)" % _n,
+        print("[dacan] --batch %d: DACAN_QFUSE=0 by default (the fused decode loops; see 12.12.2026)" % _n,
               flush=True)
     dirs = [d for d in cfg.get("lib_dirs") or [] if Path(d).is_dir()]
     if dirs:
