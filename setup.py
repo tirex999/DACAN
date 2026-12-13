@@ -4309,10 +4309,10 @@ def upgrade_config(cfg_path: Path, cfg: dict) -> dict:
 # ------------------------------------------------------------------------------------------------ DACAN's own pack
 # DACAN: Swift 1.5 as NVFP4 + Q8 (DACAN) - the routed experts in NVFP4 (68 GB, read into RAM once), the dense part and
 # the n-gram table in 8 bits (the table is read from the SSD, the engine's default --ple-io direct) - from
-# tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN, already packed for the engine: nothing is converted here.
+# tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN, already packed for the engine: nothing is converted here.
 # START-HERE.bat --dacan-nvfp4 (Linux: ./setup.sh --dacan-nvfp4) installs it beside the other models; a later
 # START-HERE.bat offers it like any installed model, and UPDATE.bat keeps it (its config is upgraded, not rebuilt).
-DACAN_HF_REPO = "tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN"
+DACAN_HF_REPO = "tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN"
 HF_REVISIONS[DACAN_HF_REPO] = "9206479e87bc7118a741fe4dfb4d2bef4cf25aa5"    # 2026-10-04
 DACAN_DENSE = "Swift-1.5-Qwen3.8-Flash-Next-dense-Q8_0.gguf"
 DACAN_EXPERTS = "Swift-1.5-Qwen3.8-Flash-Next-NVFP4-experts.bin"           # pack-nvfp4/native_experts.txt names it
