@@ -1610,6 +1610,19 @@ class SharedPrefix(unittest.TestCase):
         self.assertEqual(ids, self.svc.prepare(self.MSGS, None, {}, 16)[0])
 
 
+class FusedDecodeDefault(unittest.TestCase):
+    """13.12.2026: the fused decode repeats answer chunks; without the config key the safe arm (DACAN_QFUSE=0) is
+    set at every slot count, and the config's own value still wins for the fast mode."""
+
+    def test_off_without_a_config_key(self):
+        from serve.server import child_env
+        self.assertEqual(child_env({"args": ["--batch", "0"]})["DACAN_QFUSE"], "0")
+
+    def test_the_config_wins(self):
+        from serve.server import child_env
+        self.assertEqual(child_env({"args": ["--batch", "0"], "env": {"DACAN_QFUSE": "1"}})["DACAN_QFUSE"], "1")
+
+
 class GpuChoice(unittest.TestCase):
     """Issue #51: the config's \"gpu\" reaches the engine as CUDA_VISIBLE_DEVICES, numbered like nvidia-smi."""
 
