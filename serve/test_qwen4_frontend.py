@@ -31,7 +31,7 @@ class SoupToolCall(unittest.TestCase):
 
     SOUP = ("<tool_call>​read_file><tool_call><path><tool_call>/etc/hostname><tool_call>"
             "</path><tool_call></read_file>")
-    TOOLS = [{"name": "read_file", "parameters": {"properties": {"path": {"type": "string"}}}}]
+    TOOLS = [{"name": "read_file", "parameters": {"properties": {"path": {"type": "string"}}}}, {"name": "todo", "parameters": {"properties": {"merge": {"type": "boolean"}, "todos": {"type": "array"}}}}]
 
     def events(self, text, reason=None):
         p = OutputParser(thinking=False, tools=self.TOOLS, stream_tools=True, recover=True)
@@ -49,6 +49,34 @@ class SoupToolCall(unittest.TestCase):
         calls = [e for e in evs if e.kind == "tool_call"]
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].call.arguments, {"path": "/etc/hostname"})
+
+    def test_xml_function_parameter_form(self):
+        """19:50 Тирекс: `<function name="todo">` с `<parameter=merge>` — без кавычек у ключа."""
+        body = """<tool_call>
+<function name="todo">
+<parameter=merge>
+true
+</parameter>
+<parameter=todos>
+[{"id": "m7"}]
+</parameter>
+</function>
+</tool_call>"""
+        evs = self.events(body)
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.name, "todo")
+        self.assertEqual(calls[0].call.arguments["merge"], True)
+        self.assertEqual(calls[0].call.arguments["todos"], [{"id": "m7"}])
+
+    def test_xml_invoke_named_parameter_form(self):
+        """19:51 Тирекс: `<invoke name="todo"><parameter name="todos">` с рваными закрывашками."""
+        body = """<function_calls><invoke name="todo"><parameter name="todos">[{"id": "m8"}]
+</parameter></invoke></invoke></function_calls>"""
+        evs = self.events(body)
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.arguments, {"todos": [{"id": "m8"}]})
 
     def test_recover_off_keeps_it_text(self):
         p = OutputParser(thinking=False, tools=self.TOOLS, stream_tools=True, recover=False)

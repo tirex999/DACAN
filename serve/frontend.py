@@ -824,6 +824,20 @@ def soup_tool_call(body: str, schemas: dict) -> ToolCall | None:
         except ValueError:
             return None
         return ToolCall(name=mp.group(1), arguments=args if isinstance(args, dict) else {})
+    # 13.12.2026 вечер: XML-формы — `<function name="X"><parameter=k>v</parameter>` и
+    # `<invoke name="X"><parameter name="k">v</parameter>` (так писали Тирекс и Зуся в 19:50)
+    mx = re.match(r"<(?:function|invoke)\s+name\s*=\s*\"([A-Za-z_][A-Za-z0-9_]*)\"\s*>", first)
+    if mx and mx.group(1) in schemas:
+        raw = "\n".join(lines)
+        args = {}
+        for pm in re.finditer(r"<parameter\s*(?:name\s*)?=\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*>(.*?)</parameter>", raw, re.S):
+            value = pm.group(2).strip()
+            try:
+                args[pm.group(1)] = json.loads(value)
+            except ValueError:
+                args[pm.group(1)] = value
+        if args:
+            return ToolCall(name=mx.group(1), arguments=args)
     # the forms the clients really saw on 13.12: `NAME={"json"}</NAME>` (a vision loop) and
     # `NAME<command>…</command></NAME>`; plus the bare `NAME>` and a name alone on its line
     mj = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)", first)
@@ -923,6 +937,11 @@ class OutputParser:
         (a declared tool's name written as `<parameter=NAME>`), "json" (`{`), "wait" (not decided yet) or "text"."""
         if after.startswith(FUNC_START):
             return "call"
+        # 13.12.2026 вечер: XML-формы модели — `<function name="X">` и `<invoke name="X">`
+        if after.startswith("<"):
+            mx = re.match(r"<(?:function|invoke)\s+name\s*=\s*\"?([A-Za-z_][A-Za-z0-9_]*)", after)
+            if mx:
+                return "call" if mx.group(1) in self.schemas else "text"
         # 13.12.2026: a declared tool's name straight after `<tool_call>` (the Swift quant's soup, often with a
         # zero-width space inside the name and a `>` after it, no `<function=`) opens a call
         soup = after[1:] if after.startswith("​") else after
@@ -1172,6 +1191,8 @@ class OutputParser:
         return best
 
     def feed(self, delta: str) -> list[Event]:
+        # 13.12.2026 вечер: `<function_calls>` — синоним обёртки <tool_call> у модели
+        delta = delta.replace("<function_calls>", CALL_START).replace("</function_calls>", CALL_END)
         self.buf += delta
         out: list[Event] = []
         while True:
@@ -1561,6 +1582,8 @@ class MiniMaxOutputParser:
         return [Event("content", text)] if text else []
 
     def feed(self, delta: str) -> list[Event]:
+        # 13.12.2026 вечер: `<function_calls>` — синоним обёртки <tool_call> у модели
+        delta = delta.replace("<function_calls>", CALL_START).replace("</function_calls>", CALL_END)
         self.buf += delta
         out: list[Event] = []
         while True:
