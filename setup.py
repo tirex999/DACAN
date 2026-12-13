@@ -29,7 +29,7 @@ answers, no questions), --setup (install another model / change settings instead
 (EXPERIMENTAL, off by default),
 --models-dir DIR, --gguf-dir DIR (use GGUF files you already have), --build (compile instead of the ready-made
 engine), --check (only check this PC), --resident-budget-gib N (UD-Q4_K_XL's or UD-IQ4_XS's experts in RAM),
---kv-streaming on|off|auto.
+--kv-ram-gib N (the RAM the streamed KV cache may take, default 32), --kv-streaming on|off|auto.
 
 Setup recommends, it never forces: the recommended answers are the defaults (--yes, or Enter), and a bigger choice
 than it recommends - a longer context, more GPUs, a bigger RAM budget, a size it thinks will not fit - is kept, with
@@ -5111,6 +5111,10 @@ def main() -> int:
                     help="several GPUs: run N independent engines, each on its own equal group of the chosen cards (2 "
                          "replicas on 4 cards = two 2-card engines), requests spread over them (opt-in; more total "
                          "throughput for a model that fits fewer cards; each replica holds its own copy of the model)")
+    ap.add_argument("--kv-ram-gib", type=float, metavar="N", default=32.0,
+                    help="from a 64K context: how much RAM (GiB) the streamed KV cache may take; the context is "
+                         "shortened to keep the cache inside this cap (the pinned K/V cannot be moved to the SSD; "
+                         "raise the number for a longer context, 0 = no cap, the old behavior)")
     ap.add_argument("--kv-streaming", choices=["auto", "on", "off"], default="auto",
                     help="from a 64K context: keep the KV cache in RAM and only the attention's window in VRAM (more "
                          "experts fit on the GPU); auto: when the RAM has room for it")
@@ -5835,7 +5839,13 @@ def main() -> int:
     # when it fits.
     kv_ram_gb = kv_streaming_ram_gb(ctx, kv)      # the branches below are kv_streaming_wanted, with its messages
     # --kv-streaming on|off overrides the RAM test (the owner's rule); WSL stays off - it cannot stream.
-    stream_fits = ram >= MODELS[model]["ram_gb"] + kv_ram_gb + 1
+    # --kv-ram-gib N caps what the streamed KV cache may take of the RAM: over the cap the context is shortened
+    # instead (the pinned K/V never pages out, so the extra context cannot spill to the SSD).
+    kv_cap_gb = max(0.0, float(a.kv_ram_gib or 0.0))
+    kv_tok = 13 * KV_CELL_BYTES.get(kv, 1056)
+    cap_ctx = int(kv_cap_gb * 1e9 / kv_tok) if kv_cap_gb else ctx
+    ram_fits = ram >= MODELS[model]["ram_gb"] + kv_ram_gb + 1
+    stream_fits = ram_fits and (kv_cap_gb <= 0 or kv_ram_gb <= kv_cap_gb + 1e-9)
     if is_wsl() and ctx >= 65536:
         ok("WSL: KV streaming off (the driver pins only about 1 GB of RAM); the KV cache stays in VRAM")
         if a.kv_streaming == "on":
@@ -5844,6 +5854,14 @@ def main() -> int:
     elif ctx >= 65536 and a.kv_streaming == "off":
         ok("KV streaming off, as you chose (--kv-streaming off): the KV cache stays in VRAM")
     elif ctx >= 65536 and (stream_fits or a.kv_streaming == "on"):
+        if kv_cap_gb and kv_ram_gb > kv_cap_gb + 1e-9 and 65536 <= cap_ctx < ctx:
+            # the KV cache is pinned: over the cap it cannot go to the SSD, so the context comes down instead
+            ctx = cap_ctx - cap_ctx % 1024
+            kv_ram_gb = kv_streaming_ram_gb(ctx, kv)
+            if "--max-context" in args:
+                args[args.index("--max-context") + 1] = str(ctx)
+            ok(f"context shortened to {ctx} tokens: its KV cache ({kv_ram_gb:.1f} GB) fits the --kv-ram-gib "
+               f"{kv_cap_gb:g} GB cap (the pinned K/V does not go to the SSD; raise --kv-ram-gib for a longer context)")
         args += ["--kv-resident", "32768"]
         ok(f"KV streaming on: the context's KV cache lives in RAM ({kv_ram_gb:.1f} GB), more experts fit in VRAM")
         if not stream_fits:
@@ -5859,9 +5877,14 @@ def main() -> int:
             warn(f"the KV cache's {kv_ram_gb:.1f} GB of RAM come on top of your {budget:g} GiB RAM budget (setup "
                  f"would take them out of it: {resident_budget_gib(model, ram, kv_ram_gb)} GiB); kept as you chose")
     elif ctx >= 65536:   # #620: say why, so a regenerated config that lost --kv-resident is not a surprise
-        ok(f"KV streaming off: it needs ~{kv_ram_gb:.1f} GB of RAM beside the ~{MODELS[model]['ram_gb']} GB {model} "
-           f"uses, and this PC has {ram:.0f}; the KV cache stays in VRAM (fewer cached experts). --kv-streaming on "
-           "turns it on anyway")
+        if kv_cap_gb and kv_ram_gb > kv_cap_gb + 1e-9:
+            ok(f"KV streaming off: the context's KV cache takes ~{kv_ram_gb:.1f} GB of RAM, over the --kv-ram-gib "
+               f"{kv_cap_gb:g} GB cap (the pinned K/V cannot be kept on the SSD); the KV cache stays in VRAM (fewer "
+               "cached experts). Raise --kv-ram-gib or lower the context")
+        else:
+            ok(f"KV streaming off: it needs ~{kv_ram_gb:.1f} GB of RAM beside the ~{MODELS[model]['ram_gb']} GB {model} "
+               f"uses, and this PC has {ram:.0f}; the KV cache stays in VRAM (fewer cached experts). --kv-streaming on "
+               "turns it on anyway")
     elif a.kv_streaming == "on":
         warn("--kv-streaming on: a context under 64K is not streamed (the attention's window holds all of it): off")
     if budget is not None and not q4_split:   # UD-Q4_K_XL: the experts read from the GGUF in place, the most-used N

@@ -100,6 +100,11 @@ cache.
 - The 2-bit quants (Q2_0, IQ2_XS) and IQ3_S have not been measured yet.
 - RAM is a separate matter: the experts that are not on the card are in RAM; the installer checks it.
 
+**The KV cache in RAM (from a 64K context).** A long context can keep its KV cache in RAM instead of VRAM — only
+the attention window stays on the card. Setup does that from 64K up when the RAM allows; it costs about 13.7 KB per
+context token. `--kv-ram-gib N` caps how much RAM the cache may take (default **32 GiB**, `0` = no cap): over the
+cap setup shortens the context so the cache stays inside it — the pinned K/V cannot be paged out to the SSD.
+
 How it was measured (11.10.2026): one RTX 2080 Ti 22 GB on Linux, the engine of that week's release (engine 0.1.42 —
 an engine number, see [Versions](#versions-two-numbers-and-what-each-means); today's releases ship a newer engine) with
 its server; the rest of the card was held by another process so that 5.59 / 7.59 / 11.34 / 15.09 GiB stayed free, as
