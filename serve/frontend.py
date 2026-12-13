@@ -791,6 +791,50 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
     return ToolCall(name=name, arguments=args)
 
 
+_SOUP_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*>")
+_SOUP_OPEN = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>")
+_SOUP_CLOSE = re.compile(r"</([A-Za-z_][A-Za-z0-9_]*)>")
+
+
+def soup_tool_call(body: str, schemas: dict) -> ToolCall | None:
+    """13.12.2026: the Swift quant writes its own tool soup instead of the template's form —
+    `<tool_call>read_file><tool_call><path><tool_call>/etc/hostname><tool_call></path><tool_call></read_file>`
+    (a `<tool_call>` before every line, no `<function=`, a stray `>` after every line, a zero-width space inside
+    the name).  Convert it when it opens with a declared tool's name; None for anything else.  Values are the
+    lines between a `<name>` opener and its closer; a JSON-looking value is passed through as a string for
+    `parse_tool_call`'s schema rules."""
+    text = body.replace("​", "").replace("﻿", "").replace("\r", "")
+    text = re.sub(r"<tool_call>\s*", "\n", text)
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    if not lines:
+        return None
+    m = _SOUP_NAME.fullmatch(lines[0].replace(" ", ""))
+    if not m or m.group(1) not in schemas:
+        return None
+    name = m.group(1)
+    args: dict = {}
+    opener = None
+    value: list[str] = []
+    for ln in lines[1:]:
+        mm = _SOUP_OPEN.fullmatch(ln)
+        if mm and mm.group(1) != name:
+            if opener is not None:
+                args[opener] = "\n".join(value).strip()
+            opener, value = mm.group(1), []
+            continue
+        mc = _SOUP_CLOSE.fullmatch(ln)
+        if mc:
+            if opener is not None and mc.group(1) == opener:
+                args[opener] = "\n".join(value).strip()
+                opener, value = None, []
+            continue
+        if opener is not None:
+            value.append(ln[:-1] if ln.endswith(">") else ln)
+    if opener is not None:
+        args[opener] = "\n".join(value).strip()
+    return ToolCall(name=name, arguments=args)
+
+
 RCALL_MAX = 32768        # the most of a `<tool_call>` inside the reasoning that is held while waiting for its end (#804)
 
 
@@ -837,6 +881,15 @@ class OutputParser:
         (a declared tool's name written as `<parameter=NAME>`), "json" (`{`), "wait" (not decided yet) or "text"."""
         if after.startswith(FUNC_START):
             return "call"
+        # 13.12.2026: a declared tool's name straight after `<tool_call>` (the Swift quant's soup, often with a
+        # zero-width space inside the name and a `>` after it, no `<function=`) opens a call
+        soup = after[1:] if after.startswith("​") else after
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(\s*>)?", soup)
+        if m and m.group(1):
+            if m.group(2) and m.group(1) in self.schemas:
+                return "call"
+            if not m.group(2) and any(t.startswith(m.group(1)) for t in self.schemas):
+                return "wait"
         if after.startswith(PARAM_START):
             gt = after.find(">")
             if gt < 0:
@@ -1214,7 +1267,7 @@ class OutputParser:
                 # that ends the request.  Until its follower has arrived it is held, like a partial tag.
                 after = self.buf[i + len(CALL_START):].lstrip()
                 kind = self._follower(after) if self.recover else None
-                if kind in ("param", "json"):
+                if kind in ("param", "json", "call"):
                     if i and self.buf[:i].strip():
                         out.append(Event("content", self._track(self.buf[:i].rstrip("\n"))))
                     rest = self.buf[i + len(CALL_START):]
@@ -1222,7 +1275,7 @@ class OutputParser:
                         at = len(rest) - len(after)
                         rest = rest[:at] + FUNC_START + after[len(PARAM_START):]
                     self.buf = rest
-                    self.state = "call" if kind == "param" else "json"
+                    self.state = "call" if kind in ("param", "call") else "json"
                     continue
                 if kind == "wait":
                     after = ""
@@ -1320,6 +1373,17 @@ class OutputParser:
             return out
         if self.state == "reasoning" and self.buf == THINK_END:   # the output ends on a held `</think>`: its end
             self.buf, self.state = "", "content"
+        if self.buf and self.recover and self.state == "call" and reason in (None, "stop"):
+            # 13.12.2026: the model's soup call often ends without its `</tool_call>`: a whole-looking one is a call
+            call = soup_tool_call(self.buf, self.schemas)
+            if call is not None:
+                if self.scall is not None:
+                    call.id = self.scall.id
+                out.append(Event("tool_call", call=call))
+                self.buf = ""
+                self._reset_scan()
+                self.state, self.lead = "content", True
+                return out
         if self.buf:
             # an unfinished call inside the reasoning (#804) is reasoning text, never a call
             kind = {"reasoning": "reasoning", "rcall": "reasoning", "content": "content"}.get(self.state, "content")
@@ -1336,11 +1400,13 @@ class OutputParser:
         try:
             call = parse_tool_call(body, self.schemas.get(name))
         except ValueError:
-            if not self.recover:
-                raise
-            self._reset_scan()
-            self.state = "content"
-            return [Event("content", self._track(body if bare else CALL_START + body + CALL_END))]
+            call = soup_tool_call(body, self.schemas) if self.recover else None      # 13.12.2026: the model's own soup
+            if call is None:
+                if not self.recover:
+                    raise
+                self._reset_scan()
+                self.state = "content"
+                return [Event("content", self._track(body if bare else CALL_START + body + CALL_END))]
         if self.scall is not None:
             call.id = self.scall.id
         self._reset_scan()

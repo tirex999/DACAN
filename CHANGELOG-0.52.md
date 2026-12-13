@@ -30,9 +30,14 @@ separately — worse (2/5 loops, "…." tic), removed.
 
 ## Also
 
-- The three degeneration dumps (`/tmp/dacan_degen_*.json`) share a trait: tools + thinking. A request with a
-  single tool still returns textual `<tool_call> read_file>…` markup and `tool_calls: null` — a separate
-  parser matter, not touched here.
+- **Recovery for the model's own call format.** The model writes calls as its own soup —
+  `<tool_call>​read_file><tool_call><path><tool_call>/etc/hostname><tool_call></path><tool_call></read_file>`
+  (a tag before every line, no `<function=`, a zero-width space in the name) — and such a call went out as
+  text with `tool_calls: null`. Under `tool_call_recovery` the `OutputParser` now recognises the form: a
+  declared tool's name right after `<tool_call>` opens it, either `</tool_call>` or the reply's end closes it,
+  and the body lines become the arguments. 3 new unit tests, the whole file 6/6 green; a live request returned
+  a real `tool_calls` with `read_file` and its argument. The no-thinking variant with an even shorter home-made
+  form (`</think>command`bash`output…`) is still text.
 
 ## Caveats
 
