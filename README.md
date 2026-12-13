@@ -1,18 +1,55 @@
 # DACAN (Дацан)
 
-**Qwen4-35B-A3B, 2 × 22 GiB RTX 2080 Ti:** On the same uncached 8,192 input tokens, native 0.49 decoded 128 tokens at **73.7 without drafting and 92.8 tok/s with one MTP guess**. All 128 output IDs matched. With 7 guesses per window, decode fell to **42.8 tok/s**; a wider window is not automatically faster. These runs were on a boot where physical GPU 0 negotiated PCIe 3.0 ×2, not ×16. [Build, timings and trade-offs](docs/QWEN4-35B.md).
+**Qwen4-35B-A3B (our DACAN quant), 2 × 22 GiB RTX 2080 Ti:** greedy decode through the server — **129.7–134.4 tok/s** on a 4,096-token prompt, 128 tokens; with 48–70K-token prompts in the same minutes, **106–135 tok/s**. 46 of 63 MTP drafts accepted. Measured 13.12.2026, release 0.52.3, MTP draft head `mtp-q8-small`, `--spec 2`. [The build, the timings and their price](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 
-**DACAN** is an inference engine for **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125B
-parameters, mixture of experts) and fine-tunes of the same shape such as
-[Swift 1.5](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next), on ordinary hardware: one or two consumer
+**DACAN** is an inference engine for **[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)** (35B mixture of
+experts, 3B active) — and for **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125B) and
+fine-tunes of that shape such as
+[Swift 1.5](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next) — on ordinary hardware: one or two consumer
 NVIDIA cards and the PC's RAM. It comes with an installer, a server with OpenAI- and Anthropic-compatible APIs, and a
 web chat.
 
 **The engine is published ready-made** (`dacan` / `dacan.exe` in the [releases](https://github.com/tirex999/DACAN/releases),
 for Windows x64 and Linux x64). Its source is not published; the installer and the server are open (MIT,
 [LICENSE](LICENSE)).
+
+## Versions: two numbers, and what each means
+
+- **The release** — the installer, the server, the docs: `0.52.x` (git tags, [releases](https://github.com/tirex999/DACAN/releases))
+  and the server's own `SERVICE_VERSION`. Changes when the installer, the server or the docs change.
+- **The engine** — the `dacan` binary: `0.1.43` in [`setup.py`](setup.py), `ENGINE_VERSION`. Changes only when the
+  engine itself changes; the installer picks the binary from the release, the version is reported by `dacan --version`.
+
+A release may ship the same engine as the previous one — that is normal. If you are not sure what you have:
+`dacan --version` tells the engine, the release is the tag you downloaded.
+
+## Our quant: Qwen4-35B-A3B-DACAN
+
+The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
+**[Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)**
+(revision `849378c8db0d4537b7c6731738147378729d8920`).
+
+- **How it is made:** from the BF16 weights, not from a ready-made GGUF; the graphics cards take no part in making
+  the weights. Routed experts are NVFP4 with one FP32 scale per matrix (40 layers × 256 experts); the PLE table and
+  the dense projections are Q8_0; sensitive tensors stay BF16/F16/F32 by the [type map](./quant-types.json).
+- **Where to get it:** **[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**, two
+  GGUF shards, `Qwen4-35B-A3B-NVFP4-Q8_0-00001-of-00002.gguf` and `...-00002-of-00002.gguf`
+  (25,154,743,264 and 18,119,532,064 bytes); check with `sha256sum -c SHA256SUMS`. The MTP draft head for the
+  speculative decode is in `mtp-q8-small/` there, its vocabulary is `mtp-draft-vocab.bin`; `mtp-q2/` is the same head
+  in the smaller original Q2_0 format.
+- **Running it:** an engine with the `qwen4exp` architecture, the `qwen4` tokenizer (BPE with ignore_merges), NVFP4
+  experts and their scales — DACAN does: `dacan --native <shard 1> --ple-gguf <shard 1> ... --serve`, the second
+  shard next to the first. The draft head: `--mtp mtp-q8-small/ --mtp-draft-vocab mtp-draft-vocab.bin
+  --spec-min-p 0.7 --mtp-max-t 2 --spec 2`.
+- **Card size:** measured and tuned on **22 GB** cards; on a 12 GB card the always-used part fits (6.78 GiB by the
+  Swift table below — the 35B file needs no more), the experts are read from RAM, so RAM is the limit, and no
+  measurement on a 12 GB card for this model exists yet.
+- **The draft head and speed:** the q8 head and the q2 head measured the same (111–124 vs 118–124 tok/s, draft
+  acceptance 81–100 % vs 71–77 %, 4K/128 greedy); the draft quant does not change the speed. Deeper speculation
+  (`--spec 4`) and a lower gate (`--spec-min-p 0.5`) measured no faster. With the current default (`--spec 2`) every
+  answer is verified by the model; a wrong draft costs nothing but a step.
 
 ## What you need
 
@@ -30,10 +67,15 @@ for Windows x64 and Linux x64). Its source is not published; the installer and t
 
 ## How much VRAM
 
-What a card needs depends on the model's quant. The numbers below are for **one card** with the draft layer
-on (the installer's default Cyrillic subset), context 32K and an 8-bit KV cache. DACAN first places the model's always-used part
-on the card; whatever VRAM is left becomes the **expert cache** (the experts kept on the card; the rest are read from
-the PC's RAM).
+What a card needs depends on the model's quant. DACAN first places the model's always-used part on the card;
+whatever VRAM is left becomes the **expert cache** (the experts kept on the card; the rest are read from the PC's
+RAM).
+
+**Honest scope of the numbers:** the table below was measured (11.10.2026) on **Swift 1.5** alone — a 125B model.
+For **Qwen4-35B-A3B** (35B, 3B active; our quant is 43 GB against Swift's 60-100 GB) we have **no card-size table
+yet**: every run so far was on two 22 GB cards (`--layer-split 22`), so a 12 GB card "must fit by the weights" is an
+estimate, not a measurement. The numbers are for **one card** with the draft layer on, context 32K and an 8-bit KV
+cache.
 
 | Free VRAM on the card | Swift 1.5 **IQ3_XXS** (GSQ-RCO, 3 bit) | Swift 1.5 **NVFP4 + Q8** (DACAN) |
 |---|---|---|
@@ -58,9 +100,10 @@ the PC's RAM).
 - The 2-bit quants (Q2_0, IQ2_XS) and IQ3_S have not been measured yet.
 - RAM is a separate matter: the experts that are not on the card are in RAM; the installer checks it.
 
-How it was measured (11.10.2026): one RTX 2080 Ti 22 GB on Linux, the DACAN 0.1.42 engine from the release with its
-server; the rest of the card was held by another process so that 5.59 / 7.59 / 11.34 / 15.09 GiB stayed free, as on
-6 / 8 / 12 / 16 GB cards without a monitor. "Does not start" means the engine stopped with an out-of-memory error at
+How it was measured (11.10.2026): one RTX 2080 Ti 22 GB on Linux, the engine of that week's release (engine 0.1.42 —
+an engine number, see [Versions](#versions-two-numbers-and-what-each-means); today's releases ship a newer engine) with
+its server; the rest of the card was held by another process so that 5.59 / 7.59 / 11.34 / 15.09 GiB stayed free, as
+on 6 / 8 / 12 / 16 GB cards without a monitor. "Does not start" means the engine stopped with an out-of-memory error at
 the start; the number of experts on the card is what the engine reported after the start.
 
 ## Measured
@@ -68,11 +111,18 @@ the start; the number of experts on the card is what the engine reported after t
 Same model, same day, both rigs — numbers from our machines (CUDA 13, driver 620.70.10); a different card balances
 differently.
 
-**Two cards (2 × 2080 Ti 22 GB, sm75, stand).** One user: decode 127.6-128.8 tok/s, prefill 3,610-3,871 tok/s.
+**Qwen4-35B-A3B DACAN quant, 2 × 2080 Ti 22 GB (13.12.2026, release 0.52.3).** Greedy, 4,096-token prompt, 128
+tokens: **129.7–134.4 tok/s**, four runs, 46 of 63 drafts accepted. With 48–70K-token conversations in the same
+minutes: **106–135 tok/s** (agent traffic, one user). Response start on a cached 60K prompt: 2–7 s. Config:
+`--spec 2 --spec-min-p 0.7`, q8 draft head, tensor parallel **off** on sm75 (with `DACAN_QWEN4_TP_MOE=reduce` the
+same test measured 87–103 tok/s).
+
+**Two cards (2 × 2080 Ti 22 GB, Qwen3.8-Flash-Next).** One user: decode 127.6-128.8 tok/s, prefill 3,610-3,871 tok/s.
 Two users (`--batch 2`): answers arrive at the same time, but the aggregate is 13-105 tok/s — not faster than a
 queue, and it fluctuates. Context with two slots: 131,072 is the working point (decode 68-86); 262,144 fits at the
 price of speed. 1M × 2 slots through RAM (`--kv-resident 131072`): the engine starts and answers (~100 tok/s in one
-slot) at the cost of 34 GB of pinned RAM and a ~289 s start.
+slot) at the cost of 34 GB of pinned RAM and a ~289 s start. The fused decode (`DACAN_QFUSE`) is off by default
+since 0.52: with it, long answers fell into a repeat after ~500 words; without it the same prompts answer cleanly.
 
 **One card (2080 Ti 22 GB, Debian 13, `--threads 32`).** Decode of 256 tokens, VRAM at 21.5 of 22.5 GB in every row:
 
@@ -85,8 +135,7 @@ slot) at the cost of 34 GB of pinned RAM and a ~289 s start.
 
 Decode keeps ~6-13 cores busy with spikes over the whole pool; 1M leaves 4 GB of RAM free, so 512k is the working
 point on a busy 235 GB box. The 1M×2 and the one-card rows were taken on a short prompt (23-42 tokens): the loading,
-retention and decode profile, not long-prompt reading speed. The QFUSE fix of 0.51 is what makes `--batch 2` usable
-at all — before it, a single request under two slots fell into a one-token loop after ~500 words.
+retention and decode profile, not long-prompt reading speed.
 
 ## Install
 
@@ -166,11 +215,40 @@ dacan --gpu 0,1 --blackwell on --blackwell-info
 
 Pass the option to the usual generation command or to `dacan --serve`. Server JSON profiles accept it in the `args` array. The existing `DACAN_SM120_NVFP4` variable accepts `0` for `off` and `1` for `on`. An explicit CLI setting takes precedence. Eligible NVFP4 expert blocks can use the native path on CUDA compute capability 12.0 when the binary contains the SM120a kernel. Other devices and formats use their standard kernels. Reordering GPUs preserves the per-device selection.
 
+## Images (vision)
+
+**Out of the box the model does not see images.** Qwen4-35B-A3B is a text model; to make it read images, a separate
+encoder `dacan-vision` and an `mmproj` projector file (Q8_0, 614,194,208 bytes) are installed beside the engine. Our
+`dacan-vision` ships inside the engine archive from the [releases](https://github.com/tirex999/DACAN/releases); the
+`mmproj` file is in the weights repository:
+**[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**, folder `mmproj/`.
+
+The server already accepts images in requests; it needs to be told what to look with. A `vision` block goes into the
+model config:
+
+```json
+"vision": {
+  "exe": "<path>/dacan-vision",
+  "mmproj": "<path>/mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+  "model": "<the same first shard the server runs>",
+  "gpu": false,
+  "threads": 16,
+  "max_tokens": 512
+}
+```
+
+The encoder runs on the CPU by default (`"gpu": false`) so it does not take VRAM from the model; pick `threads` for
+your CPU. `max_tokens` limits the image description. With the block set, attach an image to a request as usual — in
+the web chat or through the API. We have not published vision speed measurements yet.
+
 ## Weights
 
-- **[tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:
+- **[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**: Qwen4-35B-A3B as
+  **NVFP4 experts + Q8** (DACAN), the MTP draft head (`mtp-q8-small/`, `mtp-q2/`), its vocabulary
+  (`mtp-draft-vocab.bin`) and the `mmproj/` vision file — see [Our quant](#our-quant-qwen4-35b-a3b-dacan) above.
+- **[tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:
   Swift 1.5 as **NVFP4 + Q8 (DACAN)** and 8-bit (Q8_0).
-- **[tirex2001/Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN)**: the original model
+- **[tirex999/Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN)**: the original model
   in the same formats.
 - GSQ-RCO quants (2-3.5 bits) by [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) and
   [UkisAI](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) are installed by the installer.
@@ -184,6 +262,7 @@ On this branch the engine recognizes the model by `general.architecture` in the 
 MiniMax-M3.1-Flash (`minimax_m3`) or the usual Flash 3.8 / Swift path. Switching the model means switching the config;
 the engine file stays the same. Details: [docs/MINIMAX_M3.md](docs/MINIMAX_M3.md).
 
+The numbers below are for Flash 3.8 and MiniMax on this engine only; **Swift 1.5** has no numbers on this branch yet.
 Measured on 27.10.2026 on the .105 node: 2× RTX 2080 Ti 22 GB with NVLink, 2× Xeon Ice Lake-SP ES, 384 GB RAM.
 
 | model on this engine | chat | code | prompt reading |
@@ -204,7 +283,8 @@ The server now has a reasoning-loop guard: a loop is closed and the model answer
 
 ## Documents
 
-[docs/](docs/): [MINIMAX_M3](docs/MINIMAX_M3.md) (one engine, MiniMax-M3.1, measurements),
+[docs/](docs/): [QWEN4-35B](docs/QWEN4-35B.md) (the Qwen4 quant: build, timings, trade-offs),
+[MINIMAX_M3](docs/MINIMAX_M3.md) (one engine, MiniMax-M3.1, measurements),
 [FLASH_1M](docs/FLASH_1M.md) (a 1M context, needles, YaRN, the loop guard),
 [DETAILS](docs/DETAILS.md) (flags, API, images, how the engine works),
 [MULTI_GPU](docs/MULTI_GPU.md) and [SECOND_GPU](docs/SECOND_GPU.md) (two cards), [BATCHING](docs/BATCHING.md)
@@ -215,8 +295,9 @@ assistants), [TROUBLESHOOTING](docs/TROUBLESHOOTING.md). Questions and problems:
 ## Licenses
 
 The installer and the server: MIT ([LICENSE](LICENSE)). [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp)
-(MIT) inside the engine and the image encoder. The weights have their own licenses: Qwen Community License 1.0 for
-Qwen3.8-Flash-Next, NVIDIA Open Model License for NVIDIA's NVFP4 experts, Swift Open License v1.0 for Swift 1.5.
+(MIT) inside the engine and the image encoder. The weights have their own licenses: Apache 2.0 for Qwen4-35B-A3B and
+our quant of it, Qwen Community License 1.0 for Qwen3.8-Flash-Next, NVIDIA Open Model License for NVIDIA's NVFP4
+experts, Swift Open License v1.0 for Swift 1.5.
 
 ---
 

@@ -321,7 +321,7 @@ VISION_READY_S = _timeout_env("DACAN_VISION_READY_S", 300.0)
 VISION_ENCODE_S = _timeout_env("DACAN_VISION_ENCODE_S", 300.0)
 ENGINE_READY_S = _timeout_env("DACAN_ENGINE_READY_S", 900.0)
 # This service release (the engine reports its own version and wins in "version"); shown next to it in About.
-SERVICE_VERSION = "0.52.2"
+SERVICE_VERSION = "0.52.3"
 
 
 # ------------------------------------------------------------------------------------------------ engines
