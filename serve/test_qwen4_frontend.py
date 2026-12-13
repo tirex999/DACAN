@@ -54,3 +54,42 @@ class SoupToolCall(unittest.TestCase):
         p = OutputParser(thinking=False, tools=self.TOOLS, stream_tools=True, recover=False)
         evs = p.feed(self.SOUP) + p.finish()
         self.assertFalse([e for e in evs if e.kind == "tool_call"])
+
+    def test_equals_json_form(self):
+        """The vision loop form: `<tool_call>browser_vision={"question":"…"}</browser_vision>`."""
+        p = OutputParser(thinking=False, tools=self.TOOLS + [{"name": "browser_vision", "parameters": {}}],
+                         stream_tools=True, recover=True)
+        evs = p.feed('<tool_call>browser_vision={"question":"hi there"}</browser_vision>') + p.finish()
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.name, "browser_vision")
+        self.assertEqual(calls[0].call.arguments, {"question": "hi there"})
+
+    def test_inline_child_form(self):
+        """`<tool_call>terminal<command>date</command></terminal>`."""
+        p = OutputParser(thinking=False, tools=self.TOOLS + [{"name": "terminal", "parameters": {}}],
+                         stream_tools=True, recover=True)
+        evs = p.feed("<tool_call>terminal<command>date</command></terminal>") + p.finish()
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.name, "terminal")
+        self.assertEqual(calls[0].call.arguments, {"command": "date"})
+
+    def test_pythonish_form_with_number(self):
+        """`<tool_call>17=browser_vision({"question": "…"});<|end|>` seen live on 13.12."""
+        p = OutputParser(thinking=False, tools=self.TOOLS + [{"name": "browser_vision", "parameters": {}}],
+                         stream_tools=True, recover=True)
+        evs = p.feed('<tool_call>17=browser_vision({"question": "Что на экране?"});<|end|>') + p.finish()
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.arguments, {"question": "Что на экране?"})
+
+    def test_numbered_gt_dup_form(self):
+        """The live 10:52 sample: `<tool_call>11=browser_vision>browser_vision({"question": "…"})`."""
+        p = OutputParser(thinking=False, tools=self.TOOLS + [{"name": "browser_vision", "parameters": {}}],
+                         stream_tools=True, recover=True)
+        txt = '<tool_call>11=browser_vision>browser_vision({"question": "Что на экране?"})</browser_vision>'
+        evs = p.feed(txt) + p.finish()
+        calls = [e for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1, [e.kind for e in evs])
+        self.assertEqual(calls[0].call.arguments, {"question": "Что на экране?"})

@@ -803,20 +803,59 @@ def soup_tool_call(body: str, schemas: dict) -> ToolCall | None:
     the name).  Convert it when it opens with a declared tool's name; None for anything else.  Values are the
     lines between a `<name>` opener and its closer; a JSON-looking value is passed through as a string for
     `parse_tool_call`'s schema rules."""
-    text = body.replace("​", "").replace("﻿", "").replace("\r", "")
+    text = body.replace("​", "").replace("﻿", "").replace("​", "").replace("﻿", "").replace("\r", "")
     text = re.sub(r"<tool_call>\s*", "\n", text)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     if not lines:
         return None
-    m = _SOUP_NAME.fullmatch(lines[0].replace(" ", ""))
-    if not m or m.group(1) not in schemas:
+    first = lines[0].replace("<|end|>", "").strip()
+    first = re.sub(r"^\d+\s*=\s*", "", first)
+    while True:                                              # `browser_vision>browser_vision(` — the name twice
+        dup = re.sub(r"^([A-Za-z_][A-Za-z0-9_]*)\s*>\s*\1\b", r"\1", first)
+        if dup == first:
+            break
+        first = dup
+    mp = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", first)
+    if mp and mp.group(1) in schemas:                        # `browser_vision({json});` — a Python-ish call
+        raw = "\n".join([first[mp.end():]] + lines[1:])
+        raw = raw.split(")")[0].strip().rstrip(";")
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            return None
+        return ToolCall(name=mp.group(1), arguments=args if isinstance(args, dict) else {})
+    # the forms the clients really saw on 13.12: `NAME={"json"}</NAME>` (a vision loop) and
+    # `NAME<command>…</command></NAME>`; plus the bare `NAME>` and a name alone on its line
+    mj = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)", first)
+    if mj and mj.group(1) in schemas:
+        raw = "\n".join([mj.group(2)] + lines[1:])
+        raw = re.split(r"</" + re.escape(mj.group(1)) + r">|</tool_call>", raw)[0].strip()
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            return None
+        return ToolCall(name=mj.group(1), arguments=args if isinstance(args, dict) else {})
+    lt = first.find("<")
+    if lt > 0 and first[:lt].strip() in schemas:              # NAME<param>value… inline on the first line
+        name = first[:lt].strip()
+        lines = [name] + [first[lt:]] + lines[1:]
+    elif first.rstrip().rstrip(">") in schemas:
+        name = first.rstrip().rstrip(">")
+    else:
         return None
-    name = m.group(1)
     args: dict = {}
     opener = None
     value: list[str] = []
     for ln in lines[1:]:
         mm = _SOUP_OPEN.fullmatch(ln)
+        if not mm:
+            mo = re.match(r"<([A-Za-z_][A-Za-z0-9_]*)>", ln)
+            if mo and mo.group(1) != name:                 # `<command>value…` with the value inline
+                if opener is not None:
+                    args[opener] = "\n".join(value).strip()
+                inline = re.split(r"</[A-Za-z_]", ln[mo.end():])[0]
+                opener, value = mo.group(1), [inline.rstrip(">")]
+                continue
         if mm and mm.group(1) != name:
             if opener is not None:
                 args[opener] = "\n".join(value).strip()
@@ -829,7 +868,10 @@ def soup_tool_call(body: str, schemas: dict) -> ToolCall | None:
                 opener, value = None, []
             continue
         if opener is not None:
-            value.append(ln[:-1] if ln.endswith(">") else ln)
+            part = re.split(r"</[A-Za-z_]", ln)[0]
+            part = part[:-1] if part.endswith(">") else part
+            if part:
+                value.append(part)
     if opener is not None:
         args[opener] = "\n".join(value).strip()
     return ToolCall(name=name, arguments=args)
@@ -884,12 +926,15 @@ class OutputParser:
         # 13.12.2026: a declared tool's name straight after `<tool_call>` (the Swift quant's soup, often with a
         # zero-width space inside the name and a `>` after it, no `<function=`) opens a call
         soup = after[1:] if after.startswith("​") else after
-        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(\s*>)?", soup)
+        soup = re.sub(r"^\d+\s*=\s*", "", soup)              # `17=browser_vision(` seen on 13.12
+        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(\s*(>|=|<|\n|\()|\s*=)?", soup)
         if m and m.group(1):
             if m.group(2) and m.group(1) in self.schemas:
                 return "call"
             if not m.group(2) and any(t.startswith(m.group(1)) for t in self.schemas):
                 return "wait"
+            if m.group(2) and m.group(1) in self.schemas:
+                return "call"
         if after.startswith(PARAM_START):
             gt = after.find(">")
             if gt < 0:
