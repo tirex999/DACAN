@@ -9,8 +9,8 @@
 
 **Кванты DACAN на Hugging Face (NVFP4 + Q8)**
 
-- [Qwen3.8-Flash-Next](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN) · [Все файлы Qwen](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Qwen в NVFP4](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/blob/main/Qwen3.8-Flash-Next-NVFP4-experts.bin) — исходная модель из замеров LGA4189 и X99 на DDR3.
-- [Swift 1.5](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN) · [Все файлы Swift](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Swift в NVFP4](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN/blob/main/Swift-1.5-Qwen3.8-Flash-Next-NVFP4-experts.bin) — дообученная модель для установки с `--dacan-nvfp4`.
+- [Qwen3.8-Flash-Next](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN) · [Все файлы Qwen](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Qwen в NVFP4](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN/blob/main/Qwen3.8-Flash-Next-NVFP4-experts.bin) — исходная модель из замеров LGA4189 и X99 на DDR3.
+- [Swift 1.5](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN) · [Все файлы Swift](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN/tree/main) · [Эксперты Swift в NVFP4](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN/blob/main/Swift-1.5-Qwen3.8-Flash-Next-NVFP4-experts.bin) — дообученная модель для установки с `--dacan-nvfp4`.
 
 **DACAN** — движок для запуска **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** и дообученных моделей того же устройства, например
 [Swift 1.5](https://huggingface.co/ukisai/Swift1.5-Qwen3.8-Flash-Next), на обычном железе: одна-две игровые карты NVIDIA
@@ -204,7 +204,7 @@ NVIDIA: Python 3.10+ с venv ставится через apt / dnf / pacman, е�
 
 **Наша модель: Swift 1.5 NVFP4 + Q8 (DACAN)**
 
-[tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN):
+[tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN):
 NVIDIA RTX 20 и новее, от 80 ГиБ ОЗУ по данным ОС. Выберите Swift 1.5 NVFP4 + Q8 в меню модели. Дальше установщик спросит,
 скачана ли она у вас: укажите эту папку (ту, где два файла модели и `pack-nvfp4`), и файлы будут работать на месте -
 проверка один раз (SHA-256, несколько минут), ничего не копируется; Enter - установщик скачает их сам (~132 ГБ).
@@ -473,9 +473,9 @@ sudo nvidia-smi -pm 1      # карта не засыпает между зап�
 
 ## Веса
 
-- **[tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:
+- **[tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:
   Swift 1.5 в **NVFP4 + Q8 (DACAN)** и 8 бит (Q8_0).
-- **[tirex2001/Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN)**: исходная модель в
+- **[tirex999/Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN)**: исходная модель в
   тех же форматах.
 - Кванты GSQ-RCO (2-3.5 бита) от [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) и
   [UkisAI](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) ставит установщик.
@@ -483,7 +483,7 @@ sudo nvidia-smi -pm 1      # карта не засыпает между зап�
 | Вариант | Что хранится в весах |
 |---|---|
 | **NVFP4 + Q8 (DACAN)** | Все маршрутизируемые эксперты используют NVFP4. Каждые 16 значений E2M1 имеют общий масштаб FP8. Проекции внимания, выходной слой и таблица n-грамм используют Q8_0. Чувствительные небольшие тензоры сохраняют более высокую точность. |
-| **Q8_0 (DACAN)** | В этой версии эксперты тоже используют Q8_0. У исходной Qwen файл экспертов занимает около 128 ГБ против 68 ГБ в смешанной версии. [Карточка модели](https://huggingface.co/tirex2001/Qwen3.8-Flash-Next-DACAN/blob/bbd468e1aefa58e52c9b0b212866a14d316887e6/README.md#L39-L63) |
+| **Q8_0 (DACAN)** | В этой версии эксперты тоже используют Q8_0. У исходной Qwen файл экспертов занимает около 128 ГБ против 68 ГБ в смешанной версии. [Карточка модели](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN/blob/bbd468e1aefa58e52c9b0b212866a14d316887e6/README.md#L39-L63) |
 | **UD-Q4_K_XL (Unsloth)** | В этой версии исходной Qwen gate/up используют Q4_K или Q5_K, down — Q5_1 или Q8_0, таблица n-грамм — IQ4_NL. В заголовках четырёх GGUF-файлов **1 224 тензора, из них 0 NVFP4**. [Четыре GGUF-файла этой ревизии](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-Q4_K_XL) · [Поддержка Unsloth](docs/UNSLOTH_Q4.md) |
 | **GSQ-RCO (2–3,5 бита)** | Доступны отдельные файлы меньшей разрядности. Для них объём памяти и скорость зависят от конкретного файла и настроек кеша. |
 
