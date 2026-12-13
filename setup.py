@@ -169,8 +169,8 @@ LLAMA_CPP_ZIP = f"https://github.com/ggml-org/llama.cpp/archive/{LLAMA_CPP_COMMI
 # The ready-made engine: <PREBUILT_URL><asset>, a zip with dacan(.exe), dacan-vision(.exe) and BUILD.json, built
 # by tools/make_release.py.  Set this to the GitHub release download folder when publishing, e.g.
 # "https://github.com/<you>/DACAN/releases/latest/download/" (or pass --prebuilt / set DACAN_PREBUILT_URL).
-# With the default, the release of this checkout's own version (PREBUILT_TAG_URL, CMakeLists.txt's version) is
-# tried first and the latest release is the fallback (#214): an older checkout keeps the engine it shipped with.
+# This installer handles Flash and Swift 125B. Its matching engine ships in a separate
+# release from the Qwen4 35B binaries. Never fall back to another model's latest asset.
 # DACAN: the ready-made CUDA 13 engines (Windows and Linux x64) come from DACAN's own releases (DACAN_ASSETS); DACAN
 # runs on NVIDIA RTX 20 and newer, other GPUs are not supported (NOT_SUPPORTED).
 PREBUILT_URL = "https://github.com/tirex999/DACAN/releases/latest/download/"
@@ -179,7 +179,7 @@ PREBUILT_URL = "https://github.com/tirex999/DACAN/releases/latest/download/"
 # from somewhere the download does not.
 REPO = "tirex999/DACAN"
 PREBUILT_TAG_URL = "https://github.com/tirex999/DACAN/releases/download/v{version}/"
-ENGINE_VERSION = "0.1.43"                       # the DACAN engine version of this release
+ENGINE_VERSION = "0.46"     # Flash / Swift 125B engine, independent of the server version
 PREBUILT_ASSET = "dacan-windows-x64.zip" if WIN else "dacan-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
@@ -191,7 +191,7 @@ MIN_DRIVER = 580                       # CUDA 13.0
 CUDA13_MIN_ARCH = 75                   # the oldest compute capability CUDA 13 compiles for (sm_75, RTX 20)
 CUDA12_ASSET = "dacan-windows-x64-cuda12.zip" if WIN else "dacan-linux-x64-cuda12.zip"
 DACAN_ASSETS = ("dacan-windows-x64.zip", "dacan-linux-x64.zip")   # DACAN's own ready-made engines
-DACAN_BUILD = 4                 # BUILD.json "dacan" of the current DACAN engine; a lower one (true = 1) is replaced
+DACAN_BUILD = 8                 # BUILD.json "dacan" of the current DACAN engine; a lower one (true = 1) is replaced
                       # 2: scaled (NVFP4) packs load on Windows
                       # 3: the engine named dacan / dacan-vision, the Linux x64 engine
                       # 4: on two cards the engine sets its own PCIe share per card (Linux 12.10, Windows 13.10)
@@ -2887,14 +2887,13 @@ def engine_refused(asset: str, e: Exception, updating: bool) -> None:
 
 
 def prebuilt_bases(url_base, asset=None) -> list[str]:
-    """Where to look for the ready-made engine, in order (each ending in a slash).  The default: the release of this
-    checkout's version first, then the latest (#214); an explicit --prebuilt / DACAN_PREBUILT_URL: only that."""
+    """Pin the matching Flash 125B release, while respecting an explicit mirror."""
     base = url_base if url_base.endswith(("/", "\\")) else url_base + "/"
     if base != PREBUILT_URL:
         return [base]
-    if asset not in DACAN_ASSETS:                      # DACAN publishes CUDA 13 engines only
+    if (asset or PREBUILT_ASSET) not in DACAN_ASSETS:  # DACAN publishes CUDA 13 engines only
         fail(*NOT_SUPPORTED)
-    return [PREBUILT_TAG_URL.format(version=source_version()), base]
+    return [PREBUILT_TAG_URL.format(version=ENGINE_VERSION)]
 
 
 PREVIOUS_ENGINE = ".previous"

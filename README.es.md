@@ -1,5 +1,7 @@
 <h1 align="center">DACAN</h1>
 
+**DACAN 0.52.3** · [Qwen4-35B · Instalación para 35B · Linux SM75](docs/QWEN4-35B.md) · [Flash / Swift 125B · Windows & Linux · v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · **Español** · [Português](README.pt-BR.md)
 
 <p align="center"><b>Ejecuta un modelo de IA de 125 mil millones de parámetros en tu propio PC gaming</b><br>
@@ -92,7 +94,7 @@ QFUSE de 0.51, `--batch 2` no sería usable.
 ¿Usas un asistente de programación con IA (Claude Code, Cursor, Codex, GitHub Copilot, ...)? Pega esto en él:
 
 ```text
-Set up DACAN on this PC for me: https://github.com/Niko1221/Strata - follow docs/AI_SETUP.md in that repository.
+Set up DACAN on this PC for me: https://github.com/tirex999/DACAN - follow docs/AI_SETUP.md in that repository.
 ```
 
 Revisa tu tarjeta gráfica, tu RAM y tu disco, y elige el modelo que cabe. Luego lo instala, lo arranca y te explica
@@ -101,7 +103,7 @@ cómo conectar tus aplicaciones. Las herramientas de IA también pueden instalar
 
 ### O hazlo tú mismo
 
-[Descarga DACAN](https://github.com/Niko1221/Strata/archive/refs/heads/main.zip) y descomprímelo (o usa `git clone`).
+[Descarga DACAN](https://github.com/tirex999/DACAN/archive/refs/heads/main.zip) y descomprímelo (o usa `git clone`).
 **Windows:** haz doble clic en **`START-HERE.bat`**. **Linux:** ejecuta **`./setup.sh`** en la carpeta de DACAN.
 
 Los pasos son los mismos para NVIDIA y AMD. El instalador detecta tu tarjeta y prepara el motor adecuado para ella.
@@ -191,7 +193,7 @@ Más: [dónde se guardan tus chats](docs/INSTALL.md#where-things-are-stored), [l
 - **Dice que el puerto 8080 ya está en uso.** DACAN ya está en marcha. Busca su ventana.
 
 Más problemas y sus soluciones: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). ¿Sigues atascado? Abre un
-[issue](https://github.com/Niko1221/Strata/issues) y adjunta `dacan-<model>.log` de la carpeta de DACAN. ¿Has
+[issue](https://github.com/tirex999/DACAN/issues) y adjunta `dacan-<model>.log` de la carpeta de DACAN. ¿Has
 encontrado un problema de seguridad? Infórmalo en privado: [SECURITY.md](SECURITY.md).
 
 ## ¿Cómo funciona?

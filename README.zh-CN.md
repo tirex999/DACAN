@@ -1,5 +1,7 @@
 <h1 align="center">DACAN</h1>
 
+**DACAN 0.52.3** · [Qwen4-35B · 35B 安装说明 · Linux SM75](docs/QWEN4-35B.md) · [Flash / Swift 125B · Windows & Linux · v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)
+
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
 
 <p align="center"><b>在你自己的游戏电脑上运行 1250 亿参数的 AI 模型</b><br>
@@ -77,7 +79,7 @@ NVIDIA：Q2_0 用的是引擎 0.1.36，其他各行用的是 0.1.26（4K 回答�
 你在用 AI 编程助手吗（Claude Code、Cursor、Codex、GitHub Copilot 等）？把下面这段粘贴给它：
 
 ```text
-Set up DACAN on this PC for me: https://github.com/Niko1221/Strata - follow docs/AI_SETUP.md in that repository.
+Set up DACAN on this PC for me: https://github.com/tirex999/DACAN - follow docs/AI_SETUP.md in that repository.
 ```
 
 它会检查你的显卡、内存和硬盘，选出合适的模型。然后安装并启动它，再告诉你怎么连接你的应用。AI 工具也可以通过
@@ -85,7 +87,7 @@ DACAN 的 [MCP 服务器](docs/MCP_SERVER.md)来安装、启动和停止 DACAN�
 
 ### 或者自己动手
 
-[下载 DACAN](https://github.com/Niko1221/Strata/archive/refs/heads/main.zip) 并解压（或者用 `git clone`）。
+[下载 DACAN](https://github.com/tirex999/DACAN/archive/refs/heads/main.zip) 并解压（或者用 `git clone`）。
 **Windows：** 双击 **`START-HERE.bat`**。**Linux：** 在 DACAN 文件夹里运行 **`./setup.sh`**。
 
 NVIDIA 和 AMD 的步骤完全一样。安装程序会识别你的显卡，并装好对应的引擎。它会问你几个问题：
@@ -163,7 +165,7 @@ NVIDIA 和 AMD 的步骤完全一样。安装程序会识别你的显卡，并�
 - **提示 8080 端口已被占用。** DACAN 已经在运行了。找一下它的窗口。
 
 更多问题和解决办法：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。还是解决不了？提交一个
-[issue](https://github.com/Niko1221/Strata/issues)，并附上 DACAN 文件夹里的 `dacan-<model>.log`。发现了安全问题？
+[issue](https://github.com/tirex999/DACAN/issues)，并附上 DACAN 文件夹里的 `dacan-<model>.log`。发现了安全问题？
 请私下报告：[SECURITY.md](SECURITY.md)。
 
 ## 它是怎么工作的？

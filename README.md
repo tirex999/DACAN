@@ -11,19 +11,16 @@ fine-tunes of that shape such as
 NVIDIA cards and the PC's RAM. It comes with an installer, a server with OpenAI- and Anthropic-compatible APIs, and a
 web chat.
 
-**The engine is published ready-made** (`dacan` / `dacan.exe` in the [releases](https://github.com/tirex999/DACAN/releases),
-for Windows x64 and Linux x64). Its source is not published; the installer and the server are open (MIT,
-[LICENSE](LICENSE)).
+## Choose a package
 
-## Versions: two numbers, and what each means
+| Model | Platform | Engine and setup |
+|---|---|---|
+| Qwen4-35B-A3B | Linux x64, CUDA 13, SM 7.5 | [Engine 0.49](https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip) · [35B guide](docs/QWEN4-35B.md) |
+| Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | [Engine 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Installer](#install) |
 
-- **The release** — the installer, the server, the docs: `0.52.x` (git tags, [releases](https://github.com/tirex999/DACAN/releases))
-  and the server's own `SERVICE_VERSION`. Changes when the installer, the server or the docs change.
-- **The engine** — the `dacan` binary: `0.1.43` in [`setup.py`](setup.py), `ENGINE_VERSION`. Changes only when the
-  engine itself changes; the installer picks the binary from the release, the version is reported by `dacan --version`.
-
-A release may ship the same engine as the previous one — that is normal. If you are not sure what you have:
-`dacan --version` tells the engine, the release is the tag you downloaded.
+This release ships server **0.52.3**. Run `dacan --version` to identify the engine.
+The public tree contains the [MIT-licensed](LICENSE) installer and server. Engines ship as binaries.
+In the v0.52.3 Linux ZIP, `BUILD.json` carries a stale version label. The 35B executable reports 0.49.
 
 ## Our quant: Qwen4-35B-A3B-DACAN
 
@@ -33,23 +30,14 @@ The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
 
 - **How it is made:** from the BF16 weights, not from a ready-made GGUF; the graphics cards take no part in making
   the weights. Routed experts are NVFP4 with one FP32 scale per matrix (40 layers × 256 experts); the PLE table and
-  the dense projections are Q8_0; sensitive tensors stay BF16/F16/F32 by the [type map](./quant-types.json).
+  the dense projections are Q8_0; sensitive tensors stay BF16/F16/F32 by the [type map](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN/blob/main/quant-types.json).
 - **Where to get it:** **[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**, two
   GGUF shards, `Qwen4-35B-A3B-NVFP4-Q8_0-00001-of-00002.gguf` and `...-00002-of-00002.gguf`
   (25,154,743,264 and 18,119,532,064 bytes); check with `sha256sum -c SHA256SUMS`. The MTP draft head for the
   speculative decode is in `mtp-q8-small/` there, its vocabulary is `mtp-draft-vocab.bin`; `mtp-q2/` is the same head
   in the smaller original Q2_0 format.
-- **Running it:** an engine with the `qwen4exp` architecture, the `qwen4` tokenizer (BPE with ignore_merges), NVFP4
-  experts and their scales — DACAN does: `dacan --native <shard 1> --ple-gguf <shard 1> ... --serve`, the second
-  shard next to the first. The draft head: `--mtp mtp-q8-small/ --mtp-draft-vocab mtp-draft-vocab.bin
-  --spec-min-p 0.7 --mtp-max-t 2 --spec 2`.
-- **Card size:** measured and tuned on **22 GB** cards; on a 12 GB card the always-used part fits (6.78 GiB by the
-  Swift table below — the 35B file needs no more), the experts are read from RAM, so RAM is the limit, and no
-  measurement on a 12 GB card for this model exists yet.
-- **The draft head and speed:** the q8 head and the q2 head measured the same (111–124 vs 118–124 tok/s, draft
-  acceptance 81–100 % vs 71–77 %, 4K/128 greedy); the draft quant does not change the speed. Deeper speculation
-  (`--spec 4`) and a lower gate (`--spec-min-p 0.5`) measured no faster. With the current default (`--spec 2`) every
-  answer is verified by the model; a wrong draft costs nothing but a step.
+- **Running 35B.** See the [separate instructions](docs/QWEN4-35B.md). The reference pair is two 22 GiB RTX 2080 Ti cards. A 12 GiB card has yet to be tested.
+- **MTP.** Greedy 4K/128 runs with Q8 and Q2 gave overlapping ranges (111–124 and 118–124 tok/s). Draft acceptance was 81–100% and 71–77% respectively. These runs show no clear advantage from swapping the head. For a plain decode baseline, omit the MTP weights and vocabulary as described in the guide.
 
 ## What you need
 
@@ -143,6 +131,8 @@ point on a busy 235 GB box. The 1M×2 and the one-card rows were taken on a shor
 retention and decode profile, not long-prompt reading speed.
 
 ## Install
+
+These steps install Flash and Swift 125B. For [Qwen4-35B use the separate guide](docs/QWEN4-35B.md).
 
 **Windows**
 

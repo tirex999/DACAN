@@ -1,5 +1,19 @@
 # Installing DACAN
 
+## Public release 0.52.3
+
+- **Qwen4-35B** uses the [Linux SM75 package and 35B instructions](QWEN4-35B.md).
+- **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
+  [The compatible CUDA 13 engine](https://github.com/tirex999/DACAN/releases/tag/v0.46) is pinned to 0.46. Use the NVIDIA driver
+  required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
+- The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
+  source-based Docker builds in the older notes require additional sources and are outside this binary release.
+
+## Archived setup reference
+
+<details>
+<summary>Earlier workflow and platform notes</summary>
+
 Everything about installing, starting, updating and configuring DACAN, on Windows and Linux, with an NVIDIA or an
 AMD graphics card. The short version is in the [README](../README.md#install); an AI coding assistant can do all of
 this for you with [AI_SETUP.md](AI_SETUP.md).
@@ -304,3 +318,5 @@ the copy from hf-mirror.com.
 
 On Linux the same options go to `./setup.sh`. `START-HERE.bat --help` lists them all. The server's own settings
 (sharing the GPU with games, MCP tools, CORS, API keys, the API itself) are in the [details](DETAILS.md#using-it).
+
+</details>

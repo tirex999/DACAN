@@ -1,13 +1,63 @@
-# Qwen4-35B-A3B: native DACAN 0.49 / Turing
+# Qwen4-35B-A3B on DACAN
 
-This branch ports the native Qwen text pipeline to Qwen4-35B-A3B. It does not launch another inference engine. The default CMake build still targets the 125B Flash geometry. Build a separate SM75 executable for the 35B geometry with the same pinned CUDA SDK and GGML primitives as the existing 0.49 build:
+## Linux x64 and two 22 GiB RTX 2080 Ti cards
 
-```sh
-cmake -S . -B build-qwen4 -DDACAN_ENABLE_CUDA=ON -DDACAN_QWEN4_35B=ON -DDACAN_PORTABLE=ON \
-  -DCMAKE_CUDA_ARCHITECTURES=75-real -DDACAN_BUILD_SM120_FP4=OFF \
-  -DDACAN_SM120_FP4_PARITY=OFF -DDACAN_SM75_NVFP4_PREFILL=ON -DDACAN_SM75_QSA_PREFILL=ON
-cmake --build build-qwen4 --target dacan --parallel
+Use the [35B CUDA 13 archive](https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip) for SM 7.5 and the
+[DACAN NVFP4 + Q8 weights](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN). The 125B installer downloads a different executable.
+The reference configuration uses one active request, a 22/18 layer split, INT8 KV,
+131,072 resident tokens and a logical context of 1,048,576 tokens. Long contexts
+and the PLE table need substantial system RAM. This example starts a text server
+bound to localhost. It does not configure image input.
+
+From the root of the public [DACAN checkout](https://github.com/tirex999/DACAN), use Python 3.10+ and a
+CUDA 13 installation with `libcudart.so.13` and `libcublas.so.13`. Install the Hugging
+Face CLI if `hf` is unavailable. Use a new working directory for this model.
+
+```bash
+python3 -m venv .venv-35b
+source .venv-35b/bin/activate
+python -m pip install -r requirements.txt huggingface_hub
+mkdir -p qwen4/engine
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip' -o qwen4/engine.zip
+unzip -n qwen4/engine.zip -d qwen4/engine
+chmod +x qwen4/engine/dacan
+qwen4/engine/dacan --version
+hf download tirex999/Qwen4-35B-A3B-DACAN --local-dir qwen4/weights
+(cd qwen4/weights && grep -E '  (Qwen4-.*\.gguf|pack/.*)$' SHA256SUMS | sha256sum -c -)
+(cd qwen4/weights/mtp-q8-small && sha256sum -c SHA256SUMS)
+python tools/prepare_qwen4_35b.py qwen4/weights qwen4/engine/dacan qwen4/run
+python serve/server.py --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
 ```
+
+Confirm engine **0.49** before loading the model. The first load can take several minutes.
+Check `curl -fsS http://127.0.0.1:8000/health` for `loaded: true`, then send a request.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4-35b-a3b-dacan","messages":[{"role":"user","content":"197 + 211 = ?"}],"temperature":0,"max_tokens":64}'
+```
+
+The helper extracts the tokenizer from the first GGUF, builds the full 40 × 256
+expert profile, and writes a new configuration directory. If the expert index uses
+the earlier `-Swift-` spelling, it creates a relative symlink for shard 2 without
+overwriting any file. Keep both downloaded shards, `pack/`, `mtp-q8-small/` and
+`mtp-draft-vocab.bin` together. The tokenizer uses the GGUF chat template.
+
+## Comparing the MTP draft head
+
+The default configuration uses Q8 drafts, `--mtp-max-t 2`, `--spec 2`,
+`--spec-min-p 0.7` and two pipeline windows. Run the helper again with a fresh
+output folder and `--no-mtp` to prepare a plain baseline. Stop the first server
+before starting the second. The server protocol still requires `--spec 2`.
+With the draft weights absent and `--suffix-draft 0`, no guesses are offered.
+Compare identical prompts and sampling, separate prefill from decode, and record
+draft counts along with the actual number of output tokens.
+
+## Historical implementation notes and measurements
+
+The following sections describe earlier experiments with engine 0.49. Their private build
+options, machine paths and changing service settings are historical.
 
 The target is 40 layers, 2,048 hidden units, 256 experts, top 8, routed width 512. The 35B checkpoint stores its PLE projections on zero-based layer 1. The native prefill router must write eight IDs and weights per token, including on its specialized 256-expert path. A ten-wide stride corrupts a batched prompt even when short requests give correct answers.
 
@@ -36,8 +86,7 @@ Each entry is the median of eight alternating-order measurements on the same
 resident synthetic expert (512 × 2,048 per matrix), 16 repetitions per
 measurement. The CUDA test also requires the expected dispatch and bit-identical
 output on both physical cards: 3,145,728 FP16 values for the Qwen4 shape. A separate
-host layout check used real checkpoint weights (layer 0, expert 13). See the [operator
-measurements and build hashes](../bench/results/2026-12-07-qwen4-sm75-unpack/measurements.json).
+host layout check used real checkpoint weights (layer 0, expert 13).
 
 **Full-model check, 7 December, CT200.** On the same two 22 GiB RTX 2080 Ti (PCIe ×16 each),
 the stock and candidate native executables loaded the same local Qwen4 weights. Tests used
@@ -59,7 +108,7 @@ Rates are tokens/s, median of three requests per build and size, in stock → ca
 all 2,304 paired output IDs matched. A 32K retrieval and arithmetic control returned
 the same correct answers on both builds. At 32K/512, median native prompt+decode time
 fell from 18.05 to 16.95 s. **The measured gain is in prefill, not decode.**
-The [full-engine receipt](../bench/results/2026-12-07-qwen4-sm75-unpack/full-engine.json)
+The archived full-engine test
 includes individual timings, input/output hashes, runtime SHA-256 values, and the per-GPU
 dispatch markers.
 
@@ -78,16 +127,15 @@ and 128 MiB of FP32 data per layer on this path. These are layout sizes, not
 measured DRAM transfers. Fusing the gate/up epilogue or reducing outputs in
 route order can avoid traffic without sacrificing the FP32 accumulation.
 
-**Registered service.** The verified 0.49 build `bf31d03ccd33` is now the
+**Service snapshot, 7 December 2026.** The 0.49 build `bf31d03ccd33` was the
 persistent CT200 executable. The previous two-active-slot startup exhausted VRAM
 allocating peer expert weights, despite the TP setting already being present.
-The working default is one active request (`--batch 0`), TP push on 20 local
+This run used one active request (`--batch 0`), TP push on 20 local
 layers per stage, and MTP4. Parking limits, local weights and the logical context
 were not reduced. Two synthetic HTTP requests on the registered worker produced
 positive GPU counters for all 40 routed layers: 1,840 layer-windows on each
 rank. The counters were read on graceful model unload; the same binary and
-profile were then reloaded and verified by HTTP again. See the [service
-receipt](../bench/results/2026-12-07-qwen4-sm75-unpack/service-tp40.json).
+profile were then reloaded and verified by HTTP again.
 This activation is not a new speedup measurement.
 
 **The two cards do not divide the whole model 50/50 in time.** Normal prefill

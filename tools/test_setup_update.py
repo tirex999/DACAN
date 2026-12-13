@@ -60,7 +60,7 @@ class Update(unittest.TestCase):
             rc, pip, eng, dv, *_ = self.run_update([p], {"build": True})
         self.assertEqual(rc, 0)
         eng.assert_not_called()
-        self.assertEqual(dv.call_args[0][1], "cjk")
+        self.assertEqual(dv.call_args[0][1], "cyrillic")
 
     def test_nothing_installed(self):
         rc, pip, eng, dv, start, call, out = self.run_update([])

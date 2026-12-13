@@ -1,5 +1,7 @@
 <h1 align="center">DACAN</h1>
 
+**DACAN 0.52.3** · [Qwen4-35B · 35B の導入手順 · Linux SM75](docs/QWEN4-35B.md) · [Flash / Swift 125B · Windows & Linux · v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
 
 <p align="center"><b>1,250 億パラメータの AI モデルを、手元のゲーミング PC で動かす</b><br>
@@ -91,7 +93,7 @@ RAM 34 GB と起動 289 秒の代償があります。**1 枚（2080 Ti 22 GB、
 Claude Code、Cursor、Codex、GitHub Copilot などの AI コーディングアシスタントを使っている場合は、次の文を貼り付けてください。
 
 ```text
-Set up DACAN on this PC for me: https://github.com/Niko1221/Strata - follow docs/AI_SETUP.md in that repository.
+Set up DACAN on this PC for me: https://github.com/tirex999/DACAN - follow docs/AI_SETUP.md in that repository.
 ```
 
 AI がグラフィックカード、RAM、ディスクを確認して、PC に合ったモデルを選びます。インストールと起動を行い、
@@ -100,7 +102,7 @@ AI ツールから DACAN のインストール・起動・停止を行えます�
 
 ### 自分でやる
 
-[DACAN をダウンロード](https://github.com/Niko1221/Strata/archive/refs/heads/main.zip)して展開します（`git clone` でも構いません）。
+[DACAN をダウンロード](https://github.com/tirex999/DACAN/archive/refs/heads/main.zip)して展開します（`git clone` でも構いません）。
 **Windows：** **`START-HERE.bat`** をダブルクリックします。**Linux：** DACAN フォルダーで **`./setup.sh`** を実行します。
 
 NVIDIA でも AMD でも手順は同じです。インストーラーがカードを検出し、対応するエンジンを用意します。
@@ -185,7 +187,7 @@ NVIDIA でも AMD でも手順は同じです。インストーラーがカー�
 - **ポート 8080 が使用中と表示される。** DACAN がすでに起動しています。起動済みのウィンドウを探してください。
 
 その他の問題と対処方法は、[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)をご覧ください。解決しない場合は
-[Issue](https://github.com/Niko1221/Strata/issues) を作成し、DACAN フォルダー内の `dacan-<model>.log` を添付してください。
+[Issue](https://github.com/tirex999/DACAN/issues) を作成し、DACAN フォルダー内の `dacan-<model>.log` を添付してください。
 セキュリティ上の問題は、[SECURITY.md](SECURITY.md)の手順に従って非公開で報告してください。
 
 ## しくみ

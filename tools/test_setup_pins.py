@@ -1,5 +1,5 @@
-"""Tests for setup.py's reproducible installs (#214): the engine of the checkout's own release first (the latest as
-the fallback), Hugging Face files at pinned revisions (the current files when a revision is gone), the pinned
+"""Tests for setup.py's reproducible installs. Pin the matching Flash binary, Hugging Face revisions
+(the current files when a revision is gone), the pinned
 requirements file, and an existing install left as it is.  Mocked network - nothing is downloaded.
 
     python -m unittest tools.test_setup_pins
@@ -185,7 +185,7 @@ class Engine(unittest.TestCase):
             if wrote is not None:
                 wrote.append(Path(dst))
             with zipfile.ZipFile(dst, "w") as z:
-                z.writestr("BUILD.json", json.dumps({"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89]}))
+                z.writestr("BUILD.json", json.dumps({"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89], "dacan": setup.DACAN_BUILD}))
                 z.writestr(setup.EXE, b"engine")
         return download
 
@@ -219,26 +219,27 @@ class Engine(unittest.TestCase):
 
     def test_bases(self):
         self.assertEqual(setup.prebuilt_bases(setup.PREBUILT_URL),
-                         ["https://github.com/Niko1221/Strata/releases/download/v0.1.31/", setup.PREBUILT_URL])
+                         ["https://github.com/tirex999/DACAN/releases/download/v0.46/"])
         self.assertEqual(setup.prebuilt_bases("https://mirror.example/x"), ["https://mirror.example/x/"])
 
-    def test_the_checkout_s_release_first(self):
-        tag = "https://github.com/Niko1221/Strata/releases/download/v0.1.31/"
+    def test_flash_engine_release_only(self):
+        tag = "https://github.com/tirex999/DACAN/releases/download/v0.46/"
         eng, out, heads, got = self.run_get([tag, setup.PREBUILT_URL])
         self.assertEqual(eng, self.root / "engine")
         self.assertEqual(got, [tag + setup.PREBUILT_ASSET])
         self.assertEqual(len(heads), 1)
 
-    def test_latest_when_it_is_not_published(self):
+    def test_missing_flash_asset_does_not_install_latest_qwen4(self):
         eng, out, heads, got = self.run_get([setup.PREBUILT_URL])
-        self.assertEqual(eng, self.root / "engine")
-        self.assertEqual(got, [setup.PREBUILT_URL + setup.PREBUILT_ASSET])
-        self.assertIn("No ready-made engine for v0.1.31", out)
+        self.assertIsNone(eng)
+        self.assertFalse(got)
+        self.assertEqual(heads, [setup.PREBUILT_TAG_URL.format(version=setup.ENGINE_VERSION)
+                                 + setup.PREBUILT_ASSET])
 
     def test_a_refused_archive_is_not_kept(self):
         """PR #324: a refused archive (too old, or no code for the GPU) kept its zip and .done mark, and every later
         run reused it ("already downloaded") instead of the published one."""
-        for meta in ({"version": "0.1.0", "archs": [89]},
+        for meta in ({"version": "0.1.0", "archs": [89], "dacan": setup.DACAN_BUILD},
                      {"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [120]}):
             with self.subTest(meta=meta):
                 wrote = []
@@ -268,7 +269,7 @@ class Engine(unittest.TestCase):
             with self.assertRaises(zipfile.BadZipFile):
                 quiet(setup.get_prebuilt, folder, {"arch": 89}, "gpu")
             with zipfile.ZipFile(asset, "w") as z:
-                z.writestr("BUILD.json", json.dumps({"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89]}))
+                z.writestr("BUILD.json", json.dumps({"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89], "dacan": setup.DACAN_BUILD}))
                 z.writestr(setup.EXE, b"engine")
             eng, _ = quiet(setup.get_prebuilt, folder, {"arch": 89}, "gpu")
         self.assertEqual(eng, self.root / "engine")
@@ -276,7 +277,7 @@ class Engine(unittest.TestCase):
 
     def test_an_installed_engine_is_kept(self):
         (self.root / "engine" / "BUILD.json").write_text(json.dumps(
-            {"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89]}))
+            {"version": ".".join(map(str, setup.MIN_ENGINE)), "archs": [89], "dacan": setup.DACAN_BUILD}))
         (self.root / "engine" / setup.EXE).write_bytes(b"old")
 
         def urlopen(req, timeout=None):

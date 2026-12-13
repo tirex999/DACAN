@@ -1,5 +1,23 @@
 # Installing DACAN for a user (instructions for AI agents)
 
+## Public release 0.52.3
+
+- **Qwen4-35B** uses the [Linux SM75 package and 35B instructions](QWEN4-35B.md).
+- **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
+  [The compatible CUDA 13 engine](https://github.com/tirex999/DACAN/releases/tag/v0.46) is pinned to 0.46. Use the NVIDIA driver
+  required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
+- The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
+  source-based Docker builds in the older notes require additional sources and are outside this binary release.
+
+Use the current [installation steps](../README.md#install), confirm the selected model and check
+`dacan --version` before starting. Verify `GET /health` and a short completion. Do not fetch an
+unrelated engine when the matching archive is unavailable.
+
+## Archived setup reference
+
+<details>
+<summary>Earlier workflow and platform notes</summary>
+
 This page is written for an AI coding assistant (Claude Code, Cursor, Codex, GitHub Copilot, ...) that a user asked to
 set up DACAN on their PC. DACAN runs the Qwen3.8-Flash-Next model locally on one NVIDIA or AMD graphics card plus
 system RAM, and serves an OpenAI- and Anthropic-compatible API on `http://127.0.0.1:8080`. The human-oriented
@@ -57,10 +75,10 @@ If the PC does not meet them, say which part is missing and stop.
 ## 2. Get DACAN
 
 ```
-git clone https://github.com/Niko1221/Strata.git
+git clone https://github.com/tirex999/DACAN.git
 ```
 
-Without git: download https://github.com/Niko1221/Strata/archive/refs/heads/main.zip and unzip it. Pick a drive with
+Without git: download https://github.com/tirex999/DACAN/archive/refs/heads/main.zip and unzip it. Pick a drive with
 enough free space: the model files go to a `DACAN-data` folder **next to** the DACAN folder (or `--data-dir <path>`
 on another drive).
 
@@ -191,10 +209,12 @@ line when it is ready; the engine log is `dacan-<model>.log` in the DACAN folder
 | Python or build tools could not be installed | Install what the message names (links are printed), then rerun. |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) and the [full table](DETAILS.md#troubleshooting). If it still fails,
-collect `dacan-<model>.log` and the setup output, and suggest an issue at https://github.com/Niko1221/Strata/issues.
+collect `dacan-<model>.log` and the setup output, and suggest an issue at https://github.com/tirex999/DACAN/issues.
 
 ## Alternative: the MCP server
 
 DACAN also has an MCP server, so an AI tool can check, install, start and stop DACAN through tool calls
 (`dacan_status`, `dacan_models`, `dacan_install`, `dacan_start`, `dacan_stop`, `dacan_logs`) instead of the
 shell commands above. See [MCP_SERVER.md](MCP_SERVER.md).
+
+</details>

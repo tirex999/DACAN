@@ -432,7 +432,7 @@ run it; the report below is from a community machine: an RX 6900 XT 16 GB (gfx10
   N = 10240, T = 7313, K = 2560). `DACAN_HIP_PROMPT_F16=1` (opt-in, off by default; the engine prints a tip on gfx103x) runs the 16-bit prompt GEMMs FP16 in and out;
   unset is the old path. `DACAN_DBG_NAN=1` also counts the non-finite FP16 outputs (a sum past 65504). The output is not bit-identical to it (an FP16 rounding of each GEMM's output replaces the BF16 rounding of
   the BF16 GEMMs' activations); what the distribution check showed and did not show is in
-  [bench/results/2026-10-04-rdna2-fp16-prompt](../bench/results/2026-10-04-rdna2-fp16-prompt/README.md). Measured on a
+  bench/results/2026-10-04-rdna2-fp16-prompt (archived run `2026-10-04-rdna2-fp16-prompt`). Measured on a
   second community machine - 2x RX 6900 XT 16 GB (one card for these numbers), Ryzen 5 5600X (6 cores, AVX2), 128 GB,
   Ubuntu 26.04, ROCm 10.0.0, engine 0.1.39 built by hand with `-DDACAN_PREFILL_MMQ=ON` as setup does, GSQ-RCO IQ3_S:
   a 9.4K / 34.7K / 105.8K-token prompt reads at 744 / 915 / 926 tok/s instead of 439 / 466 / 461; decode is unchanged.
@@ -451,7 +451,7 @@ run it; the report below is from a community machine: an RX 6900 XT 16 GB (gfx10
   tool calls work, decode 15-19 tok/s, the HIP ctest passes apart from tests that need files a public checkout lacks.
   Prompts read at about 125-130 tok/s on plain hipBLAS and 1.5-1.7x faster with `tools/hip/gfx1150-hipblaslt-100401.txt` (ROCm 7.14.1's
   hipBLASLt; 3.6K tokens 124 -> 216 tok/s, 7K 130 -> 226 tok/s, decode unchanged):
-  [bench/results/2026-10-07-community-gfx1150](../bench/results/2026-10-07-community-gfx1150/README.md).
+  bench/results/2026-10-07-community-gfx1150 (archived run `2026-10-07-community-gfx1150`).
   Setup does not install for it yet (an integrated Radeon other than Strix Halo is named and not supported): build by hand with `-DCMAKE_HIP_ARCHITECTURES=gfx1150`
   and point `DACAN_HIPBLASLT_TUNING` at the table yourself.
 - **gfx1152** (Radeon 860M / 840M, Ryzen AI 300 "Krackan", #1625): in CMake's unvalidated list like gfx1150, so
@@ -594,7 +594,7 @@ Shipped tables:
   the passes. Every row beats plain hipBLAS, 1.55-22.6x per GEMM (geometric mean 4.5x), and `DACAN_HIPBLASLT_VERBOSE=1` reported
   no fallbacks over prompts of 28-7,880 tokens. Setup does not use it (it does not install for gfx1150): point
   `DACAN_HIPBLASLT_TUNING` at it. Measurements and the per-row timings:
-  [bench/results/2026-10-07-community-gfx1150](../bench/results/2026-10-07-community-gfx1150/README.md).
+  bench/results/2026-10-07-community-gfx1150 (archived run `2026-10-07-community-gfx1150`).
 
 Calibrated on my PC and kept in this checkout, not shipped: `gfx1201-hipblaslt-100401.txt`, a Radeon AI PRO
 R9700 (gfx1201, 32 GB, 1002:7551) on a Ryzen 9 9950X3D with 62 GiB RAM, CachyOS (kernel 7.3.0-rc6-1-cachyos-rc,

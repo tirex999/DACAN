@@ -295,6 +295,10 @@ class WhatARefusalDoesToTheCaller(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         (Path(self.tmp.name) / "engine").mkdir(parents=True, exist_ok=True)
+        for patch in (mock.patch.object(setup, "ROOT", Path(self.tmp.name)),
+                      mock.patch.object(setup.urllib.request, "urlopen", return_value=mock.MagicMock())):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def fake_download(self, url, dst, what=None):
         with zipfile.ZipFile(dst, "w") as z:
