@@ -16,6 +16,18 @@ Verified by A/B on the stand, numbers below.
   is still switched on by `"DACAN_QFUSE": "1"` in the config `env`. Journal line:
   `--batch 0: DACAN_QFUSE=0 by default`.
 
+## The garbage investigated through the log (Vadim: "read the model logs")
+
+32 degeneration dumps in one day (00:51–08:56): **32/32 have thinking on and tools attached**; prompt length
+does not matter (2,180…494,443 tokens), nor history (1…1,125 messages). The loops are almost all in the
+reasoning (the server's recovery cuts them at 512–4,096 tokens), twice in the answer. No loops without
+tools. The trigger is the "tools + thinking" mode, not context.
+
+**Mitigation measured on 5 prone questions:** `reasoning_budget_tokens: 4096` (thinking gets cut, the
+answer always has room) + `repeat_stop_tokens: 64` (a one-token loop is cut four times earlier than the
+former 256). 5/5 readable answers, 4 clean endings, 1 repeat cut, 0 dumps. presence_penalty 0.5 was tried
+separately — worse (2/5 loops, "…." tic), removed.
+
 ## Also
 
 - The three degeneration dumps (`/tmp/dacan_degen_*.json`) share a trait: tools + thinking. A request with a
