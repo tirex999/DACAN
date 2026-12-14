@@ -27,7 +27,7 @@ hf download tirex999/Qwen4-35B-A3B-DACAN --local-dir qwen4/weights
 (cd qwen4/weights && grep -E '  (Qwen4-.*\.gguf|pack/.*)$' SHA256SUMS | sha256sum -c -)
 (cd qwen4/weights/mtp-q8-small && sha256sum -c SHA256SUMS)
 python tools/prepare_qwen4_35b.py qwen4/weights qwen4/engine/dacan qwen4/run
-python serve/server.py --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
+python serve/server.py --engine dacan --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
 ```
 
 Confirm engine **0.53** before loading the model (`qwen4/engine/dacan --version`) and that the checkout is server 0.54 or newer (the 0.53.1 server failed to start when a config had `--batch` and a `sampling` block). The first load can take several minutes.

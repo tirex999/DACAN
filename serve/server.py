@@ -6894,7 +6894,9 @@ def check_request_sampling(req) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", choices=["mock", "dacan"], default="mock")
+    ap.add_argument("--engine", choices=["mock", "dacan"], default=None,
+                    help="mock (scripted stub, for clients and tests) or dacan (the real engine); default: dacan "
+                         "when --config is given, mock otherwise")
     ap.add_argument("--config", help="dacan engine config (JSON: exe, args, cwd, tokenizer, model_name), "
                                      "written by setup.py")
     ap.add_argument("--host", default=None,
@@ -6940,6 +6942,11 @@ def main() -> int:
                          "[{\"gpus\": [0, 1]}, {\"gpus\": [2, 3]}])")
     a = ap.parse_args()
     cfg = json.loads(Path(a.config).read_text(encoding="utf-8-sig")) if a.config else {}   # Notepad adds a BOM
+    # 15.12.2026 (урок ailab: человек запустил команду из docs/QWEN4-35B.md с --config и без --engine): при --config
+    # движок сам становится dacan, иначе сервер молча поднимал тестовую заглушку mock — GPU не грузился, ответы
+    # были заготовленными («13 tokens in 0 s»). --engine, указанный явно, всегда важнее.
+    if a.engine is None:
+        a.engine = "dacan" if a.config else "mock"
     lift_reasoning_effort_arg(cfg)
     if a.replicas is not None:
         cfg["replicas"] = a.replicas
