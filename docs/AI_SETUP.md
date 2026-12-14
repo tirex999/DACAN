@@ -2,7 +2,9 @@
 
 ## Public release 0.54
 
-- **Qwen4-35B** uses the [Linux SM75 package and 35B instructions](QWEN4-35B.md).
+- **Qwen4-35B** uses the [Linux SM75 package and 35B instructions](QWEN4-35B.md): the ready-made engine needs
+  **Ubuntu 26.04 or newer** (glibc 2.43+) and Turing (SM 7.5) cards only — check `ldd --version` and the GPU
+  compute capability before downloading; on Ubuntu 24.04 or RTX 30/40/50 the engine will not start.
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
   [The compatible CUDA 13 engine](https://github.com/tirex999/DACAN/releases/tag/v0.46) is pinned to 0.46. Use the NVIDIA driver
   required by [the current README](../README.md#what-you-need) and keep the two model directories separate.

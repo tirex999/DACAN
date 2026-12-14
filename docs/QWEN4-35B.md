@@ -9,6 +9,13 @@ The reference configuration uses one active request, a 22/18 layer split, INT8 K
 and the PLE table need substantial system RAM. This example starts a text server
 bound to localhost. It does not configure image input.
 
+**Requirements of the ready-made engine.** The 35B archive is built against **glibc 2.43** and for
+**Turing (SM 7.5) only**: it needs **Ubuntu 26.04 or newer** (or another distribution with glibc 2.43+).
+On Ubuntu 24.04 (glibc 2.39) the engine stops at start with `libm.so.6: version GLIBC_2.43 not found`;
+on RTX 30/40/50 cards it stops with a *no kernel image* error — a build for older glibc and newer cards
+is not published yet. Check before downloading: `ldd --version` (2.43 or newer) and
+`nvidia-smi --query-gpu=name,compute_cap --format=csv` (compute capability 7.5).
+
 From the root of the public [DACAN checkout](https://github.com/tirex999/DACAN), use Python 3.10+ and a
 CUDA 13 installation with `libcudart.so.13` and `libcublas.so.13`. Install the Hugging
 Face CLI if `hf` is unavailable. Use a new working directory for this model.

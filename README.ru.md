@@ -14,7 +14,7 @@
 
 | Модель | Где запускать | Бинарник и установка |
 |---|---|---|
-| Qwen4-35B-A3B | Linux x64, CUDA 13, SM 7.5 | [Движок 0.53](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip) · [Запуск 35B](docs/QWEN4-35B.md) |
+| Qwen4-35B-A3B | Linux x64 (**Ubuntu 26.04+**, glibc 2.43+), CUDA 13, SM 7.5 (только Turing) | [Движок 0.53](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip) · [Запуск 35B](docs/QWEN4-35B.md) |
 | Qwen3.8-Flash-Next и Swift 1.5, 125B | Linux и Windows x64, NVIDIA | [Движок 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Установщик](#установка) |
 
 Версия сервера в этом релизе — **0.54**. Команда `dacan --version` показывает версию выбранного движка.
