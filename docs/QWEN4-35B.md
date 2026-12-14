@@ -2,7 +2,7 @@
 
 ## Linux x64 and two 22 GiB RTX 2080 Ti cards
 
-Use the [35B CUDA 13 archive](https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip) for SM 7.5 and the
+Use the [35B CUDA 13 archive](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip) for SM 7.5 and the
 [DACAN NVFP4 + Q8 weights](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN). The 125B installer downloads a different executable.
 The reference configuration uses one active request, a 22/18 layer split, INT8 KV,
 131,072 resident tokens and a logical context of 1,048,576 tokens. Long contexts
@@ -18,7 +18,8 @@ python3 -m venv .venv-35b
 source .venv-35b/bin/activate
 python -m pip install -r requirements.txt huggingface_hub
 mkdir -p qwen4/engine
-curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip' -o qwen4/engine.zip
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip' -o qwen4/engine.zip
+echo 'dd69341eca075fec767d925c1b674ef147399cbe1eb6c766f9d450f2c224e341  qwen4/engine.zip' | sha256sum -c -
 unzip -n qwen4/engine.zip -d qwen4/engine
 chmod +x qwen4/engine/dacan
 qwen4/engine/dacan --version
@@ -29,7 +30,7 @@ python tools/prepare_qwen4_35b.py qwen4/weights qwen4/engine/dacan qwen4/run
 python serve/server.py --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
 ```
 
-Confirm engine **0.49** before loading the model. The first load can take several minutes.
+Confirm engine **0.53** before loading the model. The first load can take several minutes.
 Check `curl -fsS http://127.0.0.1:8000/health` for `loaded: true`, then send a request.
 
 ```bash
@@ -43,6 +44,24 @@ expert profile, and writes a new configuration directory. If the expert index us
 the earlier `-Swift-` spelling, it creates a relative symlink for shard 2 without
 overwriting any file. Keep both downloaded shards, `pack/`, `mtp-q8-small/` and
 `mtp-draft-vocab.bin` together. The tokenizer uses the GGUF chat template.
+
+## What changed in 0.53
+
+For the default 35B profile the MTP drafter now computes up to three predictions
+for each fresh pair of windows. One can extend the first window. Two can supply
+the first token and the draft of the second window. The verifier still decides
+which tokens to emit. Larger draft windows retain their original capacity.
+
+The CUDA kernel for the 512-channel NVFP4 down projection processes two rows per
+warp and keeps the original addition order. Set `DACAN_QWEN4_DOWN16=0` before
+starting the engine to compare with the previous kernel. The expert dispatch
+code also distinguishes the number of expert groups from the number of routed
+rows. Use the default `DACAN_QWEN4_TP_MOE=0` for this profile. The experimental
+`reduce` path can change the output tokens.
+
+Use `DACAN_DECODE_TIMING=1` to print the number of fresh chains, the draft
+budget and the time spent waiting for MTP at the end of each window. Measure
+throughput again with timing disabled for normal use.
 
 ## Comparing the MTP draft head
 

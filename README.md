@@ -1,6 +1,6 @@
 # DACAN (Дацан)
 
-**Qwen4-35B-A3B (our DACAN quant), 2 × 22 GiB RTX 2080 Ti:** greedy decode through the server — **129.7–134.4 tok/s** on a 4,096-token prompt, 128 tokens; with 48–70K-token prompts in the same minutes, **106–135 tok/s**. 46 of 63 MTP drafts accepted. Measured 13.12.2026, release 0.52.3, MTP draft head `mtp-q8-small`, `--spec 2`. [The build, the timings and their price](docs/QWEN4-35B.md).
+**DACAN 0.53 for Qwen4-35B-A3B** · Linux x64, CUDA 13, SM 7.5. This release optimizes the NVFP4 expert down projection and shortens the MTP chain for two windows. [Install and test 35B](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 
@@ -15,13 +15,11 @@ web chat.
 
 | Model | Platform | Engine and setup |
 |---|---|---|
-| Qwen4-35B-A3B | Linux x64, CUDA 13, SM 7.5 | [Engine 0.49](https://github.com/tirex999/DACAN/releases/download/v0.52.3/dacan-linux-x64.zip) · [35B guide](docs/QWEN4-35B.md) |
+| Qwen4-35B-A3B | Linux x64, CUDA 13, SM 7.5 | [Engine 0.53](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip) · [35B guide](docs/QWEN4-35B.md) |
 | Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | [Engine 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Installer](#install) |
 
-This release ships server **0.52.3**. Run `dacan --version` to identify the engine.
+This release ships server **0.53**. Run `dacan --version` to identify the engine.
 The public tree contains the [MIT-licensed](LICENSE) installer and server. Engines ship as binaries.
-In the v0.52.3 Linux ZIP, `BUILD.json` carries a stale version label. The 35B executable reports 0.49.
-
 ## Our quant: Qwen4-35B-A3B-DACAN
 
 The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
