@@ -2,19 +2,20 @@
 
 ## Linux x64 and two 22 GiB RTX 2080 Ti cards
 
-Use the [35B CUDA 13 archive](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip) for SM 7.5 and the
+Use the [portable 35B CUDA 13 engine](https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin) and the
 [DACAN NVFP4 + Q8 weights](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN). The 125B installer downloads a different executable.
 The reference configuration uses one active request, a 22/18 layer split, INT8 KV,
 131,072 resident tokens and a logical context of 1,048,576 tokens. Long contexts
 and the PLE table need substantial system RAM. This example starts a text server
 bound to localhost. It does not configure image input.
 
-**Requirements of the ready-made engine.** The 35B archive is built against **glibc 2.43** and for
-**Turing (SM 7.5) only**: it needs **Ubuntu 26.04 or newer** (or another distribution with glibc 2.43+).
-On Ubuntu 24.04 (glibc 2.39) the engine stops at start with `libm.so.6: version GLIBC_2.43 not found`;
-on RTX 30/40/50 cards it stops with a *no kernel image* error — a build for older glibc and newer cards
-is not published yet. Check before downloading: `ldd --version` (2.43 or newer) and
-`nvidia-smi --query-gpu=name,compute_cap --format=csv` (compute capability 7.5).
+**Requirements of the ready-made engine.** The portable engine (v0.53.2) is built against **glibc 2.38**
+and carries kernels for **SM 7.5 / 8.0 / 8.6 / 8.9 / 9.0 / 12.0a**: it runs on **Ubuntu 24.04 or newer**
+and RTX 20/30/40/50 series with a current NVIDIA driver and CUDA 13 libraries. Check before downloading:
+`ldd --version` (2.38 or newer) and `nvidia-smi --query-gpu=name,compute_cap --format=csv`. The older
+[v0.53 archive](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip)
+is kept for Ubuntu 26.04 (glibc 2.43+) systems with Turing (SM 7.5) cards: on Ubuntu 24.04 it stops with
+`libm.so.6: version GLIBC_2.43 not found`, on RTX 30/40/50 with a *no kernel image* error.
 
 From the root of the public [DACAN checkout](https://github.com/tirex999/DACAN), use Python 3.10+ and a
 CUDA 13 installation with `libcudart.so.13` and `libcublas.so.13`. Install the Hugging
@@ -25,9 +26,8 @@ python3 -m venv .venv-35b
 source .venv-35b/bin/activate
 python -m pip install -r requirements.txt huggingface_hub
 mkdir -p qwen4/engine
-curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip' -o qwen4/engine.zip
-echo 'dd69341eca075fec767d925c1b674ef147399cbe1eb6c766f9d450f2c224e341  qwen4/engine.zip' | sha256sum -c -
-unzip -n qwen4/engine.zip -d qwen4/engine
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin' -o qwen4/engine/dacan
+echo '941aac7b616e203efcef16992d1c780045ae6bcbe34db50eb4afffd1a3d8d60e  qwen4/engine/dacan' | sha256sum -c -
 chmod +x qwen4/engine/dacan
 qwen4/engine/dacan --version
 hf download tirex999/Qwen4-35B-A3B-DACAN --local-dir qwen4/weights
