@@ -210,7 +210,15 @@ LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads
 # "LIST/python/pid" word salad, then the right report: not one token repeated (so #606 never fired) and not exactly
 # periodic until late. Measured distinct-word share over 1,000 words: 0.02-0.15 for that output, 0.29-0.48 for normal
 # cron answers. Below this share a 1,000-word answer window is a degenerated reply, not prose.
-ANSWER_DIVERSITY_MIN = 0.18
+# 14.12.2026: that share counts punctuation as tokens, and a code answer is mostly repeated punctuation
+# (a clean camera-matrix reply measured 0.10 mixed but 0.49 on words alone) — the guard cut healthy code at
+# 3.5K and 13.7K tokens. Both shares must now be poor: the salad scores 0.04-0.10 on both, code has one healthy.
+ANSWER_DIVERSITY_MIN = 0.12
+ANSWER_DIVERSITY_WORDS_MIN = 0.20
+# 14.12.2026: a code answer is legitimately poor in distinct words, and all three false cuts (04:31-05:25) were
+# inside ```-blocks: the share check is skipped while a fence is open, and outside code it needs this many bad
+# checks in a row (an already looping salad stays bad for thousands of tokens, code recovers between functions).
+ANSWER_CONFIRM_CHECKS = 3
 # The same day: the xakep-watch cron got 1,904 U+FFFD characters in a row (a broken detokenisation, period 1) —
 # shorter than LOOP_TAIL_CHARS and with fewer than 1,000 words, so both earlier tests missed it.  A short tail that
 # is strictly periodic, or a tail dense in U+FFFD (normal text has none), is a degenerated answer.
@@ -321,7 +329,7 @@ VISION_READY_S = _timeout_env("DACAN_VISION_READY_S", 300.0)
 VISION_ENCODE_S = _timeout_env("DACAN_VISION_ENCODE_S", 300.0)
 ENGINE_READY_S = _timeout_env("DACAN_ENGINE_READY_S", 900.0)
 # This service release (the engine reports its own version and wins in "version"); shown next to it in About.
-SERVICE_VERSION = "0.53"
+SERVICE_VERSION = "0.53.1"
 
 
 # ------------------------------------------------------------------------------------------------ engines
@@ -3291,8 +3299,10 @@ def slot_save_dir(value, base: str | None = None) -> str:
 class Service:
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
-                 fit_max_tokens: bool = False):
+                 fit_max_tokens: bool = False, system_prompt: str = ""):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
+        # the config's `system_prompt`: put in front of a request that carries no system message of its own
+        self.system_prompt = system_prompt
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
         self.fit_max_tokens = fit_max_tokens          # --fit-max-tokens: clamp the output cap instead of 400
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
@@ -3363,6 +3373,12 @@ class Service:
         # parser - from its chat template (frontend.model_format); Qwen's is <|im_end|> and <|endoftext|> as before
         self.fmt = model_format(getattr(template, "source", "") or "")
         self.stop_ids = set(t for s in self.fmt.end_tokens for t in tokenizer.encode(s, parse_special=True))
+
+    def inject_system(self, messages: list[dict]) -> list[dict]:
+        """The config's `system_prompt` in front of a request without its own first system message."""
+        if not self.system_prompt or (messages and messages[0].get("role") == "system"):
+            return messages
+        return [{"role": "system", "content": self.system_prompt}] + messages
 
     def loaded(self) -> bool:
         return not hasattr(self.engine, "alive") or self.engine.alive()
@@ -4369,6 +4385,7 @@ class Service:
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         answer_text, answer_tail, next_answer_check = "", "", LOOP_CHECK_EVERY   # the answer's own guard
+        answer_bad_run = 0                                                         # consecutive poor-share checks
         answer_loop = False             # the answer-side guard fired (not #606's run of one token)
         loop_wrap = False               # "recover" with no xhigh sentence to swap: the loop closes the thinking
         raw_ids = []                                    # every generated id (DACAN_DEBUG: dump raw model text)
@@ -4553,9 +4570,18 @@ class Service:
                                         short[p:] == short[:-p]
                                         for p in range(1, ANSWER_TAIL_SHORT_PERIOD + 1)))
                                     bad = answer_tail[-1024:].count("�") >= ANSWER_BAD_CHARS_MIN
-                                    if periodic or periodic_short or bad or (
-                                            len(answer_words) >= 1000 and
-                                            len(set(answer_words[-1000:])) / 1000 < ANSWER_DIVERSITY_MIN):
+                                    answer_pure = [w for w in answer_words if w[0].isalnum() or w[0] == "_"]
+                                    answer_mix_share = (len(set(answer_words[-1000:])) / 1000
+                                                        if len(answer_words) >= 1000 else 1.0)
+                                    answer_word_share = (len(set(answer_pure[-1000:])) / 1000
+                                                         if len(answer_pure) >= 1000 else 1.0)
+                                    in_fence = answer_text.count("```") % 2 == 1
+                                    if not in_fence and answer_mix_share < ANSWER_DIVERSITY_MIN and \
+                                            answer_word_share < ANSWER_DIVERSITY_WORDS_MIN:
+                                        answer_bad_run += 1
+                                    else:
+                                        answer_bad_run = 0
+                                    if periodic or periodic_short or bad or answer_bad_run >= ANSWER_CONFIRM_CHECKS:
                                         repeated = answer_loop = True
                                         break
                                 if budget and parser.state == "reasoning":
@@ -4697,8 +4723,10 @@ class Service:
                         except Exception as _dump_e:
                             print(f"[dacan] degeneration dump failed: {_dump_e}", flush=True)
                         if answer_loop:
-                            print(f"[dacan] the answer degenerated (a periodic tail, a U+FFFD run, or a "
-                                  f"distinct-word share below {ANSWER_DIVERSITY_MIN} over 1,000 words) at {n} "
+                            print(f"[dacan] the answer degenerated (a periodic tail, a U+FFFD run, or shares "
+                                  f"below {ANSWER_DIVERSITY_MIN}/{ANSWER_DIVERSITY_WORDS_MIN} over 1,000 tokens "
+                                  f"outside code for {ANSWER_CONFIRM_CHECKS} checks in a row; last "
+                                  f"{answer_mix_share:.3f}/{answer_word_share:.3f}) at {n} "
                                   "tokens: ended as \"length\"", flush=True)
                         else:
                             print(f"[dacan] the reply repeated one token ({self.tok.decode([run_tok])!r}) "
@@ -6043,6 +6071,7 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "openai")
             bias_api.normalize(req.get("logit_bias"), len(getattr(svc.tok, "tokens", ())) or None)
             messages, tools, kw = openai_to_messages(req)
+            messages = svc.inject_system(messages)
             self._no_local_images(messages)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
                 tools = None
@@ -6278,6 +6307,7 @@ def make_handler(svc: Service):
             read for the same request, rendered and tokenized - the model does not run."""
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            messages = svc.inject_system(messages)
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
             self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw))})
@@ -6286,6 +6316,7 @@ def make_handler(svc: Service):
             svc.load()
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            messages = svc.inject_system(messages)
             self._no_local_images(messages)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # Anthropic's {"type": "none"}: no tools offered
                 tools = None
@@ -7002,7 +7033,8 @@ def main() -> int:
     svc = Service(engine, tok, template,
                   model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
-                  fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
+                  fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True,
+                  system_prompt=str(cfg.get("system_prompt") or ""))
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
     if cfg.get("prevent_sleep") is not None and not isinstance(cfg["prevent_sleep"], bool):
         raise SystemExit(f"[dacan] config \"prevent_sleep\" must be true or false, not {cfg['prevent_sleep']!r}")

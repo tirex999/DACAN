@@ -306,6 +306,38 @@ def free_vram_mib(index=0, amd=False):
 
 
 # ------------------------------------------------------------------------------------------------ CPU / RAM
+TOPOLOGY = "/sys/devices/system/cpu"
+
+
+def _affinity_threads():
+    """Logical CPUs this process may actually run on: a container's cpuset is narrower than the host's."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+def _affinity_cores():
+    """Physical cores behind those CPUs, from the topology files; None when they cannot be read.
+
+    14.12.2026: the monitor reported psutil's logical=False - the whole host's cores (64) - while the container's
+    cpuset allowed 68 threads, so the page showed more cores than threads. Count only our own CPUs.
+    """
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except AttributeError:
+        return None
+    cores = set()
+    for c in cpus:
+        try:
+            pkg = open(f"{TOPOLOGY}/cpu{c}/topology/physical_package_id").read().strip()
+            core = open(f"{TOPOLOGY}/cpu{c}/topology/core_id").read().strip()
+        except OSError:
+            return None
+        cores.add((pkg, core))
+    return len(cores) or None
+
+
 def _cpu_name():
     if os.name == "nt":
         try:
@@ -393,6 +425,10 @@ class _Sockets:
             for d in os.listdir(self.BASE):
                 if d.startswith("node") and d[4:].isdigit():
                     cpus = _cpu_list(open(f"{self.BASE}/{d}/cpulist").read())
+                    try:
+                        cpus = [c for c in cpus if c in os.sched_getaffinity(0)]   # only ours (a container's cpuset)
+                    except AttributeError:
+                        pass
                     if cpus:
                         self.nodes.append((int(d[4:]), cpus))
         except (OSError, ValueError):
@@ -475,8 +511,8 @@ class Telemetry:
             "gpu_note": ("no GPU load or VRAM readings for AMD cards on Windows yet (Linux reads them from the amdgpu "
                          "driver); the engine's own VRAM figures are in its log" if amd and not self.gpu.ok() else None),
             "cpu_name": _cpu_name(),
-            "cores": (self.ps.cpu_count(logical=False) if self.ps else None) or None,
-            "threads": os.cpu_count(),
+            "cores": _affinity_cores(),
+            "threads": _affinity_threads(),
             "psutil": self.ps is not None,
             "gpus": gstatic,
             "sockets": [{"node": n, "threads": len(c)} for n, c in self.sockets.nodes] if self.sockets else [],
