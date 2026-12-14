@@ -30,7 +30,7 @@ python tools/prepare_qwen4_35b.py qwen4/weights qwen4/engine/dacan qwen4/run
 python serve/server.py --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
 ```
 
-Confirm engine **0.53** before loading the model. The first load can take several minutes.
+Confirm engine **0.53** before loading the model (`qwen4/engine/dacan --version`) and that the checkout is server 0.54 or newer (the 0.53.1 server failed to start when a config had `--batch` and a `sampling` block). The first load can take several minutes.
 Check `curl -fsS http://127.0.0.1:8000/health` for `loaded: true`, then send a request.
 
 ```bash

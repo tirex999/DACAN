@@ -1,6 +1,6 @@
 <h1 align="center">DACAN</h1>
 
-**DACAN 0.53** · [Qwen4-35B · 35B 安装说明 · Linux SM75](docs/QWEN4-35B.md) · [Flash / Swift 125B · Windows & Linux · v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)
+**DACAN 0.54** · [Qwen4-35B · 35B 安装说明 · Linux SM75](docs/QWEN4-35B.md) · [Flash / Swift 125B · Windows & Linux · v0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46)
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
 

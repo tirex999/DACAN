@@ -1,6 +1,6 @@
 # Installing DACAN
 
-## Public release 0.53
+## Public release 0.54
 
 - **Qwen4-35B** uses the [Linux SM75 package and 35B instructions](QWEN4-35B.md).
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
