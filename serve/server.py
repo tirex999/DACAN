@@ -719,8 +719,11 @@ class DacanEngine:
         self.__dict__.setdefault("_tl", threading.local()).request_started = started
 
     def __init__(self, exe: str, args: list[str], cwd: str | None = None, log: str | None = None,
-                 env: dict | None = None, lazy: bool = False, cpus: list[int] | None = None):
+                 env: dict | None = None, lazy: bool = False, cpus: list[int] | None = None,
+                 sampling_defaults: dict | None = None):
         self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
+        # the run config's `sampling` block: a default logit_bias cannot ride --batch (see init below)
+        self.sampling_defaults = dict(sampling_defaults or {})
         self._cache_hints = None
         if (env or os.environ).get("DACAN_CACHE_ADMISSION_HINTS") == "1":
             from serve.admission import AdmissionHints
@@ -6825,7 +6828,8 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
         rc = rp.replica_cfg(cfg, i, groups[i])
         try:
             engines[i] = DacanEngine(exe, engine_args(rc, parking=parking) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
-                                      env=child_env(rc), lazy=lazy, cpus=cpus[i] if cpus else None)
+                                      env=child_env(rc), lazy=lazy, cpus=cpus[i] if cpus else None,
+                                      sampling_defaults=sampling_defaults_from_config(rc))
         except BaseException as e:        # noqa: BLE001
             errors.append((i, e))
     rc0 = rp.replica_cfg(cfg, 0, groups[0])
@@ -7019,7 +7023,7 @@ def main() -> int:
             engine = start_replicas(cfg, groups, exe, effort_end or [], lazy, parking=parking)
         else:
             engine = DacanEngine(exe, engine_args(cfg, parking=parking) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
-                                  env=env, lazy=lazy)
+                                  env=env, lazy=lazy, sampling_defaults=sampling_defaults)
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
         warn_tight_ram(engine.info.get("arena_mib"))
         note = desktop_vram_note(cfg.get("backend"), engine.info.get("vram_free_mib"), engine.spawn[1],
