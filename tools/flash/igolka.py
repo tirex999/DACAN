@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 URL = "http://127.0.0.1:8000"
-LOG = "/q/flash_2110/dacan2-flash-nvfp4-engine.log"
+LOG = os.environ.get("DACAN_ENGINE_LOG", "/tmp/dacan-engine.log")
 a = sys.argv[1:]
 N = int(a[0])
 depths = [float(x) for x in (a[a.index("--depths") + 1] if "--depths" in a else "5,25,50,75,95").split(",")]

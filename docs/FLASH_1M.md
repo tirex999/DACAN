@@ -2,7 +2,7 @@
 
 🇬🇧 **English** | 🇷🇺 [Русский](FLASH_1M.ru.md)
 
-Measured on 27.10.2026 on the DACAN service of the .105 node (CT 200). The engine is `dacan_odin` (branch `minimax-m3`).
+Measured on 27.10.2026 on our DACAN stand. The engine is `dacan_odin`.
 The model is Qwen3.8-Flash-Next NVFP4 + Q8 on 2× RTX 2080 Ti 22 GB (NVLink), 2× Xeon Ice Lake-SP ES, 384 GB RAM.
 
 ## How the service holds 1M
@@ -72,7 +72,7 @@ the code: the head was simply trained on other angles.
 
 | file | what |
 |---|---|
-| `/root/dacan2s/dacan2_flash_odin.json` | **now**: 1M + YaRN×4 + the loop guard (md5 c06c939d) |
+| `dacan2_flash_odin.json` | **now**: 1M + YaRN×4 + the loop guard (md5 c06c939d) |
 | `dacan2_flash_odin.json.bak_pered_1m_2710` | 512K without YaRN + the loop guard (95ef46d2) |
 | `dacan2_flash_odin.json.bak_pered_petli_2710` | 512K without YaRN, no guard (the morning of 27.10) |
 

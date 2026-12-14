@@ -2,7 +2,7 @@
 
 🇬🇧 [English](FLASH_1M.md) | 🇷🇺 **Русский**
 
-Замеры 27.10.2026 на службе DACAN узла .105 (CT 200). Движок `dacan_odin` (ветка `minimax-m3`). Модель
+Замеры 27.10.2026 на нашем стенде DACAN. Движок `dacan_odin`. Модель
 Qwen3.8-Flash-Next NVFP4 + Q8, 2× RTX 2080 Ti 22 ГБ (NVLink), 2× Xeon Ice Lake-SP ES, 384 ГБ ОЗУ.
 
 ## Как служба держит 1М
@@ -71,7 +71,7 @@ YaRN меняет углы всех позиций, а не только дал�
 
 | файл | что |
 |---|---|
-| `/root/dacan2s/dacan2_flash_odin.json` | **сейчас**: 1М + YaRN×4 + защита от петель (md5 c06c939d) |
+| `dacan2_flash_odin.json` | **сейчас**: 1М + YaRN×4 + защита от петель (md5 c06c939d) |
 | `dacan2_flash_odin.json.bak_pered_1m_2710` | 512К без YaRN + защита от петель (95ef46d2) |
 | `dacan2_flash_odin.json.bak_pered_petli_2710` | 512К без YaRN, без защиты (как утром 27.10) |
 
