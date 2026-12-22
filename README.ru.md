@@ -33,6 +33,10 @@
   (25 154 743 264 и 18 119 532 064 байт); проверка — `sha256sum -c SHA256SUMS`. MTP-голова-черновик для
   спекулятивного декода лежит там же в `mtp-q8-small/`, её словарь — `mtp-draft-vocab.bin`; `mtp-q2/` — та же голова
   в меньшем исходном формате Q2_0.
+- **Вариант с русской правкой:** **[tirex999/Qwen4-35B-A3B-DACAN-RU](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN-RU)** —
+  тот же квант, в выходную матрицу `output.weight` (lm_head) уже влита
+  [Russian-Fix-LoRA](https://huggingface.co/0xHgageface/Qwen4-35B-A3B-Russian-Fix-LoRA) (rank 1): голова + B×A в FP32,
+  затем Q8_0 как обычно; остальные тензоры байт-в-байт прежние. Адаптер уже внутри — повторно не подключать.
 - **Запуск 35B** описан в [отдельной инструкции](docs/QWEN4-35B.md). Мы проверяли две RTX 2080 Ti по 22 ГиБ. Данных для карт с 12 ГиБ пока нет.
 - **MTP.** В тестах 4K/128 с жадной выборкой диапазоны для Q8 и Q2 пересекались (111–124 и 118–124 ток/с). Доля принятых догадок составила 81–100% и 71–77% соответственно. Эти тесты не показывают ускорения от замены головы. Для сравнения с обычным декодом уберите `--mtp` и словарь согласно инструкции.
 
@@ -238,6 +242,8 @@ dacan --gpu 0,1 --blackwell on --blackwell-info
 - **[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**: Qwen4-35B-A3B как
   **NVFP4-эксперты + Q8** (DACAN), MTP-голова-черновик (`mtp-q8-small/`, `mtp-q2/`) и её словарь
   (`mtp-draft-vocab.bin`), файл зрения `mmproj/` — см. [Наш квант](#наш-квант-qwen4-35b-a3b-dacan) выше.
+- **[tirex999/Qwen4-35B-A3B-DACAN-RU](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN-RU)**: тот же квант NVFP4 + Q8,
+  в выходную матрицу (lm_head) влита Russian-Fix-LoRA.
 - **[tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Swift-1.5-Qwen3.8-Flash-Next-DACAN)**:
   Swift 1.5 в **NVFP4 + Q8 (DACAN)** и 8 бит (Q8_0).
 - **[tirex999/Qwen3.8-Flash-Next-DACAN](https://huggingface.co/tirex999/Qwen3.8-Flash-Next-DACAN)**: исходная модель в
