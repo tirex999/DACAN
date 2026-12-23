@@ -5376,6 +5376,11 @@ def main() -> int:
         if hip and WIN:
             fail("the older-CPU engine is compiled from source, and setup compiles the AMD engine on Linux only",
                  "use Linux for an AMD card on this CPU, or an NVIDIA card")
+        if not (ROOT / "src").is_dir():
+            fail("this PC has no AVX2: the ready-made DACAN engine for the 125B models needs AVX2 (Intel Haswell / "
+                 "AMD Ryzen and newer), and this folder has no engine source to compile",
+                 "Qwen4-35B has a ready-made engine for CPUs without AVX2: python3 tools/install_qwen4_35b.py "
+                 "(see docs/QWEN4-35B.md)")
         a.build = True
     if a.check:
         say()

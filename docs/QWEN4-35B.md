@@ -23,6 +23,35 @@ same speed. Check before downloading:
 is kept for Ubuntu 26.04 (glibc 2.43+) systems with Turing (SM 7.5) cards: on Ubuntu 24.04 it stops with
 `libm.so.6: version GLIBC_2.43 not found`, on RTX 30/40/50 with a *no kernel image* error.
 
+## Quick install and update
+
+From the root of the public [DACAN checkout](https://github.com/tirex999/DACAN) on the Linux x64 machine that
+will run the model:
+
+```bash
+python3 -m venv .venv-35b
+source .venv-35b/bin/activate
+python -m pip install -r requirements.txt huggingface_hub
+python tools/install_qwen4_35b.py --dir qwen4
+```
+
+The installer checks the CPU: on a CPU with AVX2 it takes `dacan-qwen4-35b-linux-x64-portable.bin`; on a CPU
+without AVX2 it takes `dacan-qwen4-35b-linux-x64-portable-sse42.bin` from the same release, so nothing has to
+be chosen by hand. It verifies the engine's SHA-256, downloads the weights into `qwen4/weights`, runs
+`tools/prepare_qwen4_35b.py` (creating `qwen4/run/qwen4.json`) and prints the server command. Run the same
+command again to update: an engine that already matches the release SHA-256 is kept, a missing or different
+one is downloaded again, and existing weight files and the prepared config are kept. Useful options:
+`--engine-only`, `--weights-only`, `--no-mtp`, `--verify-weights` (reads all weights against `SHA256SUMS`),
+`--force-sse42`, `--force-prepare`, `--help`.
+
+Then start the server and check it:
+
+```bash
+python serve/server.py --engine dacan --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
+```
+
+## Manual install
+
 From the root of the public [DACAN checkout](https://github.com/tirex999/DACAN), use Python 3.10+ and a
 CUDA 13 installation with `libcudart.so.13` and `libcublas.so.13`. Install the Hugging
 Face CLI if `hf` is unavailable. Use a new working directory for this model.

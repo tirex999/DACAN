@@ -38,7 +38,7 @@ The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
   the same quant with the [Russian-Fix-LoRA](https://huggingface.co/0xHgageface/Qwen4-35B-A3B-Russian-Fix-LoRA)
   (rank 1) merged into `output.weight` (lm_head): head + B×A in FP32, then Q8_0 as usual; all other tensors are
   byte-identical. The adapter is already inside — do not attach it again.
-- **Running 35B.** See the [separate instructions](docs/QWEN4-35B.md). The reference pair is two 22 GiB RTX 2080 Ti cards. A 12 GiB card has yet to be tested.
+- **Running 35B.** See the [separate instructions](docs/QWEN4-35B.md). The reference pair is two 22 GiB RTX 2080 Ti cards. A 12 GiB card has yet to be tested. `python3 tools/install_qwen4_35b.py --dir qwen4` installs or updates the engine, weights and config in one command and picks the build for the CPU (AVX2 or SSE4.2).
 - **MTP.** Greedy 4K/128 runs with Q8 and Q2 gave overlapping ranges (111–124 and 118–124 tok/s). Draft acceptance was 81–100% and 71–77% respectively. These runs show no clear advantage from swapping the head. For a plain decode baseline, omit the MTP weights and vocabulary as described in the guide.
 
 ## What you need

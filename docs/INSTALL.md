@@ -167,8 +167,10 @@ Existing ISA caps still apply in auto mode.
 
 DACAN's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). **Qwen4-35B:** the portable
 35B engine also ships as `dacan-qwen4-35b-linux-x64-portable-sse42.bin` (release v0.53.2) for CPUs without
-AVX2 — AVX-only or SSE4.2 (Xeon E5 v1/v2, Nehalem/Westmere); see [QWEN4-35B.md](QWEN4-35B.md). For the 125B
-models, since 0.1.39 an older CPU - AVX
+AVX2 — AVX-only or SSE4.2 (Xeon E5 v1/v2, Nehalem/Westmere); `python3 tools/install_qwen4_35b.py --dir qwen4`
+from the DACAN checkout takes that build automatically on such a CPU, see [QWEN4-35B.md](QWEN4-35B.md). For the 125B
+models the public checkout has no engine source to compile, so setup stops there and points to the Qwen4-35B
+installer. From a checkout that does carry the engine source, since 0.1.39 an older CPU - AVX
 only (Sandy Bridge / Ivy Bridge, Xeon E5 v1/v2, AMD Bulldozer) or SSE4.2 only (Nehalem / Westmere, Xeon X5600) - runs
 as an **experimental** build that setup compiles on that PC. Run setup as usual: it says the CPU has no AVX2, warns
 that this is experimental and slow, and compiles the engine (10-20 minutes, once; Windows needs the Visual Studio Build
