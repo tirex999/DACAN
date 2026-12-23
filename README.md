@@ -53,7 +53,7 @@ The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
   Older cards (GTX 10, Volta), AMD and Intel are not supported.
 - **Windows 10/11 x64** or **Linux x64 with glibc 2.35 or newer** (Ubuntu 22.04 and newer, Debian 12, Fedora 36 and
   newer, ...).
-- **A CPU with AVX2.** RAM depends on the model: the installer says what fits and offers only that.
+- **A CPU with AVX2** for the Qwen3.8-Flash-Next / Swift 1.5 installer ([older CPUs](docs/INSTALL.md#older-cpus-experimental)). The Qwen4-35B portable engine also runs on CPUs without AVX2 — SSE4.2 (Intel Nehalem, 2008) or AVX is enough; see the [35B guide](docs/QWEN4-35B.md). RAM depends on the model: the installer says what fits and offers only that.
 
 ## How much VRAM
 

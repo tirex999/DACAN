@@ -165,7 +165,10 @@ Existing ISA caps still apply in auto mode.
 
 ## Older CPUs (experimental)
 
-DACAN's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). Since 0.1.39 an older CPU - AVX
+DACAN's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). **Qwen4-35B:** the portable
+35B engine also ships as `dacan-qwen4-35b-linux-x64-portable-sse42.bin` (release v0.53.2) for CPUs without
+AVX2 — AVX-only or SSE4.2 (Xeon E5 v1/v2, Nehalem/Westmere); see [QWEN4-35B.md](QWEN4-35B.md). For the 125B
+models, since 0.1.39 an older CPU - AVX
 only (Sandy Bridge / Ivy Bridge, Xeon E5 v1/v2, AMD Bulldozer) or SSE4.2 only (Nehalem / Westmere, Xeon X5600) - runs
 as an **experimental** build that setup compiles on that PC. Run setup as usual: it says the CPU has no AVX2, warns
 that this is experimental and slow, and compiles the engine (10-20 minutes, once; Windows needs the Visual Studio Build

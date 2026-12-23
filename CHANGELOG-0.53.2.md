@@ -7,3 +7,6 @@
 - The engine is published as a single file `dacan-qwen4-35b-linux-x64-portable.bin` (download it as
   `qwen4/engine/dacan`, check SHA256, `chmod +x`); `docs/QWEN4-35B.md` updated with the requirements.
 - README, `docs/INSTALL.md` and `docs/AI_SETUP.md` now name Ubuntu 24.04+ / glibc 2.38+ / RTX 20–50.
+- **CPU without AVX2:** the release adds `dacan-qwen4-35b-linux-x64-portable-sse42.bin` — the same engine
+  built with an SSE4.2 CPU baseline (`DACAN_ISA_FLOOR=none`): AVX-512 / AVX2 kernels are still chosen at run
+  time when the CPU has them, and an AVX or SSE4.2 kernel is used otherwise. `docs/QWEN4-35B.md` updated.

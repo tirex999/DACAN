@@ -11,7 +11,13 @@ bound to localhost. It does not configure image input.
 
 **Requirements of the ready-made engine.** The portable engine (v0.53.2) is built against **glibc 2.38**
 and carries kernels for **SM 7.5 / 8.0 / 8.6 / 8.9 / 9.0 / 12.0a**: it runs on **Ubuntu 24.04 or newer**
-and RTX 20/30/40/50 series with a current NVIDIA driver and CUDA 13 libraries. Check before downloading:
+and RTX 20/30/40/50 series with a current NVIDIA driver and CUDA 13 libraries. **CPU:** the
+`dacan-qwen4-35b-linux-x64-portable.bin` file is built for an AVX2 baseline. On a CPU without AVX2 (AVX only or
+SSE4.2: Xeon E5 v1/v2, Nehalem/Westmere) use `dacan-qwen4-35b-linux-x64-portable-sse42.bin` from the same
+release instead: it is built with an SSE4.2 CPU baseline, still picks the AVX-512 / AVX2 kernels at run time
+when the CPU has them (`dacan --cpu-isa` reports the selection), and falls back to AVX or SSE4.2 kernels
+otherwise. Only experts computed on the CPU are slower; a model whose experts fit in VRAM decodes at the
+same speed. Check before downloading:
 `ldd --version` (2.38 or newer) and `nvidia-smi --query-gpu=name,compute_cap --format=csv`. The older
 [v0.53 archive](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip)
 is kept for Ubuntu 26.04 (glibc 2.43+) systems with Turing (SM 7.5) cards: on Ubuntu 24.04 it stops with
@@ -35,6 +41,14 @@ hf download tirex999/Qwen4-35B-A3B-DACAN --local-dir qwen4/weights
 (cd qwen4/weights/mtp-q8-small && sha256sum -c SHA256SUMS)
 python tools/prepare_qwen4_35b.py qwen4/weights qwen4/engine/dacan qwen4/run
 python serve/server.py --engine dacan --host 127.0.0.1 --port 8000 --config qwen4/run/qwen4.json
+```
+
+On a CPU without AVX2, download the `sse42` file instead of the first `curl` line:
+
+```bash
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable-sse42.bin' -o qwen4/engine/dacan
+echo '0fba55d6ded1290ed98782a69aaae6c5ffcbe62f316703ac5f9be5bc8c7eb9bb  qwen4/engine/dacan' | sha256sum -c -
+chmod +x qwen4/engine/dacan
 ```
 
 Confirm engine **0.53** before loading the model (`qwen4/engine/dacan --version`) and that the checkout is server 0.54 or newer (the 0.53.1 server failed to start when a config had `--batch` and a `sampling` block). The first load can take several minutes.

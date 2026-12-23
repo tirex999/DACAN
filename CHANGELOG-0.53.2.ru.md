@@ -7,3 +7,6 @@
 - Движок выложен одним файлом `dacan-qwen4-35b-linux-x64-portable.bin` (скачивать сразу как
   `qwen4/engine/dacan`, сверить SHA256, `chmod +x`); `docs/QWEN4-35B.md` дополнен требованиями.
 - README, `docs/INSTALL.md` и `docs/AI_SETUP.md` теперь называют Ubuntu 24.04+ / glibc 2.38+ / RTX 20–50.
+- **Процессор без AVX2:** в релиз добавлен `dacan-qwen4-35b-linux-x64-portable-sse42.bin` — тот же движок,
+  собранный с базой SSE4.2 (`DACAN_ISA_FLOOR=none`): ядра AVX-512 / AVX2 по-прежнему выбираются на лету,
+  если процессор их умеет, иначе используются ядра AVX или SSE4.2. `docs/QWEN4-35B.md` дополнен.
