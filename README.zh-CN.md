@@ -3,6 +3,7 @@
 **DACAN 0.54** · [Qwen4-35B · 35B 安装说明 · Linux](docs/QWEN4-35B.md) · Flash / Swift 125B · Windows & Linux · v0.46 (private, token access)
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
+**sm_75 builds (RTX 20 series, Turing):** separate private repository `tirex999/DACAN-sm75` — access only by token (GitHub fine-grained PAT). The public engine 0.53.3 covers SM 8.0–12.0a (RTX 30–50) only.
 
 <p align="center"><b>在你自己的游戏电脑上运行 1250 亿参数的 AI 模型</b><br>
 NVIDIA 或 AMD 显卡（12 GB 及以上）· Windows 或 Linux · 免费开源</p>
