@@ -1,6 +1,6 @@
 <h1 align="center">DACAN</h1>
 
-**DACAN 0.54** · [Qwen4-35B · 35B の導入手順 · Linux SM75](docs/QWEN4-35B.md) · Flash / Swift 125B · Windows & Linux · v0.46
+**DACAN 0.54** · [Qwen4-35B · 35B の導入手順 · Linux](docs/QWEN4-35B.md) · Flash / Swift 125B · Windows & Linux · v0.46 (private, token access)
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
 
@@ -57,7 +57,7 @@ NVIDIA の測定には、Q2_0 のみエンジン 0.1.36、それ以外は 0.1.26
 
 | | |
 | --- | --- |
-| **グラフィックカード** | **NVIDIA** GeForce RTX 20、30、40、50 シリーズ、または **AMD** Radeon RX 7900 XT / XTX、RX 7800 XT / 7700 XT、RX 9060 XT、RX 9070 / 9070 XT、Radeon AI PRO R9700、RX 6800 / 6900 シリーズ。**VRAM 12 GB 以上**が必要です。 |
+| **グラフィックカード** | **NVIDIA** GeForce RTX 30、40、50 シリーズ、または **AMD** Radeon RX 7900 XT / XTX、RX 7800 XT / 7700 XT、RX 9060 XT、RX 9070 / 9070 XT、Radeon AI PRO R9700、RX 6800 / 6900 シリーズ。**VRAM 12 GB 以上**が必要です。 |
 | **RAM** | 32 GB 以上。[利用できるモデル](#どのモデルを選べばいい)は RAM の容量によって異なります。64 GB あれば、どのサイズも利用できます。 |
 | **ディスク** | 約 80 GB の空き容量。SSD を使うと初回の起動が大幅に速くなるため、おすすめです。 |
 | **OS** | Windows 10 / 11 または Linux。NVIDIA または AMD の最新のグラフィックドライバーも必要です。 |

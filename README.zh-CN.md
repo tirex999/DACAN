@@ -1,6 +1,6 @@
 <h1 align="center">DACAN</h1>
 
-**DACAN 0.54** · [Qwen4-35B · 35B 安装说明 · Linux SM75](docs/QWEN4-35B.md) · Flash / Swift 125B · Windows & Linux · v0.46
+**DACAN 0.54** · [Qwen4-35B · 35B 安装说明 · Linux](docs/QWEN4-35B.md) · Flash / Swift 125B · Windows & Linux · v0.46 (private, token access)
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
 
@@ -56,7 +56,7 @@ NVIDIA：Q2_0 用的是引擎 0.1.36，其他各行用的是 0.1.26（4K 回答�
 
 | | |
 | --- | --- |
-| **显卡** | **NVIDIA** GeForce RTX 20、30、40 或 50 系列，或 **AMD** Radeon RX 7900 XT / XTX、RX 7800 XT / 7700 XT、RX 9060 XT、RX 9070 / 9070 XT、Radeon AI PRO R9700 或 RX 6800 / 6900 系列。需要 **12 GB 或以上显存**。 |
+| **显卡** | **NVIDIA** GeForce RTX 30、40 或 50 系列，或 **AMD** Radeon RX 7900 XT / XTX、RX 7800 XT / 7700 XT、RX 9060 XT、RX 9070 / 9070 XT、Radeon AI PRO R9700 或 RX 6800 / 6900 系列。需要 **12 GB 或以上显存**。 |
 | **内存** | 32 GB 或以上。内存大小决定能装下[哪个模型](#该选哪个模型)。64 GB 可以运行所有规格。 |
 | **硬盘** | 约 80 GB 可用空间。尽量用 SSD：第一次启动会快很多。 |
 | **系统** | Windows 10 / 11 或 Linux，以及 NVIDIA 或 AMD 的最新显卡驱动。 |

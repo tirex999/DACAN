@@ -3,9 +3,9 @@
 ## Public release 0.54
 
 - **Qwen4-35B** uses the [portable Linux engine and 35B instructions](QWEN4-35B.md): it runs on
-  **Ubuntu 24.04 or newer** (glibc 2.38+) with RTX 20/30/40/50 cards — see the guide's requirements note.
+  **Ubuntu 24.04 or newer** (glibc 2.38+) with RTX 30/40/50 cards (SM 8.0–12.0a; RTX 20 / sm_75 — private repository, token access) — see the guide's requirements note.
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
-  The compatible CUDA 13 engine is pinned to 0.46 (sm_75 builds — token access only). Use the NVIDIA driver
+  The compatible CUDA 13 engine is 0.46 and is not in this repository (its build includes sm_75): private repository, token access. Use the NVIDIA driver
   required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
 - The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
   source-based Docker builds in the older notes require additional sources and are outside this binary release.
@@ -28,7 +28,7 @@ this for you with [AI_SETUP.md](AI_SETUP.md).
 
 | | |
 | --- | --- |
-| **GPU** | **NVIDIA** RTX 20, 30, 40 or 50 series, **12 GB VRAM or more** (8 GB runs, slowly). Measured on an RTX 5070 and an RTX 3090; RTX 20 (Turing, since 0.1.27) was tested by a contributor on an RTX 2070. **AMD** Radeon RX 7900 XT / XTX, RX 9070 / 9070 XT and Radeon AI PRO R9700 (validated), RX 7800 XT / 7700 XT and RX 9060 XT (validated by their owners), RX 6800 / 6900 series (community-reported), with 12 GB of VRAM or more. See [AMD cards](#amd-cards). |
+| **GPU** | **NVIDIA** RTX 30, 40 or 50 series (SM 8.0–12.0a; RTX 20 / sm_75 — private repository, token access), **12 GB VRAM or more** (8 GB runs, slowly). Measured on an RTX 5070 and an RTX 3090. **AMD** Radeon RX 7900 XT / XTX, RX 9070 / 9070 XT and Radeon AI PRO R9700 (validated), RX 7800 XT / 7700 XT and RX 9060 XT (validated by their owners), RX 6800 / 6900 series (community-reported), with 12 GB of VRAM or more. See [AMD cards](#amd-cards). |
 | **RAM** | Enough for the size you pick ([which model](MODELS.md#pick-by-ram)); **64 GB** runs every size. A big GPU makes up for less RAM - the [low-RAM mode](MODELS.md#a-big-graphics-card-and-little-ram). |
 | **CPU** | x86-64 with AVX2 (any Intel/AMD desktop CPU from the last ~8 years). AVX-512 (Ryzen 7000/9000) is a bit faster. Older CPUs without AVX2 are experimental and slow: [Older CPUs](#older-cpus-experimental). |
 | **Disk** | ~70-80 GB free for the model, ~6 GB for the MTP layer (+1 GB with images). **Q2_0 on an AVX-512 CPU** also writes a one-time ~40 GB copy of its experts for the fast CPU kernel. On Linux with an AMD card, ROCm takes ~10 GB more when setup installs it. An NVMe SSD is strongly recommended: it makes the first start much faster. |
@@ -95,7 +95,7 @@ asks whether to share the model across them (recommended when two can). An insta
 its next start. Or choose yourself: `START-HERE.bat --gpus 0,2` (both, remembered), `--gpus all`, or `--gpu 0` (one
 card, this start only). Each card keeps the experts of its own layers, and prompts flow through the cards in a
 pipeline: on an RTX 5080 + RTX 3090 prompts were read 18-20% faster than on the 5080 alone, decoding on par.
-Every card must be an RTX 20 series or newer with 8 GB or more. See [MULTI_GPU.md](MULTI_GPU.md).
+Every card must be an RTX 30 series or newer (SM 8.0–12.0a) with 8 GB or more; RTX 20 (sm_75) builds are in the private repository (token access). See [MULTI_GPU.md](MULTI_GPU.md).
 
 **Several AMD cards:** setup takes one card (the one with the most VRAM, or `--gpu N`) unless you name more:
 `--gpus 1,0` splits the model's layers across them, the first one the main card (numbers as setup lists them). A

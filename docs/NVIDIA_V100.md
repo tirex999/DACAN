@@ -1,6 +1,6 @@
 # NVIDIA Tesla V100 / Titan V (Volta, sm_70): the community build
 
-DACAN's ready-made engine and the support matrix start at compute capability 7.5 (RTX 20). A V100 (7.0) runs the same
+DACAN's ready-made public engine 0.53.3 and its support matrix start at compute capability 8.0 (RTX 30); sm_75 (RTX 20) builds are in the private repository (token access). A V100 (7.0) runs the same
 engine compiled for it, through the experimental build that issue #236 added. It is **community-tested, not part of the
 supported cards**: no ready-made engine is published for it and the numbers below come from one machine.
 

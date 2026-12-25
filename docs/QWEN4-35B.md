@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B on DACAN
 
-## Linux x64 and two 22 GiB RTX 2080 Ti cards
+## Linux x64 — SM 8.0–12.0a (RTX 30–50, A100/H100); the measurements below were made on two 22 GiB RTX 2080 Ti cards (sm_75 builds, private repository)
 
 Use the [portable 35B CUDA 13 engine](https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin) and the
 [DACAN NVFP4 + Q8 weights](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN). The 125B installer downloads a different executable.

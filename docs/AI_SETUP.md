@@ -3,10 +3,10 @@
 ## Public release 0.54
 
 - **Qwen4-35B** uses the [portable Linux engine and 35B instructions](QWEN4-35B.md): the ready-made engine needs
-  **Ubuntu 24.04 or newer** (glibc 2.38+) and an RTX 20/30/40/50 card — check `ldd --version` and the GPU
+  **Ubuntu 24.04 or newer** (glibc 2.38+) and an RTX 30/40/50 card (SM 8.0–12.0a; RTX 20 / sm_75 — private repository, token access) — check `ldd --version` and the GPU
   compute capability before downloading.
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
-  The compatible CUDA 13 engine is pinned to 0.46 (sm_75 builds — token access only). Use the NVIDIA driver
+  The compatible CUDA 13 engine is 0.46 and is not in this repository (its build includes sm_75): private repository, token access. Use the NVIDIA driver
   required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
 - The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
   source-based Docker builds in the older notes require additional sources and are outside this binary release.
@@ -62,7 +62,7 @@ To check by hand:
 
 Requirements (details: [INSTALL.md](INSTALL.md#what-you-need)):
 
-- **GPU:** NVIDIA RTX 20, 30, 40 or 50 series, or AMD Radeon RX 7900 XT / XTX, RX 7800 XT / 7700 XT, RX 9060 XT,
+- **GPU:** NVIDIA RTX 30, 40 or 50 series (SM 8.0–12.0a; RTX 20 / sm_75 — private repository, token access), or AMD Radeon RX 7900 XT / XTX, RX 7800 XT / 7700 XT, RX 9060 XT,
   RX 9070 / 9070 XT, Radeon AI PRO R9700, RX 6800 / 6900 series; 12 GB of VRAM or more (an NVIDIA card with 8 GB runs,
   slowly). GTX 10 series and older, and integrated GPUs, are not supported; Pascal / Volta cards (P40, V100) and some
   older AMD cards have experimental paths the user opts into ([OLDER_GPUS.md](OLDER_GPUS.md)).

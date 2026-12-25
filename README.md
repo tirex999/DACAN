@@ -16,9 +16,9 @@ web chat.
 | Model | Platform | Engine and setup |
 |---|---|---|
 | Qwen4-35B-A3B | Linux x64 (**Ubuntu 24.04+**, glibc 2.38+), CUDA 13, SM 8.0–12.0a (RTX 30–50, A100/H100) | [Engine 0.53.3](https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin) · [35B guide](docs/QWEN4-35B.md) |
-| Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | Engine 0.46 (sm_75 builds — token access only) · [Installer](#install) |
+| Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | Engine 0.46 is not in this repository (its build includes sm_75): private repository, token access |
 
-Engines with sm_75 (RTX 20 series) kernels are not published here: they are in the private repository (token access).
+The public engine 0.53.3 has kernels for SM 8.0–12.0a only (RTX 30–50, A100/H100). Engines with sm_75 (RTX 20 series, Turing) kernels are not published here: they are in the private repository (token access).
 
 This release ships server **0.54**. Run `dacan --version` to identify the engine.
 The public tree contains the [MIT-licensed](LICENSE) installer and server. Engines ship as binaries.
@@ -40,18 +40,18 @@ The 35B model as **NVFP4 experts + Q8 dense**, our own quant of the official
   the same quant with the [Russian-Fix-LoRA](https://huggingface.co/0xHgageface/Qwen4-35B-A3B-Russian-Fix-LoRA)
   (rank 1) merged into `output.weight` (lm_head): head + B×A in FP32, then Q8_0 as usual; all other tensors are
   byte-identical. The adapter is already inside — do not attach it again.
-- **Running 35B.** See the [separate instructions](docs/QWEN4-35B.md). The reference pair is two 22 GiB RTX 2080 Ti cards. A 12 GiB card has yet to be tested. `python3 tools/install_qwen4_35b.py --dir qwen4` installs or updates the engine, weights and config in one command and picks the build for the CPU (AVX2 or SSE4.2).
+- **Running 35B.** See the [separate instructions](docs/QWEN4-35B.md). The public engine 0.53.3 runs on RTX 30–50 (SM 8.0–12.0a). Our reference pair — two 22 GiB RTX 2080 Ti cards (sm_75) — needs the sm_75 engine from the private repository. A 12 GiB card has yet to be tested. `python3 tools/install_qwen4_35b.py --dir qwen4` installs or updates the engine, weights and config in one command and picks the build for the CPU (AVX2 or SSE4.2).
 - **MTP.** Greedy 4K/128 runs with Q8 and Q2 gave overlapping ranges (111–124 and 118–124 tok/s). Draft acceptance was 81–100% and 71–77% respectively. These runs show no clear advantage from swapping the head. For a plain decode baseline, omit the MTP weights and vocabulary as described in the guide.
 
 ## What you need
 
-- **An NVIDIA card from the RTX 20 series up** (Turing, Ampere, Ada, Blackwell), **driver 580 or newer**:
-  - RTX 20 (Turing): RTX 2060 / 2070 / 2080 / 2080 Ti (including the 22 GB 2080 Ti), Titan RTX, Quadro RTX;
-  - the Turing and Ampere mining cards **CMP 30HX / 40HX / 50HX** (Turing) and **CMP 70HX / 90HX** (Ampere) — accepted
-    by the installer like the cards above; we have not run them ourselves. Their PCIe link is cut down, so loading the
-    model and moving experts to the card take longer;
-  - RTX 30, RTX 40, RTX 50 and the workstation cards of those generations.
+- **An NVIDIA card from the RTX 30 series up** (Ampere, Ada, Blackwell), **driver 580 or newer**:
+  - RTX 30, RTX 40, RTX 50 and the workstation cards of those generations (SM 8.0–12.0a);
+  - the Ampere mining cards **CMP 70HX / 90HX** — accepted by the installer like the cards above; we have not run them
+    ourselves. Their PCIe link is cut down, so loading the model and moving experts to the card take longer.
 
+  RTX 20 (Turing, sm_75: RTX 2060 / 2070 / 2080 / 2080 Ti, Titan RTX, Quadro RTX, CMP 30HX / 40HX / 50HX) is not
+  covered by the public engine: sm_75 builds are in the private repository (token access).
   Older cards (GTX 10, Volta), AMD and Intel are not supported.
 - **Windows 10/11 x64** or **Linux x64 with glibc 2.35 or newer** (Ubuntu 22.04 and newer, Debian 12, Fedora 36 and
   newer, ...).
@@ -97,7 +97,7 @@ the attention window stays on the card. Setup does that from 64K up when the RAM
 context token. `--kv-ram-gib N` caps how much RAM the cache may take (default **32 GiB**, `0` = no cap): over the
 cap setup shortens the context so the cache stays inside it — the pinned K/V cannot be paged out to the SSD.
 
-How it was measured (11.10.2026): one RTX 2080 Ti 22 GB on Linux, the engine of that week's release (engine 0.1.42 —
+How it was measured (11.10.2026): one RTX 2080 Ti 22 GB (sm_75) on Linux, the engine of that week's release (engine 0.1.42 —
 an engine number, see [Versions](#versions-two-numbers-and-what-each-means); today's releases ship a newer engine) with
 its server; the rest of the card was held by another process so that 5.59 / 7.59 / 11.34 / 15.09 GiB stayed free, as
 on 6 / 8 / 12 / 16 GB cards without a monitor. "Does not start" means the engine stopped with an out-of-memory error at
@@ -106,7 +106,8 @@ the start; the number of experts on the card is what the engine reported after t
 ## Measured
 
 Same model, same day, both rigs — numbers from our machines (CUDA 13, driver 620.70.10); a different card balances
-differently.
+differently. All numbers below were measured with sm_75 builds on RTX 2080 Ti cards — those builds are in the
+private repository (token access); the public 0.53.3 engine (RTX 30–50) has no public measurements yet.
 
 **Qwen4-35B-A3B DACAN quant, 2 × 2080 Ti 22 GB (13.12.2026, release 0.52.3).** Greedy, 4,096-token prompt, 128
 tokens: **129.7–134.4 tok/s**, four runs, 46 of 63 drafts accepted. With 48–70K-token conversations in the same
@@ -137,6 +138,8 @@ retention and decode profile, not long-prompt reading speed.
 ## Install
 
 These steps install Flash and Swift 125B. For [Qwen4-35B use the separate guide](docs/QWEN4-35B.md).
+The Flash/Swift engine 0.46 is in the private repository (token access): its build includes sm_75, so the public
+installer cannot download it until a public build without sm_75 is published.
 
 **Windows**
 
@@ -218,7 +221,7 @@ Pass the option to the usual generation command or to `dacan --serve`. Server JS
 
 **Out of the box the model does not see images.** Qwen4-35B-A3B is a text model; to make it read images, a separate
 encoder `dacan-vision` and an `mmproj` projector file (Q8_0, 614,194,208 bytes) are installed beside the engine. Our
-`dacan-vision` ships inside the engine archive from the [releases](https://github.com/tirex999/DACAN/releases); the
+`dacan-vision` ships inside the 0.46 engine archive (private repository, token access); the
 `mmproj` file is in the weights repository:
 **[tirex999/Qwen4-35B-A3B-DACAN](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN)**, folder `mmproj/`.
 
