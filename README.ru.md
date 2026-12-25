@@ -1,6 +1,6 @@
 # DACAN (Дацан)
 
-**DACAN 0.54** · Сервер 0.54 исправляет падение сервера на старте с `--batch` и блоком `sampling` (баг 0.53.1) и содержит полный веб-интерфейс. Движок 0.53.2 запускает Qwen4-35B-A3B на Linux x64, CUDA 13, SM 7.5–12.0a (Ubuntu 24.04+) — [установка и проверка 35B](docs/QWEN4-35B.md).
+**DACAN 0.54** · Сервер 0.54 исправляет падение сервера на старте с `--batch` и блоком `sampling` (баг 0.53.1) и содержит полный веб-интерфейс. Движок 0.53.3 запускает Qwen4-35B-A3B на Linux x64, CUDA 13, SM 8.0–12.0a (Ubuntu 24.04+) — [установка и проверка 35B](docs/QWEN4-35B.md).
 
 🇬🇧 [English](README.md) | 🇷🇺 **Русский** · [❤️ Поддержать проект](#поддержать-проект)
 
@@ -14,8 +14,8 @@
 
 | Модель | Где запускать | Бинарник и установка |
 |---|---|---|
-| Qwen4-35B-A3B | Linux x64 (**Ubuntu 24.04+**, glibc 2.38+), CUDA 13, SM 7.5–12.0a (RTX 20–50) | [Движок 0.53.2](https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin) · [Запуск 35B](docs/QWEN4-35B.md) |
-| Qwen3.8-Flash-Next и Swift 1.5, 125B | Linux и Windows x64, NVIDIA | [Движок 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Установщик](#установка) |
+| Qwen4-35B-A3B | Linux x64 (**Ubuntu 24.04+**, glibc 2.38+), CUDA 13, SM 8.0–12.0a (RTX 30–50, A100/H100) | [Движок 0.53.3](https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin) · [Запуск 35B](docs/QWEN4-35B.md) |
+| Qwen3.8-Flash-Next и Swift 1.5, 125B | Linux и Windows x64, NVIDIA | Движок 0.46 (сборки sm_75 — доступ по токену) · [Установщик](#установка) |
 
 Версия сервера в этом релизе — **0.54**. Команда `dacan --version` показывает версию выбранного движка.
 Публичное дерево содержит установщик и сервер под [лицензией MIT](LICENSE). Движки распространяются в готовом виде.

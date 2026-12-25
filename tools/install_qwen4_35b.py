@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-RELEASE_URL = "https://github.com/tirex999/DACAN/releases/download/v0.53.2/"
+RELEASE_URL = "https://github.com/tirex999/DACAN/releases/download/v0.53.3/"
 WEIGHTS_REPO = "tirex999/Qwen4-35B-A3B-DACAN"
 SHARD1 = "Qwen4-35B-A3B-NVFP4-Q8_0-00001-of-00002.gguf"
 SHARD2 = "Qwen4-35B-A3B-NVFP4-Q8_0-00002-of-00002.gguf"
@@ -32,15 +32,15 @@ SHARD2 = "Qwen4-35B-A3B-NVFP4-Q8_0-00002-of-00002.gguf"
 ENGINES = {
     "avx2": {
         "name": "dacan-qwen4-35b-linux-x64-portable.bin",
-        "sha256": "941aac7b616e203efcef16992d1c780045ae6bcbe34db50eb4afffd1a3d8d60e",
+        "sha256": "1723eedf0512e0915e5f2547f2e47a804c35c0c458e53bb587fb1cab7321509d",
         "cpu": "AVX2 baseline",
-        "mib": 443,
+        "mib": 375,
     },
     "sse42": {
         "name": "dacan-qwen4-35b-linux-x64-portable-sse42.bin",
-        "sha256": "0fba55d6ded1290ed98782a69aaae6c5ffcbe62f316703ac5f9be5bc8c7eb9bb",
+        "sha256": "d3f0427fd38e436bf18ef8bc9e2508749c3215b39ad9697de39dba69eb0ed8e4",
         "cpu": "SSE4.2 baseline, AVX/AVX2/AVX-512 kernels at run time",
-        "mib": 446,
+        "mib": 375,
     },
 }
 

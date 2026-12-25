@@ -1,6 +1,6 @@
 # DACAN (Дацан)
 
-**DACAN 0.54** · Server 0.54 fixes the server start with `--batch` and a `sampling` block (the 0.53.1 bug) and ships the complete web interface. Engine 0.53.2 runs Qwen4-35B-A3B on Linux x64, CUDA 13, SM 7.5–12.0a (Ubuntu 24.04+) — [install and test 35B](docs/QWEN4-35B.md).
+**DACAN 0.54** · Server 0.54 fixes the server start with `--batch` and a `sampling` block (the 0.53.1 bug) and ships the complete web interface. Engine 0.53.3 runs Qwen4-35B-A3B on Linux x64, CUDA 13, SM 8.0–12.0a (Ubuntu 24.04+) — [install and test 35B](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
 
@@ -15,8 +15,10 @@ web chat.
 
 | Model | Platform | Engine and setup |
 |---|---|---|
-| Qwen4-35B-A3B | Linux x64 (**Ubuntu 24.04+**, glibc 2.38+), CUDA 13, SM 7.5–12.0a (RTX 20–50) | [Engine 0.53.2](https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin) · [35B guide](docs/QWEN4-35B.md) |
-| Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | [Engine 0.46](https://github.com/tirex999/DACAN/releases/tag/v0.46) · [Installer](#install) |
+| Qwen4-35B-A3B | Linux x64 (**Ubuntu 24.04+**, glibc 2.38+), CUDA 13, SM 8.0–12.0a (RTX 30–50, A100/H100) | [Engine 0.53.3](https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin) · [35B guide](docs/QWEN4-35B.md) |
+| Qwen3.8-Flash-Next and Swift 1.5, 125B | Linux and Windows x64, NVIDIA | Engine 0.46 (sm_75 builds — token access only) · [Installer](#install) |
+
+Engines with sm_75 (RTX 20 series) kernels are not published here: they are in the private repository (token access).
 
 This release ships server **0.54**. Run `dacan --version` to identify the engine.
 The public tree contains the [MIT-licensed](LICENSE) installer and server. Engines ship as binaries.

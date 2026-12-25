@@ -2,26 +2,23 @@
 
 ## Linux x64 and two 22 GiB RTX 2080 Ti cards
 
-Use the [portable 35B CUDA 13 engine](https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin) and the
+Use the [portable 35B CUDA 13 engine](https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin) and the
 [DACAN NVFP4 + Q8 weights](https://huggingface.co/tirex999/Qwen4-35B-A3B-DACAN). The 125B installer downloads a different executable.
 The reference configuration uses one active request, a 22/18 layer split, INT8 KV,
 131,072 resident tokens and a logical context of 1,048,576 tokens. Long contexts
 and the PLE table need substantial system RAM. This example starts a text server
 bound to localhost. It does not configure image input.
 
-**Requirements of the ready-made engine.** The portable engine (v0.53.2) is built against **glibc 2.38**
-and carries kernels for **SM 7.5 / 8.0 / 8.6 / 8.9 / 9.0 / 12.0a**: it runs on **Ubuntu 24.04 or newer**
-and RTX 20/30/40/50 series with a current NVIDIA driver and CUDA 13 libraries. **CPU:** the
+**Requirements of the ready-made engine.** The portable engine (v0.53.3) is built against **glibc 2.38**
+and carries kernels for **SM 8.0 / 8.6 / 8.9 / 9.0 / 12.0a**: it runs on **Ubuntu 24.04 or newer**
+and RTX 30/40/50 series (A100/H100 included) with a current NVIDIA driver and CUDA 13 libraries. **CPU:** the
 `dacan-qwen4-35b-linux-x64-portable.bin` file is built for an AVX2 baseline. On a CPU without AVX2 (AVX only or
 SSE4.2: Xeon E5 v1/v2, Nehalem/Westmere) use `dacan-qwen4-35b-linux-x64-portable-sse42.bin` from the same
 release instead: it is built with an SSE4.2 CPU baseline, still picks the AVX-512 / AVX2 kernels at run time
 when the CPU has them (`dacan --cpu-isa` reports the selection), and falls back to AVX or SSE4.2 kernels
 otherwise. Only experts computed on the CPU are slower; a model whose experts fit in VRAM decodes at the
 same speed. Check before downloading:
-`ldd --version` (2.38 or newer) and `nvidia-smi --query-gpu=name,compute_cap --format=csv`. The older
-[v0.53 archive](https://github.com/tirex999/DACAN/releases/download/v0.53/dacan-qwen4-35b-linux-x64-sm75.zip)
-is kept for Ubuntu 26.04 (glibc 2.43+) systems with Turing (SM 7.5) cards: on Ubuntu 24.04 it stops with
-`libm.so.6: version GLIBC_2.43 not found`, on RTX 30/40/50 with a *no kernel image* error.
+`ldd --version` (2.38 or newer) and `nvidia-smi --query-gpu=name,compute_cap --format=csv`. Turing (SM 7.5, RTX 20 series) builds are not published in this repository: they live in the private repository (token access).
 
 ## Quick install and update
 
@@ -61,8 +58,8 @@ python3 -m venv .venv-35b
 source .venv-35b/bin/activate
 python -m pip install -r requirements.txt huggingface_hub
 mkdir -p qwen4/engine
-curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable.bin' -o qwen4/engine/dacan
-echo '941aac7b616e203efcef16992d1c780045ae6bcbe34db50eb4afffd1a3d8d60e  qwen4/engine/dacan' | sha256sum -c -
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable.bin' -o qwen4/engine/dacan
+echo '1723eedf0512e0915e5f2547f2e47a804c35c0c458e53bb587fb1cab7321509d  qwen4/engine/dacan' | sha256sum -c -
 chmod +x qwen4/engine/dacan
 qwen4/engine/dacan --version
 hf download tirex999/Qwen4-35B-A3B-DACAN --local-dir qwen4/weights
@@ -75,8 +72,8 @@ python serve/server.py --engine dacan --host 127.0.0.1 --port 8000 --config qwen
 On a CPU without AVX2, download the `sse42` file instead of the first `curl` line:
 
 ```bash
-curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.2/dacan-qwen4-35b-linux-x64-portable-sse42.bin' -o qwen4/engine/dacan
-echo '0fba55d6ded1290ed98782a69aaae6c5ffcbe62f316703ac5f9be5bc8c7eb9bb  qwen4/engine/dacan' | sha256sum -c -
+curl -fL 'https://github.com/tirex999/DACAN/releases/download/v0.53.3/dacan-qwen4-35b-linux-x64-portable-sse42.bin' -o qwen4/engine/dacan
+echo 'd3f0427fd38e436bf18ef8bc9e2508749c3215b39ad9697de39dba69eb0ed8e4  qwen4/engine/dacan' | sha256sum -c -
 chmod +x qwen4/engine/dacan
 ```
 

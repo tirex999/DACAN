@@ -6,7 +6,7 @@
   **Ubuntu 24.04 or newer** (glibc 2.38+) and an RTX 20/30/40/50 card — check `ldd --version` and the GPU
   compute capability before downloading.
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
-  [The compatible CUDA 13 engine](https://github.com/tirex999/DACAN/releases/tag/v0.46) is pinned to 0.46. Use the NVIDIA driver
+  The compatible CUDA 13 engine is pinned to 0.46 (sm_75 builds — token access only). Use the NVIDIA driver
   required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
 - The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
   source-based Docker builds in the older notes require additional sources and are outside this binary release.

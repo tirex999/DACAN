@@ -5,7 +5,7 @@
 - **Qwen4-35B** uses the [portable Linux engine and 35B instructions](QWEN4-35B.md): it runs on
   **Ubuntu 24.04 or newer** (glibc 2.38+) with RTX 20/30/40/50 cards — see the guide's requirements note.
 - **Flash and Swift 125B** use `START-HERE.bat` on Windows or `./setup.sh` on Linux.
-  [The compatible CUDA 13 engine](https://github.com/tirex999/DACAN/releases/tag/v0.46) is pinned to 0.46. Use the NVIDIA driver
+  The compatible CUDA 13 engine is pinned to 0.46 (sm_75 builds — token access only). Use the NVIDIA driver
   required by [the current README](../README.md#what-you-need) and keep the two model directories separate.
 - The public checkout contains installer and server code. Local builds, HIP/AMD, SYCL and
   source-based Docker builds in the older notes require additional sources and are outside this binary release.
@@ -166,7 +166,7 @@ Existing ISA caps still apply in auto mode.
 ## Older CPUs (experimental)
 
 DACAN's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). **Qwen4-35B:** the portable
-35B engine also ships as `dacan-qwen4-35b-linux-x64-portable-sse42.bin` (release v0.53.2) for CPUs without
+35B engine also ships as `dacan-qwen4-35b-linux-x64-portable-sse42.bin` (release v0.53.3) for CPUs without
 AVX2 — AVX-only or SSE4.2 (Xeon E5 v1/v2, Nehalem/Westmere); `python3 tools/install_qwen4_35b.py --dir qwen4`
 from the DACAN checkout takes that build automatically on such a CPU, see [QWEN4-35B.md](QWEN4-35B.md). For the 125B
 models the public checkout has no engine source to compile, so setup stops there and points to the Qwen4-35B
