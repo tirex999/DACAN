@@ -3,6 +3,7 @@
 **DACAN 0.54** · Server 0.54 fixes the server start with `--batch` and a `sampling` block (the 0.53.1 bug) and ships the complete web interface. Engine 0.53.3 runs Qwen4-35B-A3B on Linux x64, CUDA 13, SM 8.0–12.0a (Ubuntu 24.04+) — [install and test 35B](docs/QWEN4-35B.md).
 
 🇬🇧 **English** | 🇷🇺 [Русский](README.ru.md) · [❤️ Support the project](#support-the-project)
+> ⚠️ **The public engine 0.53.3 is built without sm_75: SM 8.0–12.0a only (RTX 30–50, A100/H100).** The sm_75 kernels (RTX 20 series, Turing) were cut from the public builds; the sm_75 builds (engine 0.46, Flash/Swift 125B, older releases) were moved to the separate private repository `tirex999/DACAN-sm75` — access only by token (GitHub fine-grained PAT).
 
 **DACAN** is an inference engine for **[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)** (35B mixture of
 experts, 3B active) — and for **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** (125B) and
